@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 
 test('临时故障后刷新，使用保留的原文件重试同一份手册', async ({ page }) => {
-  const filename = '发布恢复.md';
+  const filename = '发布恢复-' + randomUUID() + '.md';
   const body = 'RETRY-FIXTURE 发布窗口为十分钟。';
   await page.goto('/');
   await page.getByLabel('选择 Markdown 手册').setInputFiles({

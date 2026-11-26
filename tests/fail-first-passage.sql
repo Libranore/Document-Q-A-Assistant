@@ -1,7 +1,10 @@
--- Reject the marked passage once, after the preceding passage has been inserted.
--- Sequence values survive rollback so the next indexing attempt can succeed.
-create sequence fault_attempt start with 1;
+-- Fail the first marked passage per manual, remembering the attempt across rollback.
+create alias allow_test_write as
+'boolean allowWrite(java.util.UUID manualId) {
+    return !interrupted.add(manualId);
+}
+private static final java.util.Set<java.util.UUID> interrupted =
+    java.util.concurrent.ConcurrentHashMap.newKeySet();';
 alter table passage add constraint simulate_interrupted_write check (
-    case when body like 'RETRY-FIXTURE %'
-         then next value for fault_attempt > 1 else true end
+    case when body like 'RETRY-FIXTURE %' then allow_test_write(manual_id) else true end
 );

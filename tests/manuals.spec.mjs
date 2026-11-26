@@ -29,10 +29,10 @@ test('上传两份手册，刷新处理中记录，分别打开详情并检索�
   }
 });
 
-test('只有 UTF-8 字节序标记的文件不能提问', async ({ page }) => {
+test('只有 UTF-8 字节序标记和空白的文件需要更换', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('选择 Markdown 手册').setInputFiles({
-    name: '空白.md', mimeType: 'text/markdown', buffer: Buffer.from('\uFEFF'),
+    name: '空白.md', mimeType: 'text/markdown', buffer: Buffer.from('\uFEFF\n\u00A0'),
   });
   await page.getByRole('button', { name: '上传手册' }).click();
   const row = page.getByRole('listitem').filter({ hasText: '空白.md' });

@@ -79,7 +79,9 @@ public class Manuals {
         String source = db.sql("select source_text from manual where id=?").param(id).query(String.class).single();
         String content = source.startsWith("\uFEFF") ? source.substring(1) : source;
         List<String> passages = Arrays.stream(content.split("\\R\\s*\\R"))
-                .map(String::strip).filter(text -> !text.isEmpty()).toList();
+                .map(String::strip)
+                .filter(text -> text.codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c)))
+                .toList();
         for (int i = 0; i < passages.size(); i++) {
             db.sql("insert into passage(manual_id,position,body) values(?,?,?)")
                     .params(id, i, passages.get(i)).update();
