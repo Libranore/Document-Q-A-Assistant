@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>文档管理 · 项目手册</title>
+  <link rel="stylesheet" href="/workspace.css"><script type="module" src="/workspace.js"></script>
+</head>
+<body>
+<header><div class="bar"><strong>项目手册</strong><nav><a href="/">文档管理</a></nav></div></header>
+<main>
+  <section id="library">
+    <h1>文档管理</h1>
+    <form id="upload"><label for="file">选择 Markdown 手册</label>
+      <div class="controls"><input id="file" type="file" accept=".md,.markdown" required><button>上传手册</button></div>
+    </form>
+    <h2>我的手册</h2><p id="empty" hidden>还没有上传手册。</p><ul id="manuals"></ul>
+  </section>
+  <section id="detail" hidden>
+    <h1 id="title"></h1><div id="state"></div>
+    <form id="search" hidden><label for="query">检索正文</label>
+      <div class="controls"><input id="query" type="search" placeholder="输入手册中的关键词" required><button>查找原文</button></div>
+    </form>
+    <section id="results" aria-label="检索结果" aria-live="polite"></section>
+  </section>
+  <p id="sync-error" role="status"></p>
+  <p id="error" role="alert"></p>
+</main>
+</body></html>
