@@ -14,6 +14,7 @@ export default defineConfig({
     env: {
       SERVER_PORT: String(port),
       SPRING_DATASOURCE_URL: 'jdbc:h2:mem:manual-test',
+      SPRING_SQL_INIT_DATA_LOCATIONS: 'file:./tests/fail-first-passage.sql',
     },
   },
 });

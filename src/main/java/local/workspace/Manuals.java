@@ -13,7 +13,7 @@ import static org.springframework.http.HttpStatus.*;
 
 @Service
 public class Manuals {
-    public enum Status { RECEIVED, PROCESSING, READY, EMPTY }
+    public enum Status { RECEIVED, PROCESSING, READY, EMPTY, FAILED }
     public record Manual(UUID id, String filename, Status status) {}
 
     private final JdbcClient db;
@@ -58,6 +58,20 @@ public class Manuals {
 
     public void beginReceived() {
         db.sql("update manual set status='PROCESSING' where status='RECEIVED'").update();
+    }
+
+    public void markProcessingFailed(UUID id) {
+        db.sql("update manual set status='FAILED' where id=? and status='PROCESSING'").param(id).update();
+    }
+
+    @Transactional
+    public Manual retry(UUID id) {
+        db.sql("update manual set status='RECEIVED' where id=? and status='FAILED'").param(id).update();
+        Manual manual = get(id);
+        if (manual.status() == Status.EMPTY) {
+            throw new ResponseStatusException(CONFLICT, "正文为空，请更换文件重新上传");
+        }
+        return manual;
     }
 
     @Transactional

@@ -52,4 +52,9 @@ class ManualController {
     List<String> search(@PathVariable UUID id, @RequestParam String q) {
         return manuals.search(id, q);
     }
+
+    @PostMapping("/{id}/retry")
+    Manuals.Manual retry(@PathVariable UUID id) {
+        return manuals.retry(id);
+    }
 }

@@ -36,6 +36,7 @@ test('只有 UTF-8 字节序标记的文件不能提问', async ({ page }) => {
   });
   await page.getByRole('button', { name: '上传手册' }).click();
   const row = page.getByRole('listitem').filter({ hasText: '空白.md' });
-  await expect(row).toContainText('正文为空');
+  await expect(row).toContainText('正文为空，请更换文件重新上传');
+  await expect(row.getByRole('button', { name: '重试' })).toHaveCount(0);
   await expect(row.getByRole('link', { name: '提问' })).toHaveCount(0);
 });

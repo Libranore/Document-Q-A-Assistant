@@ -4,7 +4,8 @@ const states = {
   RECEIVED: { label: '已接收', pending: true },
   PROCESSING: { label: '处理中', pending: true },
   READY: { label: '可提问', searchable: true },
-  EMPTY: { label: '正文为空，请重新上传' },
+  EMPTY: { label: '正文为空，请更换文件重新上传' },
+  FAILED: { label: '处理服务暂时不可用，原文件已保留', retryable: true },
 };
 const endpoint = '/api/manuals';
 const detailUrl = id => '/?manual=' + encodeURIComponent(id);
@@ -30,6 +31,22 @@ function state(manual) {
 }
 
 function actions(manual) {
+  if (states[manual.status].retryable) {
+    const retry = element('button', '重试');
+    retry.onclick = async () => {
+      retry.disabled = true;
+      byId('error').textContent = '';
+      try {
+        await request(endpoint + '/' + manual.id + '/retry', { method: 'POST' });
+      } catch (error) {
+        byId('error').textContent = error.message;
+      } finally {
+        retry.disabled = false;
+        await refresh();
+      }
+    };
+    return [state(manual), retry];
+  }
   return states[manual.status].searchable
     ? [state(manual), link('提问', detailUrl(manual.id) + '#ask')] : [state(manual)];
 }
