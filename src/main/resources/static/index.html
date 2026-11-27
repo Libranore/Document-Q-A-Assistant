@@ -17,6 +17,13 @@
   </section>
   <section id="detail" hidden>
     <h1 id="title"></h1><div id="state"></div>
+    <section id="questions" hidden>
+      <form id="ask"><label for="question">你的问题</label>
+        <div class="controls"><input id="question" type="text" maxlength="500" required><button>发送问题</button></div>
+      </form>
+      <section id="answer" aria-label="回答" aria-live="polite"></section>
+    </section>
+    <section id="source" aria-label="引用原文" hidden></section>
     <form id="search" hidden><label for="query">检索正文</label>
       <div class="controls"><input id="query" type="search" placeholder="输入手册中的关键词" required><button>查找原文</button></div>
     </form>

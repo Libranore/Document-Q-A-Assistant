@@ -57,6 +57,8 @@ async function request(url, options) {
     const error = new Error({
       400: '请使用 UTF-8 编码的 Markdown 文件，或检查输入内容。',
       404: '找不到这份手册。', 409: '手册仍在处理。', 413: '文件超过 5 MB。',
+      502: '模型服务暂时无法提供可核对的回答，请重试。',
+      503: '请先按 README 配置在线模型，再重启工作区。',
     }[response.status] || '请求失败，请稍后重试。');
     error.retryable = response.status >= 500;
     throw error;
@@ -68,8 +70,54 @@ function showDetail(manual) {
   byId('title').textContent = manual.filename;
   document.title = manual.filename + ' · 项目手册';
   byId('state').replaceChildren(...actions(manual));
-  byId('search').hidden = !states[manual.status].searchable || location.hash !== '#ask';
+  const asking = states[manual.status].searchable && location.hash === '#ask';
+  byId('questions').hidden = !asking;
+  byId('search').hidden = !asking;
+  byId('results').hidden = !asking;
+  const source = location.hash.match(/^#source-(\d+)$/);
+  byId('source').hidden = !source;
+  if (source) showSource(Number(source[1]));
 }
+
+async function showSource(position) {
+  const panel = byId('source');
+  panel.textContent = '正在打开引用原文…';
+  try {
+    const passages = await request(detailApi + '/source/' + position);
+    if (location.hash !== '#source-' + position) return;
+    panel.replaceChildren(element('h2', '引用原文'), ...passages.map(p => {
+      const paragraph = element('p', p.text);
+      if (p.position === position) paragraph.replaceChildren(element('mark', p.text));
+      return paragraph;
+    }), link('返回提问', '#ask'));
+    panel.querySelector('mark').scrollIntoView({ block: 'center' });
+  } catch (error) {
+    if (location.hash === '#source-' + position) panel.textContent = error.message;
+  }
+}
+
+byId('ask').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector('button');
+  const question = byId('question').value.trim();
+  if (!question) { byId('answer').textContent = '请输入问题。'; return; }
+  button.disabled = true;
+  const answer = byId('answer');
+  answer.textContent = '正在查找手册…';
+  try {
+    const result = await request(detailApi + '/questions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    });
+    answer.replaceChildren(element('p', result.text));
+    if (result.position !== null) {
+      answer.append(link(latestDetail.filename + ' · 第 ' + (result.position + 1) + ' 段', '#source-' + result.position));
+    }
+  } catch (error) {
+    answer.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 
 let latestDetail;
 window.addEventListener('hashchange', () => {

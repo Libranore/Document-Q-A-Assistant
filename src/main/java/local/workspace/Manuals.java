@@ -15,6 +15,7 @@ import static org.springframework.http.HttpStatus.*;
 public class Manuals {
     public enum Status { RECEIVED, PROCESSING, READY, EMPTY, FAILED }
     public record Manual(UUID id, String filename, Status status) {}
+    public record Passage(int position, String text) {}
 
     private final JdbcClient db;
 
@@ -39,10 +40,30 @@ public class Manuals {
                 .query(Manual.class).optional().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
-    public List<String> search(UUID id, String query) {
+    public void requireReady(UUID id) {
         if (get(id).status() != Status.READY) {
             throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
         }
+    }
+
+    public List<Passage> passages(UUID id) {
+        requireReady(id);
+        return db.sql("select position, body as text from passage where manual_id=? order by position")
+                .param(id).query(Passage.class).list();
+    }
+
+    public List<Passage> context(UUID id, int position) {
+        requireReady(id);
+        var context = db.sql("""
+                select position, body as text from passage where manual_id=?
+                and position between ? and ? order by position
+                """).params(id, (long) position - 1, (long) position + 1).query(Passage.class).list();
+        if (context.stream().noneMatch(p -> p.position() == position)) throw new ResponseStatusException(NOT_FOUND);
+        return context;
+    }
+
+    public List<String> search(UUID id, String query) {
+        requireReady(id);
         if (query.isBlank()) {
             throw new ResponseStatusException(BAD_REQUEST, "请输入检索词");
         }

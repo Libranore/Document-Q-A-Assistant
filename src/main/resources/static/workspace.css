@@ -27,3 +27,8 @@ a { color: #17685c; text-underline-offset: 3px }
 #state { margin-bottom: 20px }
 #results p { white-space: pre-wrap; overflow-wrap: anywhere }
 #error { color: #94342a }
+#answer:not(:empty), #source { margin: 16px 0; padding: 18px; background: white; border: 1px solid #cfdbdb; border-radius: 10px }
+#source p, #answer p { white-space: pre-wrap; overflow-wrap: anywhere }
+#source mark { background: #fff0ad; color: inherit; scroll-margin: 24px }
+#questions { margin-bottom: 20px }
+#question { border: 1px solid #aabbbd; border-radius: 5px; padding: 8px }
