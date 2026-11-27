@@ -14,7 +14,7 @@ createServer(async (request, response) => {
     return;
   }
   const quote = input.question.includes('错误引用') ? '最多重试 99 次' : '最多重试 3 次';
-  const content = JSON.stringify({ position: evidence.position, quote });
+  const content = JSON.stringify({ position: evidence.position, offset: evidence.offset, quote });
   response.writeHead(200, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify({ choices: [{ message: { content } }] }));
 }).listen(18082, '127.0.0.1');

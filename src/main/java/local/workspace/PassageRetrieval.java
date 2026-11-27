@@ -24,28 +24,42 @@ final class PassageRetrieval {
         return terms;
     }
 
-    record Excerpt(int position, String heading, String text) {}
+    private static final Pattern ATX = Pattern.compile("^ {0,3}(#{1,6})(?:[ \\t]+|$)([^\\r\\n]*)");
+    record Excerpt(int position, int offset, String heading, String text) {}
 
     static List<Excerpt> find(String question, List<Manuals.Passage> passages) {
         Set<String> terms = terms(question);
         List<Match> matches = new ArrayList<>();
-        String heading = "";
+        var headings = new TreeMap<Integer, String>();
         for (var passage : passages) {
-            String body = passage.text();
-            if (body.startsWith("#")) {
-                heading = body.substring(0, Math.min(200, body.length())).lines().findFirst().orElse("");
-            }
-            int headingScore = score(heading, terms);
-            for (int offset = 0; offset < body.length(); offset += WINDOW - 100) {
-                int end = Math.min(offset + WINDOW, body.length());
-                String text = body.substring(offset, end);
-                int rank = 2 * score(text, terms) + headingScore;
-                if (rank > 0) matches.add(new Match(new Excerpt(passage.position(), heading, text), rank));
-                if (end == body.length()) break;
+            int start = 0;
+            for (String block : passage.text().split("(?m)(?=^ {0,3}#{1,6}(?:[ \\t]+|$))")) {
+                var title = ATX.matcher(block);
+                if (title.find()) {
+                    int level = title.group(1).length();
+                    headings.tailMap(level).clear();
+                    String name = title.group(2);
+                    headings.put(level, name.substring(0, Math.min(name.length(), 120)));
+                }
+                String heading = String.join(" / ", headings.values());
+                collect(matches, passage.position(), start, block, heading, terms);
+                start += block.length();
             }
         }
         return matches.stream().sorted(Comparator.comparingInt(Match::score).reversed()).limit(6)
                 .map(Match::excerpt).toList();
+    }
+
+    private static void collect(List<Match> matches, int position, int start, String block,
+                                String heading, Set<String> terms) {
+        int headingScore = score(heading, terms);
+        for (int offset = 0; offset < block.length(); offset += WINDOW - 100) {
+            int end = Math.min(offset + WINDOW, block.length());
+            String text = block.substring(offset, end);
+            int rank = 2 * score(text, terms) + headingScore;
+            if (rank > 0) matches.add(new Match(new Excerpt(position, start + offset, heading, text), rank));
+            if (end == block.length()) break;
+        }
     }
 
     private static int score(String text, Set<String> terms) {

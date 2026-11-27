@@ -74,25 +74,35 @@ function showDetail(manual) {
   byId('questions').hidden = !asking;
   byId('search').hidden = !asking;
   byId('results').hidden = !asking;
-  const source = location.hash.match(/^#source-(\d+)$/);
+  const source = location.hash.match(/^#source-(\d+)-(\d+)-(\d+)$/);
   byId('source').hidden = !source;
-  if (source) showSource(Number(source[1]));
+  if (source) showSource(Number(source[1]), Number(source[2]), Number(source[3]));
 }
 
-async function showSource(position) {
+async function showSource(position, start, end) {
+  const hash = location.hash;
   const panel = byId('source');
   panel.textContent = '正在打开引用原文…';
   try {
     const passages = await request(detailApi + '/source/' + position);
-    if (location.hash !== '#source-' + position) return;
+    if (location.hash !== hash) return;
     panel.replaceChildren(element('h2', '引用原文'), ...passages.map(p => {
       const paragraph = element('p', p.text);
-      if (p.position === position) paragraph.replaceChildren(element('mark', p.text));
+      if (p.position === position) {
+        if (start >= end || end > p.text.length) throw new Error('找不到引用的原文位置。');
+        const lineStart = p.text.lastIndexOf('\n', start - 1) + 1;
+        const newline = p.text.indexOf('\n', end);
+        const lineEnd = newline === -1 ? p.text.length : newline;
+        const longLine = lineEnd - lineStart > 1000;
+        const from = longLine ? start : lineStart;
+        const to = longLine ? end : lineEnd;
+        paragraph.replaceChildren(p.text.slice(0, from), element('mark', p.text.slice(from, to)), p.text.slice(to));
+      }
       return paragraph;
     }), link('返回提问', '#ask'));
     panel.querySelector('mark').scrollIntoView({ block: 'center' });
   } catch (error) {
-    if (location.hash === '#source-' + position) panel.textContent = error.message;
+    if (location.hash === hash) panel.textContent = error.message;
   }
 }
 
@@ -109,8 +119,9 @@ byId('ask').onsubmit = async event => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
     });
     answer.replaceChildren(element('p', result.text));
-    if (result.position !== null) {
-      answer.append(link(latestDetail.filename + ' · 第 ' + (result.position + 1) + ' 段', '#source-' + result.position));
+    if (result.citation) {
+      const { position, start, end } = result.citation;
+      answer.append(link(latestDetail.filename + ' · 第 ' + (position + 1) + ' 段', `#source-${position}-${start}-${end}`));
     }
   } catch (error) {
     answer.textContent = error.message;

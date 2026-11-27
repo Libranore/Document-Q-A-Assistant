@@ -28,3 +28,20 @@ test('单问支付接入手册，回答和高亮引用均来自支付回调段',
   await expect(answer).toContainText('无法提供可核对的回答');
   await expect(answer.getByRole('link')).toHaveCount(0);
 });
+
+test('根据父标题查找正文，在紧邻的章节中只高亮引用行', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('选择 Markdown 手册').setInputFiles({
+    name: '章节手册.md', mimeType: 'text/markdown',
+    buffer: Buffer.from('## 支付回调\n\n### 失败处理\n\n最多重试 3 次。\n## 对账\n最多重试 8 次。'),
+  });
+  await page.getByRole('button', { name: '上传手册' }).click();
+  await page.getByRole('listitem').filter({ hasText: '章节手册.md' }).getByText('提问', { exact: true }).click();
+  await page.getByLabel('你的问题').fill('支付回调次数？');
+  await page.getByRole('button', { name: '发送问题' }).click();
+  await page.getByRole('region', { name: '回答', exact: true }).getByRole('link', { name: /章节手册/ }).click({timeout: 4000});
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次。');
+  await page.reload();
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次。');
+  await expect(page.getByRole('region', { name: '引用原文' })).toContainText('最多重试 8 次。');
+});
