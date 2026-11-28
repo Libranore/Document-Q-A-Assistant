@@ -37,3 +37,8 @@ a { color: #17685c; text-underline-offset: 3px }
 .answer-columns h3 { margin-top: 0; font-size: 18px }
 .answer-columns h4 { margin: 0 }
 @media (max-width: 600px) { .answer-columns { grid-template-columns: 1fr } }
+
+.scope-actions { margin-top: 24px }
+#manuals input[type=checkbox] { flex: none; width: 18px; height: 18px }
+#manuals li > a { flex: 1; overflow-wrap: anywhere }
+#scope p { overflow-wrap: anywhere }

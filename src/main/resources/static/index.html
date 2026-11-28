@@ -13,11 +13,13 @@
     <form id="upload"><label for="file">选择 Markdown 手册</label>
       <div class="controls"><input id="file" type="file" accept=".md,.markdown" required><button>上传手册</button></div>
     </form>
+    <div class="controls scope-actions"><button id="ask-selected" disabled>询问所选手册</button><button id="ask-all" disabled>问全部文档</button></div>
     <h2>我的手册</h2><p id="empty" hidden>还没有上传手册。</p><ul id="manuals"></ul>
   </section>
   <section id="detail" hidden>
     <h1 id="title"></h1><div id="state"></div>
     <section id="questions" hidden>
+      <section id="scope" aria-label="本轮查询范围"></section>
       <form id="ask"><label for="question">你的问题</label>
         <div class="controls"><input id="question" type="text" maxlength="500" required><button>发送问题</button></div>
       </form>

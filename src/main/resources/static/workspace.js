@@ -1,5 +1,12 @@
 const byId = id => document.getElementById(id);
 const manualId = new URLSearchParams(location.search).get('manual');
+const scopeParam = new URLSearchParams(location.search).get('scope');
+const scopeMode = !manualId && scopeParam !== null;
+const requestedIds = scopeMode && scopeParam !== 'all' ? scopeParam.split(',') : [];
+let queryScope = [];
+let answeredScope = false;
+let scopeQuestionPending = false;
+const selectedIds = new Set();
 const states = {
   RECEIVED: { label: '已接收', pending: true },
   PROCESSING: { label: '处理中', pending: true },
@@ -71,6 +78,7 @@ function showDetail(manual) {
   document.title = manual.filename + ' · 项目手册';
   byId('state').replaceChildren(...actions(manual));
   const asking = states[manual.status].searchable && location.hash === '#ask';
+  showQueryScope([manual]);
   byId('questions').hidden = !asking;
   byId('search').hidden = !asking;
   byId('results').hidden = !asking;
@@ -79,14 +87,15 @@ function showDetail(manual) {
   if (source) showSource(Number(source[1]), Number(source[2]), Number(source[3]));
 }
 
-async function showSource(position, start, end) {
+async function showSource(position, start, end, sourceId = manualId) {
   const hash = location.hash;
   const panel = byId('source');
   panel.textContent = '正在打开引用原文…';
   try {
-    const passages = await request(detailApi + '/source/' + position);
+    const passages = await request(endpoint + '/' + encodeURIComponent(sourceId) + '/source/' + position);
+    const sourceManual = scopeMode ? await request(endpoint + '/' + encodeURIComponent(sourceId)) : null;
     if (location.hash !== hash) return;
-    panel.replaceChildren(element('h2', '引用原文'), ...passages.map(p => {
+    panel.replaceChildren(element('h2', sourceManual ? sourceManual.filename + ' · 引用原文' : '引用原文'), ...passages.map(p => {
       const paragraph = element('p', p.text);
       if (p.position === position) {
         if (start >= end || end > p.text.length) throw new Error('找不到引用的原文位置。');
@@ -114,10 +123,16 @@ byId('ask').onsubmit = async event => {
   button.disabled = true;
   const answer = byId('answer');
   answer.textContent = '正在查找手册…';
+  scopeQuestionPending = scopeMode;
   try {
-    const result = await request(detailApi + '/questions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    if (scopeMode && scopeParam === 'all') {
+      showQueryScope((await request(endpoint)).filter(m => states[m.status].searchable));
+      if (!queryScope.length) throw new Error('暂无可提问的手册。');
+    }
+    const result = await request(scopeMode ? '/api/questions' : detailApi + '/questions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopeMode ? { question, manualIds: scopeParam === 'all' ? queryScope.map(m => m.id) : requestedIds } : { question }),
     });
+    if (result.scope) { showQueryScope(result.scope); answeredScope = true; }
     const columns = element('div', '');
     columns.className = 'answer-columns';
     for (const [title, items, supported] of [
@@ -131,9 +146,9 @@ byId('ask').onsubmit = async event => {
       for (const item of items) {
         const row = element('li', supported ? '' : item);
         if (supported) {
-          const { position, start, end } = item.citation;
+          const { manualId: sourceId, filename, position, start, end } = item.citation;
           row.append(element('h4', item.item), element('p', item.text),
-            link(latestDetail.filename + ' · 第 ' + (position + 1) + ' 段', `#source-${position}-${start}-${end}`));
+            link(filename + ' · 第 ' + (position + 1) + ' 段', scopeMode ? `#source-${sourceId}-${position}-${start}-${end}` : `#source-${position}-${start}-${end}`));
         }
         list.append(row);
       }
@@ -144,22 +159,53 @@ byId('ask').onsubmit = async event => {
   } catch (error) {
     answer.textContent = error.message;
   } finally {
+    scopeQuestionPending = false;
     button.disabled = false;
   }
 };
 
+function showQueryScope(manuals) {
+  queryScope = manuals;
+  byId('scope').replaceChildren(element('h2', '本轮查询范围'),
+    element('p', manuals.length ? manuals.map(m => m.filename).join('、') : '暂无可提问的手册。'));
+}
+
+function showScope() {
+  byId('title').textContent = scopeParam === 'all' ? '全部已就绪手册问答' : '所选手册问答';
+  const source = location.hash.match(/^#source-([0-9a-f-]{36})-(\d+)-(\d+)-(\d+)$/);
+  byId('questions').hidden = !!source;
+  byId('source').hidden = !source;
+  byId('ask').querySelector('button').disabled = scopeQuestionPending || queryScope.length === 0;
+  if (source) showSource(Number(source[2]), Number(source[3]), Number(source[4]), source[1]);
+}
+
 let latestDetail;
 window.addEventListener('hashchange', () => {
-  if (latestDetail) showDetail(latestDetail);
+  if (scopeMode) showScope();
+  else if (latestDetail) showDetail(latestDetail);
 });
 
 let listedManuals = [];
 function showList(manuals) {
   listedManuals = manuals;
+  for (const id of selectedIds) {
+    if (!manuals.some(m => m.id === id && states[m.status].searchable)) selectedIds.delete(id);
+  }
+  byId('ask-selected').disabled = selectedIds.size === 0;
+  byId('ask-all').disabled = !manuals.some(m => states[m.status].searchable);
   byId('empty').hidden = manuals.length > 0;
   byId('manuals').replaceChildren(...manuals.map(manual => {
     const row = document.createElement('li');
-    row.append(link(manual.filename, detailUrl(manual.id)), ...actions(manual));
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.setAttribute('aria-label', '选择 ' + manual.filename);
+    checkbox.disabled = !states[manual.status].searchable;
+    checkbox.checked = selectedIds.has(manual.id);
+    checkbox.onchange = () => {
+      if (checkbox.checked) selectedIds.add(manual.id); else selectedIds.delete(manual.id);
+      byId('ask-selected').disabled = selectedIds.size === 0;
+    };
+    row.append(checkbox, link(manual.filename, detailUrl(manual.id)), ...actions(manual));
     return row;
   }));
 }
@@ -176,6 +222,9 @@ async function refresh() {
     if (manualId) {
       latestDetail = data;
       showDetail(data);
+    } else if (scopeMode) {
+      if (!answeredScope && !scopeQuestionPending) showQueryScope(data.filter(m => states[m.status].searchable && (scopeParam === 'all' || requestedIds.includes(m.id))));
+      showScope();
     } else {
       showList(data);
     }
@@ -226,6 +275,8 @@ byId('search').onsubmit = async event => {
   }
 };
 
-byId('library').hidden = !!manualId;
-byId('detail').hidden = !manualId;
+byId('ask-selected').onclick = () => { location.href = '/?scope=' + encodeURIComponent([...selectedIds].join(',')) + '#ask'; };
+byId('ask-all').onclick = () => { location.href = '/?scope=all#ask'; };
+byId('library').hidden = !!manualId || scopeMode;
+byId('detail').hidden = !manualId && !scopeMode;
 refresh();
