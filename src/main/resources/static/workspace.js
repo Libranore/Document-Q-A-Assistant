@@ -118,11 +118,29 @@ byId('ask').onsubmit = async event => {
     const result = await request(detailApi + '/questions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
     });
-    answer.replaceChildren(element('p', result.text));
-    if (result.citation) {
-      const { position, start, end } = result.citation;
-      answer.append(link(latestDetail.filename + ' · 第 ' + (position + 1) + ' 段', `#source-${position}-${start}-${end}`));
+    const columns = element('div', '');
+    columns.className = 'answer-columns';
+    for (const [title, items, supported] of [
+      ['有原文依据', result.supported, true],
+      ['本次未找到原文依据', result.missing, false],
+    ]) {
+      const section = element('section', '');
+      section.setAttribute('aria-label', title);
+      section.append(element('h3', title));
+      const list = element('ul', '');
+      for (const item of items) {
+        const row = element('li', supported ? '' : item);
+        if (supported) {
+          const { position, start, end } = item.citation;
+          row.append(element('h4', item.item), element('p', item.text),
+            link(latestDetail.filename + ' · 第 ' + (position + 1) + ' 段', `#source-${position}-${start}-${end}`));
+        }
+        list.append(row);
+      }
+      section.append(items.length ? list : element('p', supported ? '本次没有找到可核对的原文。' : '没有待确认的事项。'));
+      columns.append(section);
     }
+    answer.replaceChildren(columns);
   } catch (error) {
     answer.textContent = error.message;
   } finally {

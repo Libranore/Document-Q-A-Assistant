@@ -32,3 +32,8 @@ a { color: #17685c; text-underline-offset: 3px }
 #source mark { background: #fff0ad; color: inherit; scroll-margin: 24px }
 #questions { margin-bottom: 20px }
 #question { border: 1px solid #aabbbd; border-radius: 5px; padding: 8px }
+.answer-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px }
+.answer-columns li { display: block; overflow-wrap: anywhere }
+.answer-columns h3 { margin-top: 0; font-size: 18px }
+.answer-columns h4 { margin: 0 }
+@media (max-width: 600px) { .answer-columns { grid-template-columns: 1fr } }
