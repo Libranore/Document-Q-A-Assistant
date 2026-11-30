@@ -116,12 +116,27 @@ function showDetail(manual) {
   byId('questions').hidden = !asking;
   byId('search').hidden = !searching;
   byId('results').hidden = !searching;
-  const source = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(\d+)-(\d+)-(\d+)$/);
-  byId('source').hidden = !source;
-  if (source) showSource(Number(source[2]), Number(source[3]), Number(source[4]), source[1] || manualId);
+  updateSource();
 }
 
-async function showSource(position, start, end, sourceId = manualId) {
+function citationHash({manualId, position, start, end}) {
+  return `#source-${manualId}-${position}-${start}-${end}`;
+}
+
+let openSourceHash = '';
+function updateSource() {
+  const match = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(\d+)-(\d+)-(\d+)$/);
+  const id = match && (match[1] || manualId);
+  byId('source').hidden = !id;
+  if (!id) { openSourceHash = ''; return false; }
+  if (openSourceHash !== location.hash) {
+    openSourceHash = location.hash;
+    showSource({manualId: id, position: Number(match[2]), start: Number(match[3]), end: Number(match[4])});
+  }
+  return true;
+}
+
+async function showSource({manualId: sourceId, position, start, end}) {
   const hash = location.hash;
   const panel = byId('source');
   panel.textContent = '正在打开引用原文…';
@@ -181,12 +196,11 @@ byId('ask').onsubmit = async event => {
   const result = {supported: [], missing: []};
   activeResult = result;
   try {
-    if (scopeMode && scopeParam === 'all') {
-      showQueryScope((await request(endpoint)).filter(m => states[m.status].searchable));
-      if (!queryScope.length) throw new Error('暂无可提问的手册。');
-    }
+    const payload = {question, conversationId};
+    if (scopeMode && scopeParam === 'all') payload.all = true;
+    else if (scopeMode) payload.manualIds = requestedIds;
     await request(scopeMode ? '/api/questions' : detailApi + '/questions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopeMode ? { question, conversationId, manualIds: scopeParam === 'all' ? queryScope.map(m => m.id) : requestedIds } : { question, conversationId }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     }, event => {
       applyAnswerEvent(result, event);
       if (event.type === 'scope') { showQueryScope(event.scope); answeredScope = true; }
@@ -227,16 +241,16 @@ function renderAnswer(result, pending, failed = false, target = byId('answer')) 
             row.append(element('strong', '来源存在冲突'));
           }
           for (const source of item.sources || [item]) {
-            const { manualId: sourceId, filename, position, start, end } = source.citation;
+            const {filename, position} = source.citation;
             const evidence = element('div', '');
             evidence.append(element('p', source.text),
-              link(filename + ' · 第 ' + (position + 1) + ' 段', `#source-${sourceId}-${position}-${start}-${end}`));
+              link(filename + ' · 第 ' + (position + 1) + ' 段', citationHash(source.citation)));
             row.append(evidence);
           }
         }
         list.append(row);
       }
-      section.append(items.length ? list : element('p', failed ? '查找未完成，尚不能确定剩余事项。' : pending ? '仍在查找，尚未结束。' : supported ? '本次没有找到可核对的原文。' : '没有待确认的事项。'));
+      section.append(items.length ? list : element('p', failed ? '查找未完成，尚不能确定剩余事项。' : pending ? '仍在查找，尚未结束。' : supported ? '本次没有找到可核对的原文。' : '本轮事项清单中的每一项均已找到依据。'));
       columns.append(section);
     }
     target.replaceChildren(...(pending ? [element('p', '正在查找手册…')] : []), columns);
@@ -305,11 +319,8 @@ function showQueryScope(manuals) {
 
 function showScope() {
   byId('title').textContent = scopeParam === 'all' ? '全部已就绪手册问答' : '所选手册问答';
-  const source = location.hash.match(/^#source-([0-9a-f-]{36})-(\d+)-(\d+)-(\d+)$/);
-  byId('questions').hidden = !!source;
-  byId('source').hidden = !source;
+  byId('questions').hidden = updateSource();
   byId('ask').querySelector('button').disabled = conversationBusy || scopeQuestionPending || queryScope.length === 0;
-  if (source) showSource(Number(source[2]), Number(source[3]), Number(source[4]), source[1]);
 }
 
 let latestDetail;

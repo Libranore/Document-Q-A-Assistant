@@ -1,7 +1,6 @@
 # 01: 上传手册并看到它就绪
 
 Status: ready-for-agent
-Blocked by: None (can start immediately)
 
 **What to build:** 在本机运行的 Spring Boot 单人工作区上传 Markdown 项目手册，用户能在文档管理页跟踪每份手册何时可以提问。
 

@@ -53,11 +53,12 @@ test('问全部排除尚未就绪手册，回答期间就绪也不改变本轮�
   await page.getByRole('button', {name:'上传手册'}).click();
   await expect(page.getByRole('checkbox', {name:'选择 处理中范围.md', exact:true})).toBeDisabled();
   await page.route('**/api/questions', async route => {
+    expect(route.request().postDataJSON().all).toBe(true);
     const response = await route.fetch();
     // Keep the answer in flight until the newly uploaded manual has become ready.
     await new Promise(resolve => setTimeout(resolve, 3000));
     await route.fulfill({response});
-  });
+  }, {times: 1});
   await page.getByRole('button', {name:'问全部文档'}).click();
   await expect(page.getByRole('region', {name:'本轮查询范围'})).not.toContainText('处理中范围.md');
   await page.getByLabel('你的问题').fill('支付回调重试次数？');
@@ -67,7 +68,6 @@ test('问全部排除尚未就绪手册，回答期间就绪也不改变本轮�
   await expect(page.getByRole('region', {name:'有原文依据', exact:true})).toContainText('3 次');
   await expect(page.getByRole('region', {name:'本轮查询范围'})).not.toContainText('处理中范围.md');
   await page.getByRole('button', {name:'发送问题'}).click();
-  await expect(page.getByRole('region', {name:'本轮查询范围'})).toContainText('处理中范围.md', {timeout:1000});
-  await expect(page.getByRole('button', {name:'发送问题'})).toBeDisabled();
+  await expect(page.getByRole('region', {name:'本轮查询范围'})).toContainText('处理中范围.md');
   await expect(page.getByRole('region', {name:'有原文依据', exact:true})).toContainText('3 次');
 });

@@ -99,6 +99,10 @@ public class Manuals {
     public void index(UUID id) {
         String source = db.sql("select source_text from manual where id=?").param(id).query(String.class).single();
         String content = source.startsWith("\uFEFF") ? source.substring(1) : source;
+        if (!ManualMarkdown.hasBody(ManualMarkdown.PARSER.parse(content))) {
+            db.sql("update manual set status='EMPTY' where id=?").param(id).update();
+            return;
+        }
         List<String> passages = Arrays.stream(content.split("\\R\\s*\\R"))
                 .map(String::strip)
                 .filter(text -> text.codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c)))

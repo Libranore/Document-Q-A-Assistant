@@ -42,10 +42,14 @@ createServer(async (request, response) => {
   if (!payload.stream) { response.writeHead(400).end(); return; }
   response.writeHead(200, {'Content-Type':'text/event-stream'});
   const delta = content => response.write('data: ' + JSON.stringify({choices:[{delta:{content}}]}) + '\n\n');
+  const planned = items.map(item => item.item);
+  delta(JSON.stringify({items: planned}) + '\n');
+  if (input.question.includes('漏答')) items.splice(1);
   // Split JSON across model deltas to exercise incremental decoding.
   for (let i=0; i<items.length; i++) {
     const line = JSON.stringify(items[i]) + '\n';
     delta(line.slice(0,7)); delta(line.slice(7));
+    if (input.question.includes('多项刷新')) await new Promise(resolve => setTimeout(resolve, 700));
     if (i === 1 && input.question.includes('渐进')) {
       await new Promise(resolve=>setTimeout(resolve,input.question.includes('慢速') ? 31000 : 3000));
       if (input.question.includes('中断')) { response.end(); return; }
