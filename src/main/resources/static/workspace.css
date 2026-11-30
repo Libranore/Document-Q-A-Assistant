@@ -42,3 +42,6 @@ a { color: #17685c; text-underline-offset: 3px }
 #manuals input[type=checkbox] { flex: none; width: 18px; height: 18px }
 #manuals li > a { flex: 1; overflow-wrap: anywhere }
 #scope p { overflow-wrap: anywhere }
+
+.answer-columns .conflict { border-left: 4px solid #a45d12 }
+.conflict > strong { color: #81460a }

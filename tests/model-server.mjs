@@ -27,6 +27,14 @@ createServer(async (request, response) => {
     items.push(source ? {item:label, manualId:source.manualId, position:source.position, offset:source.offset, quote}
       : {item:label, position:null, quote:''});
   }
+  if (input.question.includes('生产环境支付回调实际生效')) {
+    const sources = input.passages.filter(p => /生产环境支付回调最多重试 [35] 次/.test(p.text));
+    if (sources.length >= 2) {
+      items.splice(0, items.length, {item:'生产环境支付回调实际生效的重试次数', conflict:sources.map(p => ({manualId:p.manualId, position:p.position, offset:p.offset, quote:p.text}))});
+    }
+  }
+  if (items[0]?.conflict && input.question.includes('错误冲突引用')) items[0].conflict[1].quote = '最多重试 99 次';
+  if (items[0]?.conflict && input.question.includes('重复冲突引用')) items[0].conflict[1] = items[0].conflict[0];
   if (!payload.stream) { response.writeHead(400).end(); return; }
   response.writeHead(200, {'Content-Type':'text/event-stream'});
   const delta = content => response.write('data: ' + JSON.stringify({choices:[{delta:{content}}]}) + '\n\n');

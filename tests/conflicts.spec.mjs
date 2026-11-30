@@ -1,0 +1,50 @@
+import { test, expect } from '@playwright/test';
+
+async function openManuals(page, suffix = '') {
+  const manuals = [
+    ['冲突甲' + suffix + '说明.md', '生产环境支付回调最多重试 3 次。'],
+    ['冲突乙' + suffix + '说明.md', '生产环境支付回调最多重试 5 次。'],
+  ];
+  await page.goto('/');
+  for (const [name, text] of manuals) {
+    await page.getByLabel('选择 Markdown 手册').setInputFiles({name, mimeType:'text/markdown', buffer:Buffer.from(text)});
+    await page.getByRole('button', {name:'上传手册'}).click();
+    await expect(page.getByRole('listitem').filter({hasText:name})).toContainText('可提问');
+    await page.getByRole('checkbox', {name:'选择 ' + name, exact:true}).check();
+  }
+  await page.getByRole('button', {name:'询问所选手册'}).click();
+  return manuals;
+}
+
+test('同一条件下冲突的两处原文均可核对，实际生效次数仍待确认', async ({page}) => {
+  const manuals = await openManuals(page);
+  await page.getByLabel('你的问题').fill('生产环境支付回调实际生效的重试次数是多少？');
+  await page.getByRole('button', {name:'发送问题'}).click();
+  const left = page.getByRole('region', {name:'有原文依据',exact:true});
+  const right = page.getByRole('region', {name:'本次未找到原文依据',exact:true});
+  await expect(left).toContainText('来源存在冲突');
+  await expect(left).toContainText('3 次');
+  await expect(left).toContainText('5 次');
+  await expect(right).toContainText('无法');
+  await expect(right).toContainText('实际生效');
+  await expect(right).toContainText('重试次数');
+  await expect(right.getByRole('link')).toHaveCount(0);
+  for (const [name,text] of manuals) {
+    await left.getByRole('link', {name:new RegExp(name)}).click();
+    await expect(page.getByRole('region', {name:'引用原文'})).toContainText(name);
+    await expect(page.locator('mark')).toHaveText(text);
+    await page.getByRole('link', {name:'返回提问'}).click();
+  }
+});
+
+for (const fault of ['错误冲突引用', '重复冲突引用']) {
+  test(fault + '不能展示为已核对的冲突', async ({page}) => {
+    await openManuals(page, fault);
+    await page.getByLabel('你的问题').fill('生产环境支付回调实际生效的重试次数是多少？' + fault);
+    await page.getByRole('button', {name:'发送问题'}).click();
+    const answer = page.getByRole('region', {name:'回答',exact:true});
+    await expect(answer).toContainText('查找未完成');
+    await expect(answer.getByRole('link')).toHaveCount(0);
+    await expect(answer).not.toContainText('来源存在冲突');
+  });
+}

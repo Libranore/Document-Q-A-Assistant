@@ -159,7 +159,7 @@ byId('ask').onsubmit = async event => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopeMode ? { question, manualIds: scopeParam === 'all' ? queryScope.map(m => m.id) : requestedIds } : { question }),
     }, event => {
       if (event.type === 'scope') { showQueryScope(event.scope); answeredScope = true; }
-      else if (event.type === 'supported') result.supported.push(event.item);
+      else if ((event.type === 'supported' || event.type === 'conflict')) result.supported.push(event.item);
       else if (event.type === 'complete') result.missing = event.missing;
       else throw new Error('查找未完成：收到异常响应，请重试。');
       renderAnswer(result, event.type !== 'complete');
@@ -191,9 +191,18 @@ function renderAnswer(result, pending, failed = false) {
       for (const item of items) {
         const row = element('li', supported ? '' : item);
         if (supported) {
-          const { manualId: sourceId, filename, position, start, end } = item.citation;
-          row.append(element('h4', item.item), element('p', item.text),
-            link(filename + ' · 第 ' + (position + 1) + ' 段', scopeMode ? `#source-${sourceId}-${position}-${start}-${end}` : `#source-${position}-${start}-${end}`));
+          row.append(element('h4', item.item));
+          if (item.sources) {
+            row.className = 'conflict';
+            row.append(element('strong', '来源存在冲突'));
+          }
+          for (const source of item.sources || [item]) {
+            const { manualId: sourceId, filename, position, start, end } = source.citation;
+            const evidence = element('div', '');
+            evidence.append(element('p', source.text),
+              link(filename + ' · 第 ' + (position + 1) + ' 段', scopeMode ? `#source-${sourceId}-${position}-${start}-${end}` : `#source-${position}-${start}-${end}`));
+            row.append(evidence);
+          }
         }
         list.append(row);
       }
