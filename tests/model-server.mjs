@@ -8,7 +8,7 @@ createServer(async (request, response) => {
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
   const evidence = input.passages.find(p => p.text.includes('最多重试 3 次'));
   if (request.url !== '/v1/chat/completions' || request.headers.authorization !== 'Bearer test-only'
-      || payload.model !== 'test-model' || !input.question.includes('支付回调')) {
+      || payload.model !== 'test-model' || !input.question.includes('支付回调') && !(input.question.includes('那每次隔多久') && input.history?.some(t => t.question.includes('支付回调')))) {
     response.writeHead(400).end();
     return;
   }
@@ -35,6 +35,10 @@ createServer(async (request, response) => {
   }
   if (items[0]?.conflict && input.question.includes('错误冲突引用')) items[0].conflict[1].quote = '最多重试 99 次';
   if (items[0]?.conflict && input.question.includes('重复冲突引用')) items[0].conflict[1] = items[0].conflict[0];
+  if (input.question.includes('那每次隔多久')) {
+    const source = input.passages.find(p => p.text.includes('支付回调每次重试间隔 30 秒。'));
+    items.splice(0, items.length, source ? {item:'支付回调重试间隔',manualId:source.manualId,position:source.position,offset:source.offset,quote:'支付回调每次重试间隔 30 秒。'} : {item:'支付回调重试间隔',position:null,quote:''});
+  }
   if (!payload.stream) { response.writeHead(400).end(); return; }
   response.writeHead(200, {'Content-Type':'text/event-stream'});
   const delta = content => response.write('data: ' + JSON.stringify({choices:[{delta:{content}}]}) + '\n\n');

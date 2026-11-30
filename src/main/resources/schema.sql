@@ -11,3 +11,15 @@ create table if not exists passage (
     body clob not null,
     primary key (manual_id, position)
 );
+create table if not exists conversation (
+    id uuid primary key,
+    busy boolean default false not null
+);
+create table if not exists conversation_turn (
+    id uuid primary key,
+    conversation_id uuid references conversation(id) not null,
+    turn_order bigint generated always as identity,
+    question varchar not null,
+    events clob not null,
+    status varchar not null
+);

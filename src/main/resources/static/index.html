@@ -20,9 +20,11 @@
     <h1 id="title"></h1><div id="state"></div>
     <section id="questions" hidden>
       <section id="scope" aria-label="本轮查询范围"></section>
+      <section id="history" aria-label="历史问答"></section>
       <form id="ask"><label for="question">你的问题</label>
         <div class="controls"><input id="question" type="text" maxlength="500" required><button>发送问题</button></div>
       </form>
+      <p id="current-question"></p>
       <section id="answer" aria-label="回答" aria-live="polite"></section>
     </section>
     <section id="source" aria-label="引用原文" hidden></section>

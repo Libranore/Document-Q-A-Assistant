@@ -27,12 +27,13 @@ import static org.springframework.http.HttpStatus.*;
 @RestController
 @RequestMapping("/api")
 class ManualQuestions {
-    record Question(String question, List<UUID> manualIds, boolean all) {}
+    record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId) {}
     record Evidence(UUID manualId, String filename, int position, int offset, String heading, String text) {}
     record Citation(UUID manualId, String filename, int position, int start, int end) {}
     record AnswerItem(String item, String text, Citation citation) {}
     record ConflictItem(String item, List<AnswerItem> sources) {}
     private static final String INSTRUCTIONS = """
+            history 是本会话按时间排列的已完成问答，仅用于理解追问主题和指代。优先沿用最近相关主题；本轮事实必须重新由 passages 支持，不能将历史答案当作原文证据。
             先按原问题列出用户询问的所有独立事项，不能因缺少原文而遗漏或合并事项。
             每个事项用简短名称 item 标识（如重试次数、重试间隔、告警接收人），名称仅描述问题，不含答案或推测。
             为每个事项从手册片段中选出直接回答它的一段连续原文，保留适用条件。heading 仅供理解章节。
@@ -46,6 +47,7 @@ class ManualQuestions {
             没有充分依据的事项仍须列出，使用 {"item":"事项名称","position":null,"quote":""}，不补写推测值或引用。
             即使 passages 为空也须逐项列出。每个事项恰好出现一次，至少一项。最后另起一行输出 {"done":true}。不要代码围栏。
             """;
+    private final Conversations conversations;
     private final Manuals manuals;
     private final ObjectMapper json;
     private final RestClient model;
@@ -53,9 +55,10 @@ class ManualQuestions {
     private final String key;
     private final String name;
 
-    ManualQuestions(Manuals manuals, ObjectMapper json, @Value("${manual.model.url:}") String url,
+    ManualQuestions(Manuals manuals, Conversations conversations, ObjectMapper json, @Value("${manual.model.url:}") String url,
                     @Value("${manual.model.key:}") String key, @Value("${manual.model.name:}") String name) {
         this.manuals = manuals;
+        this.conversations = conversations;
         this.json = json;
         this.url = url;
         this.key = key;
@@ -66,6 +69,9 @@ class ManualQuestions {
         this.model = RestClient.builder().requestFactory(transport).build();
     }
 
+    @GetMapping("/conversations/{id}")
+    List<Conversations.Turn> history(@PathVariable UUID id) { return conversations.history(id); }
+
     @GetMapping("/manuals/{id}/source/{position}")
     List<Manuals.Passage> source(@PathVariable UUID id, @PathVariable int position) {
         return manuals.context(id, position);
@@ -73,7 +79,7 @@ class ManualQuestions {
 
     @PostMapping(value = "/manuals/{id}/questions", produces = "application/x-ndjson")
     StreamingResponseBody ask(@PathVariable UUID id, @RequestBody Question input) throws JsonProcessingException {
-        return answer(input.question(), List.of(manuals.get(id)));
+        return answer(input, List.of(manuals.get(id)));
     }
 
     @PostMapping(value = "/questions", produces = "application/x-ndjson")
@@ -89,40 +95,65 @@ class ManualQuestions {
             scope = input.manualIds().stream().distinct().map(manuals::get).toList();
         }
         if (scope.isEmpty()) throw new ResponseStatusException(CONFLICT, "没有可提问的手册");
-        return answer(input.question(), scope);
+        return answer(input, scope);
     }
 
-    private StreamingResponseBody answer(String question, List<Manuals.Manual> scope) throws JsonProcessingException {
+    private StreamingResponseBody answer(Question input, List<Manuals.Manual> scope) throws JsonProcessingException {
+        String question = input.question();
+        UUID conversation = input.conversationId() == null ? UUID.randomUUID() : input.conversationId();
         if (question == null || question.isBlank() || question.length() > 500) {
             throw new ResponseStatusException(BAD_REQUEST, "问题长度应为 1 至 500 个字符");
         }
+        var history = conversations.history(conversation).stream().filter(t -> t.status().equals("COMPLETE")).toList();
+        history = history.subList(Math.max(0, history.size() - 6), history.size());
+        final var context = history;
+        String previousTopic = context.isEmpty() ? "" : context.get(context.size() - 1).events().stream()
+                .filter(e -> e.path("type").asText().equals("supported") || e.path("type").asText().equals("conflict"))
+                .map(e -> e.path("item").path("item").asText() + " " + e.path("item").path("text").asText())
+                .collect(java.util.stream.Collectors.joining(" "));
+        if (previousTopic.length() > 2000) previousTopic = previousTopic.substring(0, 2000);
+        String retrievalQuestion = question + " " + previousTopic + " " + String.join(" ", context.stream().map(Conversations.Turn::question).toList());
         var passages = new ArrayList<Evidence>();
         for (var manual : scope) {
-            for (var excerpt : PassageRetrieval.find(question, manuals.passages(manual.id()))) {
+            for (var excerpt : PassageRetrieval.find(retrievalQuestion, manuals.passages(manual.id()))) {
                 passages.add(new Evidence(manual.id(), manual.filename(), excerpt.position(), excerpt.offset(), excerpt.heading(), excerpt.text()));
             }
         }
         if (url.isBlank() || key.isBlank() || name.isBlank()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
+        UUID turn = conversations.begin(conversation, question);
         return output -> {
+            var events = new AnswerEvents(output, conversation, turn);
             try {
-                send(output, Map.of("type", "scope", "scope", scope));
-                var stream = new ModelItems(output, passages);
-                askModel(question, passages, stream);
+                events.send(Map.of("type", "scope", "scope", scope, "conversationId", conversation));
+                var stream = new ModelItems(events, passages);
+                askModel(question, passages, context, stream);
                 if (!stream.done || stream.names.isEmpty()) throw new IOException("Incomplete model answer");
-                send(output, Map.of("type", "complete", "missing", stream.missing));
+                events.send(Map.of("type", "complete", "missing", stream.missing));
             } catch (Exception failure) {
-                send(output, Map.of("type", "error", "message", "查找未完成：模型服务暂时无法提供可核对的回答，请重试。"));
+                org.slf4j.LoggerFactory.getLogger(ManualQuestions.class).warn("Question stream failed", failure);
+                events.send(Map.of("type", "error", "message", "查找未完成：模型服务暂时无法提供可核对的回答，请重试。"));
             }
         };
     }
 
-    private void send(OutputStream output, Object event) throws IOException {
-        output.write((json.writeValueAsString(event) + "\n").getBytes(StandardCharsets.UTF_8));
-        output.flush();
+    private final class AnswerEvents {
+        private final OutputStream output;
+        private final UUID conversation, turn;
+        private final List<Object> saved = new ArrayList<>();
+        AnswerEvents(OutputStream output, UUID conversation, UUID turn) {
+            this.output = output; this.conversation = conversation; this.turn = turn;
+        }
+        void send(Map<String, ?> event) throws IOException {
+            saved.add(event);
+            String type = event.get("type").toString();
+            conversations.save(conversation, turn, saved, type.equals("complete") ? "COMPLETE" : type.equals("error") ? "FAILED" : "RUNNING");
+            output.write((json.writeValueAsString(event) + "\n").getBytes(StandardCharsets.UTF_8));
+            output.flush();
+        }
     }
 
     private final class ModelItems {
-        private final OutputStream output;
+        private final AnswerEvents events;
         private final List<Evidence> passages;
         private final HashSet<String> names = new HashSet<>();
         private final List<String> missing = new ArrayList<>();
@@ -130,8 +161,8 @@ class ManualQuestions {
         private int characters;
         private boolean done;
 
-        ModelItems(OutputStream output, List<Evidence> passages) {
-            this.output = output;
+        ModelItems(AnswerEvents events, List<Evidence> passages) {
+            this.events = events;
             this.passages = passages;
         }
 
@@ -162,7 +193,7 @@ class ManualQuestions {
             }
             Citation citation = verifyCitation(item, passages);
             if (citation == null) missing.add(label);
-            else send(output, Map.of("type", "supported", "item", new AnswerItem(label, item.path("quote").textValue().strip(), citation)));
+            else events.send(Map.of("type", "supported", "item", new AnswerItem(label, item.path("quote").textValue().strip(), citation)));
         }
         private void acceptConflict(String label, JsonNode evidence) throws IOException {
             if (!evidence.isArray() || evidence.size() < 2 || evidence.size() > 20)
@@ -179,7 +210,7 @@ class ManualQuestions {
             }
             if (quotes.size() < 2) throw new IOException("Identical conflict evidence");
             // Publish only after every source has passed the same citation checks as a normal answer.
-            send(output, Map.of("type", "conflict", "item", new ConflictItem(label, sources)));
+            events.send(Map.of("type", "conflict", "item", new ConflictItem(label, sources)));
             missing.add(label + "：来源存在冲突，无法从本轮手册确定实际生效的值。");
         }
     }
@@ -205,9 +236,9 @@ class ManualQuestions {
         throw new ResponseStatusException(BAD_GATEWAY);
     }
 
-    private void askModel(String question, List<Evidence> passages, ModelItems items) throws JsonProcessingException {
+    private void askModel(String question, List<Evidence> passages, List<Conversations.Turn> history, ModelItems items) throws JsonProcessingException {
         var messages = List.of(Map.of("role", "system", "content", INSTRUCTIONS),
-                Map.of("role", "user", "content", json.writeValueAsString(Map.of("question", question, "passages", passages))));
+                Map.of("role", "user", "content", json.writeValueAsString(Map.of("question", question, "passages", passages, "history", history))));
         model.post().uri(url).headers(h -> h.setBearerAuth(key))
                 .contentType(MediaType.APPLICATION_JSON).body(Map.of("model", name, "messages", messages, "stream", true))
                 .exchange((request, response) -> {

@@ -7,6 +7,11 @@ let queryScope = [];
 let answeredScope = false;
 let scopeQuestionPending = false;
 const selectedIds = new Set();
+let conversationId = new URLSearchParams(location.search).get('conversation');
+let conversationBusy = false;
+let activeQuestion = '';
+let activeResult = null;
+let pastTurns = [];
 const states = {
   RECEIVED: { label: '已接收', pending: true },
   PROCESSING: { label: '处理中', pending: true },
@@ -63,7 +68,7 @@ async function request(url, options, onEvent) {
   if (!response.ok) {
     const error = new Error({
       400: '请使用 UTF-8 编码的 Markdown 文件，或检查输入内容。',
-      404: '找不到这份手册。', 409: '手册仍在处理。', 413: '文件超过 5 MB。',
+      404: '找不到这份手册。', 409: '手册仍在处理，或会话中的上一问尚未结束。', 413: '文件超过 5 MB。',
       502: '模型服务暂时无法提供可核对的回答，请重试。',
       503: '请先按 README 配置在线模型，再重启工作区。',
     }[response.status] || '请求失败，请稍后重试。');
@@ -107,9 +112,9 @@ function showDetail(manual) {
   byId('questions').hidden = !asking;
   byId('search').hidden = !asking;
   byId('results').hidden = !asking;
-  const source = location.hash.match(/^#source-(\d+)-(\d+)-(\d+)$/);
+  const source = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(\d+)-(\d+)-(\d+)$/);
   byId('source').hidden = !source;
-  if (source) showSource(Number(source[1]), Number(source[2]), Number(source[3]));
+  if (source) showSource(Number(source[2]), Number(source[3]), Number(source[4]), source[1] || manualId);
 }
 
 async function showSource(position, start, end, sourceId = manualId) {
@@ -142,42 +147,55 @@ async function showSource(position, start, end, sourceId = manualId) {
 
 byId('ask').onsubmit = async event => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector('button');
+  await restoration;
+  if (conversationBusy) return;
+  const button = byId('ask').querySelector('button');
   const question = byId('question').value.trim();
   if (!question) { byId('answer').textContent = '请输入问题。'; return; }
   button.disabled = true;
+  if (!conversationId) {
+    conversationId = crypto.randomUUID();
+    const url = new URL(location.href); url.searchParams.set('conversation', conversationId);
+    history.replaceState(null, '', url);
+  }
+  if (activeResult) pastTurns.push({question:activeQuestion, result:activeResult});
+  renderHistory();
+  activeQuestion = question;
+  byId('current-question').textContent = question;
+  conversationBusy = true;
   const answer = byId('answer');
   answer.textContent = '正在查找手册…';
   scopeQuestionPending = scopeMode;
   const result = {supported: [], missing: []};
+  activeResult = result;
   try {
     if (scopeMode && scopeParam === 'all') {
       showQueryScope((await request(endpoint)).filter(m => states[m.status].searchable));
       if (!queryScope.length) throw new Error('暂无可提问的手册。');
     }
     await request(scopeMode ? '/api/questions' : detailApi + '/questions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopeMode ? { question, manualIds: scopeParam === 'all' ? queryScope.map(m => m.id) : requestedIds } : { question }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopeMode ? { question, conversationId, manualIds: scopeParam === 'all' ? queryScope.map(m => m.id) : requestedIds } : { question, conversationId }),
     }, event => {
+      applyAnswerEvent(result, event);
       if (event.type === 'scope') { showQueryScope(event.scope); answeredScope = true; }
-      else if ((event.type === 'supported' || event.type === 'conflict')) result.supported.push(event.item);
-      else if (event.type === 'complete') result.missing = event.missing;
-      else throw new Error('查找未完成：收到异常响应，请重试。');
       renderAnswer(result, event.type !== 'complete');
     });
 
 
   } catch (error) {
+    result.error = error.message;
     if (result.supported.length) {
       renderAnswer(result, true, true);
       answer.firstChild.textContent = error.message;
     } else answer.textContent = error.message;
   } finally {
+    conversationBusy = false;
     scopeQuestionPending = false;
     button.disabled = false;
   }
 };
 
-function renderAnswer(result, pending, failed = false) {
+function renderAnswer(result, pending, failed = false, target = byId('answer')) {
     const columns = element('div', '');
     columns.className = 'answer-columns';
     for (const [title, items, supported] of [
@@ -200,7 +218,7 @@ function renderAnswer(result, pending, failed = false) {
             const { manualId: sourceId, filename, position, start, end } = source.citation;
             const evidence = element('div', '');
             evidence.append(element('p', source.text),
-              link(filename + ' · 第 ' + (position + 1) + ' 段', scopeMode ? `#source-${sourceId}-${position}-${start}-${end}` : `#source-${position}-${start}-${end}`));
+              link(filename + ' · 第 ' + (position + 1) + ' 段', `#source-${sourceId}-${position}-${start}-${end}`));
             row.append(evidence);
           }
         }
@@ -209,7 +227,62 @@ function renderAnswer(result, pending, failed = false) {
       section.append(items.length ? list : element('p', failed ? '查找未完成，尚不能确定剩余事项。' : pending ? '仍在查找，尚未结束。' : supported ? '本次没有找到可核对的原文。' : '没有待确认的事项。'));
       columns.append(section);
     }
-    byId('answer').replaceChildren(...(pending ? [element('p', '正在查找手册…')] : []), columns);
+    target.replaceChildren(...(pending ? [element('p', '正在查找手册…')] : []), columns);
+}
+
+function applyAnswerEvent(result, event) {
+  if (event.type === 'scope') result.scope = event.scope;
+  else if (event.type === 'supported' || event.type === 'conflict') result.supported.push(event.item);
+  else if (event.type === 'complete') { result.complete = true; result.missing = event.missing; }
+  else if (event.type === 'error') result.error = event.message;
+  else throw new Error('查找未完成：收到异常响应，请重试。');
+}
+
+function renderSaved(result, panel) {
+  renderAnswer(result, !result.complete, !!result.error, panel);
+  if (result.error) panel.firstChild.textContent = result.error;
+}
+
+function renderHistory() {
+  byId('history').replaceChildren(...pastTurns.map(turn => {
+    const entry = element('article', '');
+    const panel = element('div', '');
+    renderSaved(turn.result, panel);
+    for (const section of panel.querySelectorAll('[aria-label]')) section.setAttribute('aria-label', section.getAttribute('aria-label') + '（历史）');
+    entry.append(element('h3', turn.question));
+    if (turn.result.scope) entry.append(element('p', '查询范围：' + turn.result.scope.map(m => m.filename).join('、')));
+    entry.append(panel);
+    return entry;
+  }));
+}
+
+async function restoreConversation() {
+  if (!conversationId) return;
+  conversationBusy = true;
+  byId('ask').querySelector('button').disabled = true;
+  try {
+    const turns = await request('/api/conversations/' + encodeURIComponent(conversationId));
+    const restored = turns.map(turn => {
+      const result = {supported:[], missing:[]};
+      for (const event of turn.events) applyAnswerEvent(result, event);
+      if (!result.complete && turn.status !== 'RUNNING') result.error ||= '查找未完成，请重新提问。';
+      return {question:turn.question, result};
+    });
+    const last = restored.pop();
+    pastTurns = restored;
+    renderHistory();
+    if (last) {
+      activeQuestion = last.question; activeResult = last.result;
+      byId('current-question').textContent = activeQuestion;
+      renderSaved(activeResult, byId('answer'));
+      if (activeResult.scope) { showQueryScope(activeResult.scope); answeredScope = true; }
+    }
+    conversationBusy = turns.some(t => t.status === 'RUNNING');
+    byId('ask').querySelector('button').disabled = conversationBusy;
+    if (conversationBusy) setTimeout(restoreConversation, 500);
+  } catch (error) {
+    byId('answer').textContent = '无法恢复会话，请刷新重试。' + error.message;
+  }
 }
 
 function showQueryScope(manuals) {
@@ -223,7 +296,7 @@ function showScope() {
   const source = location.hash.match(/^#source-([0-9a-f-]{36})-(\d+)-(\d+)-(\d+)$/);
   byId('questions').hidden = !!source;
   byId('source').hidden = !source;
-  byId('ask').querySelector('button').disabled = scopeQuestionPending || queryScope.length === 0;
+  byId('ask').querySelector('button').disabled = conversationBusy || scopeQuestionPending || queryScope.length === 0;
   if (source) showSource(Number(source[2]), Number(source[3]), Number(source[4]), source[1]);
 }
 
@@ -325,6 +398,7 @@ byId('search').onsubmit = async event => {
 
 byId('ask-selected').onclick = () => { location.href = '/?scope=' + encodeURIComponent([...selectedIds].join(',')) + '#ask'; };
 byId('ask-all').onclick = () => { location.href = '/?scope=all#ask'; };
+const restoration = restoreConversation();
 byId('library').hidden = !!manualId || scopeMode;
 byId('detail').hidden = !manualId && !scopeMode;
 refresh();
