@@ -58,7 +58,7 @@ function actions(manual) {
     ? [state(manual), link('提问', detailUrl(manual.id) + '#ask')] : [state(manual)];
 }
 
-async function request(url, options) {
+async function request(url, options, onEvent) {
   const response = await fetch(url, { cache: 'no-store', ...options });
   if (!response.ok) {
     const error = new Error({
@@ -70,7 +70,32 @@ async function request(url, options) {
     error.retryable = response.status >= 500;
     throw error;
   }
-  return response.json();
+  if (!onEvent) return response.json();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '', complete = false;
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      pending += decoder.decode(value, {stream: !done});
+      let newline;
+      while ((newline = pending.indexOf('\n')) >= 0) {
+        const line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === 'error') throw new Error(event.message);
+        if (complete) throw new Error('查找未完成：收到异常响应，请重试。');
+        onEvent(event);
+        if (event.type === 'complete') complete = true;
+      }
+      if (done) break;
+    }
+    if (!complete || pending.trim()) throw new Error('查找未完成：连接已中断，请重试。');
+  } finally {
+    await reader.cancel();
+    reader.releaseLock();
+  }
 }
 
 function showDetail(manual) {
@@ -124,20 +149,40 @@ byId('ask').onsubmit = async event => {
   const answer = byId('answer');
   answer.textContent = '正在查找手册…';
   scopeQuestionPending = scopeMode;
+  const result = {supported: [], missing: []};
   try {
     if (scopeMode && scopeParam === 'all') {
       showQueryScope((await request(endpoint)).filter(m => states[m.status].searchable));
       if (!queryScope.length) throw new Error('暂无可提问的手册。');
     }
-    const result = await request(scopeMode ? '/api/questions' : detailApi + '/questions', {
+    await request(scopeMode ? '/api/questions' : detailApi + '/questions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(scopeMode ? { question, manualIds: scopeParam === 'all' ? queryScope.map(m => m.id) : requestedIds } : { question }),
+    }, event => {
+      if (event.type === 'scope') { showQueryScope(event.scope); answeredScope = true; }
+      else if (event.type === 'supported') result.supported.push(event.item);
+      else if (event.type === 'complete') result.missing = event.missing;
+      else throw new Error('查找未完成：收到异常响应，请重试。');
+      renderAnswer(result, event.type !== 'complete');
     });
-    if (result.scope) { showQueryScope(result.scope); answeredScope = true; }
+
+
+  } catch (error) {
+    if (result.supported.length) {
+      renderAnswer(result, true, true);
+      answer.firstChild.textContent = error.message;
+    } else answer.textContent = error.message;
+  } finally {
+    scopeQuestionPending = false;
+    button.disabled = false;
+  }
+};
+
+function renderAnswer(result, pending, failed = false) {
     const columns = element('div', '');
     columns.className = 'answer-columns';
     for (const [title, items, supported] of [
       ['有原文依据', result.supported, true],
-      ['本次未找到原文依据', result.missing, false],
+      ['本次未找到原文依据', pending ? [] : result.missing, false],
     ]) {
       const section = element('section', '');
       section.setAttribute('aria-label', title);
@@ -152,17 +197,11 @@ byId('ask').onsubmit = async event => {
         }
         list.append(row);
       }
-      section.append(items.length ? list : element('p', supported ? '本次没有找到可核对的原文。' : '没有待确认的事项。'));
+      section.append(items.length ? list : element('p', failed ? '查找未完成，尚不能确定剩余事项。' : pending ? '仍在查找，尚未结束。' : supported ? '本次没有找到可核对的原文。' : '没有待确认的事项。'));
       columns.append(section);
     }
-    answer.replaceChildren(columns);
-  } catch (error) {
-    answer.textContent = error.message;
-  } finally {
-    scopeQuestionPending = false;
-    button.disabled = false;
-  }
-};
+    byId('answer').replaceChildren(...(pending ? [element('p', '正在查找手册…')] : []), columns);
+}
 
 function showQueryScope(manuals) {
   queryScope = manuals;
