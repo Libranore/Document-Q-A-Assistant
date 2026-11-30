@@ -31,7 +31,10 @@
     <form id="search" hidden><label for="query">检索正文</label>
       <div class="controls"><input id="query" type="search" placeholder="输入手册中的关键词" required><button>查找原文</button></div>
     </form>
-    <section id="results" aria-label="检索结果" aria-live="polite"></section>
+    <div id="results" hidden>
+      <section id="matches" aria-label="检索结果" aria-live="polite"></section>
+      <button id="ask-query" type="button" hidden>用这句话提问</button>
+    </div>
   </section>
   <p id="sync-error" role="status"></p>
   <p id="error" role="alert"></p>

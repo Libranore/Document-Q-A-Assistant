@@ -108,10 +108,14 @@ function showDetail(manual) {
   document.title = manual.filename + ' · 项目手册';
   byId('state').replaceChildren(...actions(manual));
   const asking = states[manual.status].searchable && location.hash === '#ask';
+  const searching = states[manual.status].searchable && location.hash === '#search';
+  if (states[manual.status].searchable && !searching) {
+    byId('state').append(link('按关键词查原文', '#search'));
+  }
   showQueryScope([manual]);
   byId('questions').hidden = !asking;
-  byId('search').hidden = !asking;
-  byId('results').hidden = !asking;
+  byId('search').hidden = !searching;
+  byId('results').hidden = !searching;
   const source = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(\d+)-(\d+)-(\d+)$/);
   byId('source').hidden = !source;
   if (source) showSource(Number(source[2]), Number(source[3]), Number(source[4]), source[1] || manualId);
@@ -145,14 +149,22 @@ async function showSource(position, start, end, sourceId = manualId) {
   }
 }
 
+let questionPending = false;
+function setQuestionPending(pending) {
+  questionPending = pending;
+  byId('ask').querySelector('button').disabled = pending;
+  byId('ask-query').disabled = pending;
+  byId('ask-query').textContent = pending ? '正在回答上一个问题，请稍候' : '用这句话提问';
+}
+
 byId('ask').onsubmit = async event => {
   event.preventDefault();
   await restoration;
   if (conversationBusy) return;
-  const button = byId('ask').querySelector('button');
+  if (questionPending) return;
   const question = byId('question').value.trim();
   if (!question) { byId('answer').textContent = '请输入问题。'; return; }
-  button.disabled = true;
+  setQuestionPending(true);
   if (!conversationId) {
     conversationId = crypto.randomUUID();
     const url = new URL(location.href); url.searchParams.set('conversation', conversationId);
@@ -191,7 +203,7 @@ byId('ask').onsubmit = async event => {
   } finally {
     conversationBusy = false;
     scopeQuestionPending = false;
-    button.disabled = false;
+    setQuestionPending(false);
   }
 };
 
@@ -380,17 +392,41 @@ byId('upload').onsubmit = async event => {
   }
 };
 
+function clearSearchResults() {
+  byId('matches').replaceChildren();
+  byId('ask-query').hidden = true;
+}
+
+byId('query').oninput = clearSearchResults;
+byId('ask-query').onclick = () => {
+  byId('question').value = byId('query').value.trim();
+  location.hash = '#ask';
+  showDetail(latestDetail);
+  byId('question').focus();
+  byId('ask').requestSubmit();
+};
+
 byId('search').onsubmit = async event => {
   event.preventDefault();
   const button = event.currentTarget.querySelector('button');
   button.disabled = true;
-  byId('results').replaceChildren();
+  clearSearchResults();
   byId('error').textContent = '';
+  const query = byId('query').value.trim();
   try {
-    const passages = await request(detailApi + '/passages?' + new URLSearchParams({ q: byId('query').value }));
-    byId('results').replaceChildren(...(passages.length ? passages : ['没有找到匹配的原文。']).map(p => element('p', p)));
+    const passages = await request(detailApi + '/passages?' + new URLSearchParams({ q: query }));
+    if (query !== byId('query').value.trim()) return;
+    if (passages.length) {
+      byId('matches').replaceChildren(...passages.map(p => element('p', p)));
+    } else {
+      const limit = byId('question').maxLength;
+      const tooLong = query.length > limit;
+      const hint = tooLong ? `问题最多 ${limit} 字，请缩短后再试。` : '可以缩短关键词，或直接提问。';
+      byId('matches').replaceChildren(element('p', '没有找到包含整段输入的原文。' + hint));
+      byId('ask-query').hidden = tooLong;
+    }
   } catch (error) {
-    byId('error').textContent = error.message;
+    if (query === byId('query').value.trim()) byId('error').textContent = error.message;
   } finally {
     button.disabled = false;
   }

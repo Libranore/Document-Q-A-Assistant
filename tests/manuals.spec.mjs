@@ -19,6 +19,7 @@ test('上传两份手册，刷新处理中记录，分别打开详情并检索�
     await row.getByRole('link', { name }).click();
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
     await page.getByRole('link', { name: '提问', exact: true }).click();
+    await page.getByRole('link', { name: '按关键词查原文' }).click();
     await page.getByLabel('检索正文').fill(name.slice(0, 2));
     await page.getByRole('button', { name: '查找原文' }).click();
     await expect(page.getByRole('region', { name: '检索结果' })).toContainText(body);

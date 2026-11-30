@@ -18,6 +18,7 @@ test('临时故障后刷新，使用保留的原文件重试同一份手册', as
   await expect(row).toContainText('可提问');
   await expect(row.getByRole('link', { name: filename })).toHaveAttribute('href', detail);
   await row.getByRole('link', { name: '提问' }).click();
+  await page.getByRole('link', { name: '按关键词查原文' }).click();
   await page.getByLabel('检索正文').fill('发布窗口');
   await page.getByRole('button', { name: '查找原文' }).click();
   await expect(page.getByRole('region', { name: '检索结果' })).toHaveText(body);
