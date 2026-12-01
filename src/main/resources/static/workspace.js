@@ -94,6 +94,7 @@ async function request(url, options, onEvent) {
       502: '模型服务暂时无法提供可核对的回答，请重试。',
       503: '请先按 README 配置在线模型，再重启工作区。',
     }[response.status] || '请求失败，请稍后重试。');
+    error.status = response.status;
     error.retryable = response.status >= 500;
     throw error;
   }
@@ -125,6 +126,24 @@ async function request(url, options, onEvent) {
   }
 }
 
+function versionAction(manual, version, archive) {
+  const button = element('button', archive ? '归档' : '删除');
+  button.onclick = async () => {
+    button.disabled = true;
+    byId('error').textContent = '';
+    const url = endpoint + '/' + manual.id + '/versions/' + version.number;
+    try {
+      await request(archive ? url + '/archive' : url, { method: archive ? 'POST' : 'DELETE' });
+      await refresh();
+    } catch (error) {
+      byId('error').textContent = error.status === 409 && !archive
+        ? '无法删除。作答中或已有引用的版本受保护，可归档历史版本。' : error.message;
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+
 function showDetail(manual) {
   byId('title').textContent = manual.filename;
   document.title = manual.filename + ' · 项目手册';
@@ -137,13 +156,21 @@ function showDetail(manual) {
   const showVersions = !location.hash || location.hash === '#versions';
   byId('versions').hidden = !showVersions;
   if (showVersions) {
-    byId('version-list').replaceChildren(...manual.versions.map(version => {
+    const common = [], archived = [];
+    for (const version of manual.versions) {
       const row = element('li', '');
       row.append(element('strong', versionLabel(version.number)), element('span', version.filename),
-        ...versionStatus(manual.id, version, true));
+        ...versionStatus(manual.id, version, !version.archived));
       if (version.number === manual.latestAvailableVersion?.number) row.append(element('small', '最新可用版本'));
-      return row;
-    }));
+      else if (manual.manageableVersions.includes(version.number)) {
+        if (!version.archived && states[version.status].searchable) row.append(versionAction(manual, version, true));
+        row.append(versionAction(manual, version, false));
+      }
+      (version.archived ? archived : common).push(row);
+    }
+    byId('version-list').replaceChildren(...common);
+    byId('archived-versions').replaceChildren(...archived);
+    byId('archives').hidden = archived.length === 0;
   } else {
     byId('state').append(link('版本历史', '#versions'));
   }
@@ -321,12 +348,23 @@ function renderHistory() {
   }));
 }
 
+let restoredRunningTurn = '';
 async function restoreConversation() {
   if (!conversationId) return;
   conversationBusy = true;
   byId('ask').querySelector('button').disabled = true;
   try {
     const turns = await request('/api/conversations/' + encodeURIComponent(conversationId));
+    const latest = turns.at(-1);
+    if (latest?.status === 'RUNNING') {
+      // Keep the current citation links and keyboard focus while waiting for new events.
+      const revision = latest.id + '/' + latest.events.length;
+      if (revision === restoredRunningTurn) {
+        setTimeout(restoreConversation, 500);
+        return;
+      }
+      restoredRunningTurn = revision;
+    }
     const restored = turns.map(turn => {
       const result = {supported:[], missing:[]};
       for (const event of turn.events) applyAnswerEvent(result, event);

@@ -1,4 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 function markdown(name, text) {
   return { name, mimeType: 'text/markdown', buffer: Buffer.from(text) };
@@ -40,6 +44,20 @@ test('原会话地址中的普通及冲突引用在升级、追加新版后仍�
   await appendVersion(page, page, '支付新规.md', '生产环境支付回调最多重试 5 次。');
   await expect(page.getByRole('region', { name: '版本历史' }).getByRole('listitem')
     .filter({ hasText: '支付新规.md' })).toContainText('可提问');
+  // This legacy manual appears only in a conflict, whose citations live under sources.
+  await page.goto('/?manual=' + second);
+  await appendVersion(page, page, '乙修订.md', '生产环境支付回调最多重试 7 次。');
+  await expect(historyRows(page).filter({ hasText: '乙修订.md' })).toContainText('最新可用版本');
+  const old = historyRows(page).filter({ hasText: '升级前支付乙.md' });
+  await old.getByRole('button', { name: '删除' }).click();
+  await expect(page.getByRole('alert')).toContainText('无法删除');
+  await old.getByRole('button', { name: '归档' }).click();
+  await expect(old).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText('已归档版本', { exact: true })).toBeVisible();
+  await expect(old).toHaveCount(0);
+  await page.getByText('已归档版本', { exact: true }).click();
+  await expect(old).toContainText('v1');
   await checkBookmarks();
 });
 
@@ -121,6 +139,7 @@ test('较早上传的版本最后就绪时继续使用较晚上传的可用版�
   await expect(delayed).toContainText('处理服务暂时不可用');
   await appendVersion(page, page, '后续版本.md', '支付回调最多重试 7 次。');
   await expect(historyRows(page).filter({ hasText: '后续版本.md' })).toContainText('可提问');
+  await expect(delayed.getByRole('button', { name: '归档' })).toHaveCount(0);
   await delayed.getByRole('button', { name: '重试' }).click();
   await expect(delayed).toContainText('可提问');
   await page.reload();
@@ -180,4 +199,165 @@ test('新版就绪后撤下旧版的检索结果，并忽略迟到的旧版响�
   await otherTab.getByRole('button', { name: '查找原文' }).click();
   await expect(otherTab.getByRole('region', { name: '检索结果' })).toContainText('7 次');
   await expect(otherTab.locator('#state')).toContainText('v3');
+});
+
+test('删除未被引用的历史版本后刷新仍已移除', async ({ page }) => {
+  await page.goto('/');
+  const target = await uploadManual(page, '待整理支付手册.md', '支付回调最多重试 3 次。');
+  await page.goto(target);
+  await appendVersion(page, page, '新版政策.md', '支付回调最多重试 5 次。');
+  await expect(historyRows(page).filter({ hasText: '新版政策.md' })).toContainText('最新可用版本');
+  const oldVersion = historyRows(page).filter({ hasText: '待整理支付手册.md' });
+  await expect(oldVersion.getByRole('button', { name: '删除' })).toBeVisible();
+  await oldVersion.getByRole('button', { name: '删除' }).click();
+  await expect(oldVersion).toHaveCount(0);
+  await page.reload();
+  await expect(historyRows(page)).toHaveText([/v2.*新版政策.md/]);
+});
+
+test('流式回答固定作答版本，生成结束后仅实际引用的旧版继续受保护', async ({ page, request }) => {
+  test.setTimeout(60000);
+  const payName = '分轮支付.md', extraName = '分轮备忘.md';
+  const first = '支付回调最多重试 3 次。\n\n告警接收人为值班研发。\n\n附录：轮值交接。';
+  await page.goto('/');
+  const pay = await uploadManual(page, payName, first);
+  const extra = await uploadManual(page, extraName, '只用于核对备忘。');
+  for (const name of [payName, extraName]) await page.getByRole('checkbox', { name: '选择 ' + name }).check();
+  await page.getByRole('button', { name: '询问所选手册' }).click();
+  const manager = await page.context().newPage();
+  await manager.goto(pay);
+  await page.getByLabel('你的问题').fill('支付回调的重试次数和告警接收人？等待版本整理');
+  await appendVersion(manager, manager, '分轮新政策.md', 'RETRY-FIXTURE SLOW 暂停索引。\n\n支付回调最多重试 5 次。');
+  const update = historyRows(manager).filter({ hasText: '分轮新政策.md' });
+  await expect(update).toContainText('处理中');
+  const send = page.getByRole('button', { name: '发送问题' });
+  const answer = page.getByRole('region', { name: '回答', exact: true });
+  await send.click();
+  try {
+    await expect(answer.getByRole('link')).toHaveCount(1);
+    await expect(answer).toContainText('最多重试 3 次');
+    await expect(update).toContainText('处理服务暂时不可用');
+    await update.getByRole('button', { name: '重试' }).click();
+    await expect(update).toContainText('最新可用版本');
+    await page.bringToFront();
+    await page.reload();
+    await expect(send).toBeDisabled();
+    await expect(page.getByRole('region', { name: '本轮查询范围' })).toContainText(payName + ' · v1');
+    await answer.getByRole('link').click();
+    await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+    await page.getByRole('link', { name: '返回提问' }).click();
+
+    await manager.goto(extra);
+    await appendVersion(manager, manager, '备忘修订.md', '附加说明。');
+    await expect(historyRows(manager).filter({ hasText: '备忘修订.md' })).toContainText('最新可用版本');
+    await historyRows(manager).filter({ hasText: extraName }).getByRole('button', { name: '删除' }).click();
+    await expect(manager.getByRole('alert')).toContainText('无法删除');
+  } finally {
+    await request.post('http://127.0.0.1:18082/release-version-answer');
+  }
+  await expect(send).toBeEnabled();
+  await expect(answer.getByRole('link')).toHaveText([/分轮支付.md.*v1/, /分轮支付.md.*v1/]);
+  await answer.getByRole('link').last().click();
+  await expect(page.locator('mark')).toHaveText('告警接收人为值班研发。');
+  await page.getByRole('link', { name: '返回提问' }).click();
+  const unused = historyRows(manager).filter({ hasText: extraName });
+  await unused.getByRole('button', { name: '删除' }).click();
+  await expect(unused).toHaveCount(0);
+  await manager.goto(pay);
+  const cited = historyRows(manager).filter({ hasText: payName });
+  await cited.getByRole('button', { name: '删除' }).click();
+  await expect(manager.getByRole('alert')).toContainText('无法删除');
+  await cited.getByRole('button', { name: '归档' }).click();
+  await expect(cited).toHaveCount(0);
+  await page.getByLabel('你的问题').fill('现在支付回调最多重试几次？');
+  await send.click();
+  await expect(answer.getByRole('link')).toContainText('v2');
+  await page.reload();
+  await answer.getByRole('link').click();
+  await expect(page.locator('mark')).toHaveText('最多重试 5 次');
+  await page.getByRole('link', { name: '返回提问' }).click();
+  await page.getByRole('region', { name: '历史问答' }).getByRole('link').first().click();
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+  await expect(page.locator('#source-text')).toHaveText(first);
+});
+
+test('工作区重启后，按作答版本恢复各轮普通引用与冲突双方', async ({ browser }, testInfo) => {
+  test.setTimeout(75000);
+  const baseURL = 'http://127.0.0.1:18083';
+  const dir = testInfo.outputPath('workspace');
+  await mkdir(dir, { recursive: true });
+  const jar = resolve('target/manual-workspace-0.1.0.jar');
+  // Run the JVM itself so stopping it also works when PATH contains a Windows launcher.
+  const settings = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
+  const javaHome = settings.stderr.match(/^\s*java\.home = (.+)$/m)[1].trim();
+  const java = resolve(javaHome, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+  const context = await browser.newContext({ baseURL });
+  const page = await context.newPage();
+  let app;
+  async function start() {
+    expect(await context.request.get('/api/manuals').catch(() => null)).toBeNull();
+    app = spawn(java, ['-jar', jar], { cwd: dir, stdio: 'ignore', windowsHide: true, env: {
+      ...process.env, SERVER_PORT: '18083', SPRING_DATASOURCE_URL: 'jdbc:h2:file:./data/manuals;WRITE_DELAY=0',
+      MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions',
+      MANUAL_MODEL_NAME: 'test-model', MANUAL_MODEL_KEY: 'test-only',
+    } });
+    await expect.poll(async () => {
+      const response = await context.request.get('/api/manuals').catch(() => null);
+      return response?.status();
+    }, { timeout: 20000 }).toBe(200);
+  }
+  async function stop() {
+    if (app && app.exitCode === null && app.signalCode === null) {
+      const closed = once(app, 'exit');
+      app.kill();
+      await closed;
+    }
+  }
+  const pay = '重启支付.md', second = '重启发布.md';
+  try {
+    await start();
+    await page.goto('/');
+    const target = await uploadManual(page, pay, '生产环境支付回调最多重试 3 次。');
+    await uploadManual(page, second, '生产环境支付回调最多重试 3 次。\n\n订单更新时间为支付成功后 2 分钟。');
+    await page.goto(target);
+    await checkAnswer(page, 'v1', '最多重试 3 次');
+    const ordinary = page.url().split('#')[0] + '#ask';
+    await page.goto(target);
+    await appendVersion(page, page, '支付新规.md', '生产环境支付回调最多重试 5 次。');
+    await expect(historyRows(page).filter({ hasText: '支付新规.md' })).toContainText('最新可用版本');
+    await historyRows(page).filter({ hasText: pay }).getByRole('button', { name: '归档' }).click();
+    await expect(historyRows(page).filter({ hasText: pay })).toHaveCount(0);
+    await checkAnswer(page, 'v2', '最多重试 5 次');
+    const updated = page.url().split('#')[0] + '#ask';
+    await page.goto('/');
+    await page.getByLabel('选择 Markdown 手册').setInputFiles(markdown('尚无正文.md', ''));
+    await page.getByRole('button', { name: '上传手册', exact: true }).click();
+    await page.getByRole('button', { name: '问全部文档' }).click();
+    await page.getByLabel('你的问题').fill('生产环境支付回调实际生效的重试次数是多少？');
+    await page.getByRole('button', { name: '发送问题' }).click();
+    const answer = page.getByRole('region', { name: '回答', exact: true });
+    await expect(answer).toContainText('来源存在冲突');
+    const scope = page.getByRole('region', { name: '本轮查询范围' });
+    await expect(scope).toContainText(pay + ' · v2');
+    await expect(scope).toContainText(second + ' · v1');
+    await expect(scope).not.toContainText('尚无正文.md');
+    const conflict = page.url();
+    await stop();
+    await start();
+    for (const [url, filename, version, quote] of [
+      [ordinary, pay, 'v1', '最多重试 3 次'],
+      [updated, pay, 'v2', '最多重试 5 次'],
+      [conflict, pay, 'v2', '生产环境支付回调最多重试 5 次。'],
+      [conflict, second, 'v1', '生产环境支付回调最多重试 3 次。'],
+    ]) {
+      await page.goto(url);
+      const citation = answer.getByRole('link', { name: new RegExp(filename) });
+      await expect(citation).toContainText(version);
+      await citation.click();
+      await expect(page.locator('mark')).toHaveText(quote);
+    }
+  } finally {
+    await stop();
+    await context.close();
+  }
 });

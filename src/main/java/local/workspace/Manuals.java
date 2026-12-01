@@ -15,20 +15,28 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 public class Manuals {
     public enum Status { RECEIVED, PROCESSING, READY, EMPTY, FAILED }
-    public record Version(UUID id, int number, String filename, Status status) {}
-    public record Manual(UUID id, String filename, Status status, Version latestAvailableVersion, List<Version> versions) {}
+    public record Version(UUID id, int number, String filename, Status status, boolean archived) {}
+    public record Manual(UUID id, String filename, Status status, Version latestAvailableVersion, List<Version> versions) {
+        public List<Integer> getManageableVersions() {
+            return versions.stream().skip(1)
+                    .filter(v -> !v.equals(latestAvailableVersion) && v.status() != Status.PROCESSING && v.status() != Status.RECEIVED)
+                    .map(Version::number).toList();
+        }
+    }
     public record Passage(int position, String text) {}
     public record Source(String text, int passageStart, int passageEnd) {}
     private record ProjectManualKey(UUID id, String filename) {}
     private static final String HISTORY = """
-            select p.id, p.filename, v.id as version_id, v.version_number, v.filename as upload_name, v.status
+            select p.id, p.filename, v.id as version_id, v.version_number, v.filename as upload_name, v.status, v.archived
             from project_manual p join manual_version v on p.id = v.project_id
             """;
     private static final String HISTORY_ORDER = " order by p.received_at desc, p.id, v.version_number desc";
 
     private final JdbcClient db;
+    private final Conversations conversations;
 
-    Manuals(JdbcClient db) {
+    Manuals(JdbcClient db, Conversations conversations) {
+        this.conversations = conversations;
         this.db = db;
     }
 
@@ -43,12 +51,16 @@ public class Manuals {
     @Transactional
     public Manual append(UUID id, String filename, String source) {
         // Serialize uploads to this manual, including the allocation of their version numbers.
-        db.sql("select id from project_manual where id=? for update").param(id).query(UUID.class)
-                .optional().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        lockProject(id);
         int number = db.sql("select max(version_number) + 1 from manual_version where project_id=?")
                 .param(id).query(Integer.class).single();
         insertVersion(id, number, filename, source);
         return get(id);
+    }
+
+    private void lockProject(UUID id) {
+        db.sql("select id from project_manual where id=? for update").param(id).query(UUID.class)
+                .optional().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
     private void insertVersion(UUID manualId, int number, String filename, String source) {
@@ -62,6 +74,20 @@ public class Manuals {
         return histories(db.sql(HISTORY + HISTORY_ORDER));
     }
 
+    // Hold the project locks until the turn's scope event is committed. Cleanup uses the same lock.
+    public List<Manual> questionScope(List<UUID> requested) {
+        var lock = requested == null ? db.sql("select id from project_manual order by id for update")
+                : db.sql("select id from project_manual where id in (:ids) order by id for update").param("ids", requested);
+        var ids = lock.query(UUID.class).list();
+        if (requested != null && !ids.containsAll(requested)) throw new ResponseStatusException(NOT_FOUND);
+        if (ids.isEmpty()) return List.of();
+        var scope = histories(db.sql(HISTORY + " where p.id in (:ids)" + HISTORY_ORDER).param("ids", ids));
+        if (requested == null) return scope.stream().filter(m -> m.latestAvailableVersion() != null).toList();
+        var byId = new LinkedHashMap<UUID, Manual>();
+        scope.forEach(manual -> byId.put(manual.id(), manual));
+        return requested.stream().distinct().map(byId::get).toList();
+    }
+
     public Manual get(UUID id) {
         return histories(db.sql(HISTORY + " where p.id=?" + HISTORY_ORDER).param(id)).stream()
                 .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
@@ -72,7 +98,7 @@ public class Manuals {
         statement.query(rs -> {
             var manual = new ProjectManualKey(rs.getObject("id", UUID.class), rs.getString("filename"));
             var version = new Version(rs.getObject("version_id", UUID.class), rs.getInt("version_number"),
-                    rs.getString("upload_name"), Status.valueOf(rs.getString("status")));
+                    rs.getString("upload_name"), Status.valueOf(rs.getString("status")), rs.getBoolean("archived"));
             versionsByManual.computeIfAbsent(manual, key -> new ArrayList<>()).add(version);
         });
         return versionsByManual.entrySet().stream().map(entry -> {
@@ -81,6 +107,25 @@ public class Manuals {
             return new Manual(entry.getKey().id(), entry.getKey().filename(),
                     ready == null ? versions.get(0).status() : Status.READY, ready, versions);
         }).toList();
+    }
+
+    @Transactional
+    public Manual tidyVersion(UUID id, int number, boolean archive) {
+        lockProject(id);
+        var manual = get(id);
+        var version = manual.versions().stream().filter(v -> v.number() == number).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        if (!manual.getManageableVersions().contains(number))
+            throw new ResponseStatusException(CONFLICT, "只能整理历史版本");
+        if (archive) {
+            if (version.status() != Status.READY) throw new ResponseStatusException(CONFLICT, "只能归档可提问的历史版本");
+            db.sql("update manual_version set archived=true where id=?").param(version.id()).update();
+        } else {
+            if (conversations.protectsVersion(id, number)) throw new ResponseStatusException(CONFLICT, "回答使用了该版本");
+            db.sql("delete from passage where version_id=?").param(version.id()).update();
+            db.sql("delete from manual_version where id=?").param(version.id()).update();
+        }
+        return get(id);
     }
 
     public List<Passage> passages(UUID versionId) {
@@ -118,7 +163,7 @@ public class Manuals {
 
     private Version version(UUID id, int number) {
         return db.sql("""
-                select id, version_number as number, filename, status from manual_version
+                select id, version_number as number, filename, status, archived from manual_version
                 where project_id=? and version_number=?
                 """).params(id, number).query(Version.class).optional()
                 .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
@@ -150,7 +195,9 @@ public class Manuals {
 
     @Transactional
     public Manual retry(UUID id, int number) {
+        lockProject(id);
         var version = version(id, number);
+        if (version.archived()) throw new ResponseStatusException(CONFLICT);
         if (version.status() == Status.EMPTY) {
             throw new ResponseStatusException(CONFLICT, "正文为空，请更换文件重新上传");
         }

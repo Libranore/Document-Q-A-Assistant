@@ -48,6 +48,16 @@ class ManualController {
         return manuals.get(id);
     }
 
+    @DeleteMapping("/{id}/versions/{number}")
+    Manuals.Manual delete(@PathVariable UUID id, @PathVariable int number) {
+        return manuals.tidyVersion(id, number, false);
+    }
+
+    @PostMapping("/{id}/versions/{number}/archive")
+    Manuals.Manual archive(@PathVariable UUID id, @PathVariable int number) {
+        return manuals.tidyVersion(id, number, true);
+    }
+
     @GetMapping("/{id}/passages")
     List<String> search(@PathVariable UUID id, @RequestParam String q, @RequestParam(required = false) Integer version) {
         return manuals.search(id, version, q);

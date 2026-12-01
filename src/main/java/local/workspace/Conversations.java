@@ -38,14 +38,38 @@ class Conversations {
                 }).list();
     }
 
+    boolean protectsVersion(UUID manualId, int number) {
+        // Only inspect turns mentioning this manual. Versionless events were written against v1.
+        String id = manualId.toString();
+        return db.sql("select events,status from conversation_turn where locate(?, events)>0").param(id)
+                .query(rs -> {
+                    while (rs.next()) {
+                        try {
+                            var events = json.readTree(rs.getString("events"));
+                            if (usesVersion(events.findValues("citation"), "manualId", id, number)) return true;
+                            if ("RUNNING".equals(rs.getString("status"))
+                                    && usesVersion(events.findPath("scope"), "id", id, number)) return true;
+                        } catch (JsonProcessingException e) { throw new IllegalStateException(e); }
+                    }
+                    return false;
+                });
+    }
+
+    private boolean usesVersion(Iterable<JsonNode> entries, String key, String id, int number) {
+        for (var entry : entries) {
+            if (id.equals(entry.path(key).asText()) && entry.path("version").asInt(1) == number) return true;
+        }
+        return false;
+    }
+
     @Transactional
-    public UUID begin(UUID conversation, String question) {
+    public UUID begin(UUID conversation, String question, String initialEvents) {
         db.sql("merge into conversation(id) key(id) values(?)").param(conversation).update();
         if (db.sql("update conversation set busy=true where id=? and busy=false").param(conversation).update() != 1)
             throw new ResponseStatusException(CONFLICT, "会话中仍有问题正在回答");
         UUID turn = UUID.randomUUID();
-        db.sql("insert into conversation_turn(id,conversation_id,question,events,status) values(?,?,?,'[]','RUNNING')")
-                .params(turn, conversation, question).update();
+        db.sql("insert into conversation_turn(id,conversation_id,question,events,status) values(?,?,?,?,'RUNNING')")
+                .params(turn, conversation, question, initialEvents).update();
         return turn;
     }
 

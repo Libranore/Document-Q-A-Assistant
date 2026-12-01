@@ -9,10 +9,17 @@ test('勾选三份限定证据，问全部可引用第四份', async ({ page }) 
   ];
   await page.goto('/');
   for (const [name, body] of manuals) {
-    await page.getByLabel('选择 Markdown 手册').setInputFiles({name, mimeType:'text/markdown', buffer:Buffer.from(body)});
+    const firstVersion = name === manuals[0][0] ? '支付回调失败后最多重试 7 次。' : body;
+    await page.getByLabel('选择 Markdown 手册').setInputFiles({name, mimeType:'text/markdown', buffer:Buffer.from(firstVersion)});
     await page.getByRole('button', {name:'上传手册'}).click();
     await expect(page.getByRole('listitem').filter({hasText:name})).toContainText('可提问');
   }
+  const payment = page.getByRole('listitem').filter({ hasText: manuals[0][0] });
+  const chooser = page.waitForEvent('filechooser');
+  await payment.getByRole('button', { name: '上传新版' }).click();
+  await (await chooser).setFiles({name:'修订支付说明.md', mimeType:'text/markdown', buffer:Buffer.from(manuals[0][1])});
+  await expect(payment).toContainText('v2');
+  await expect(payment.getByText('可提问', { exact: true })).toBeVisible();
   for (const [name] of manuals.slice(0,3)) await page.getByRole('checkbox', {name:'选择 ' + name, exact:true}).check();
   await page.getByRole('button', {name:'询问所选手册'}).click();
   const scope = page.getByRole('region', {name:'本轮查询范围'});
@@ -25,7 +32,11 @@ test('勾选三份限定证据，问全部可引用第四份', async ({ page }) 
   await expect(page.getByRole('region', {name:'本次未找到原文依据', exact:true})).toContainText('告警接收人');
   await expect(supported).not.toContainText('值班研发');
   for (const [name, body] of manuals.slice(0,3)) {
-    await supported.getByRole('link', {name:new RegExp(name)}).click();
+    const version = name === manuals[0][0] ? 'v2' : 'v1';
+    await expect(scope).toContainText(name + ' · ' + version);
+    const citation = supported.getByRole('link', {name:new RegExp(name)});
+    await expect(citation).toContainText(version);
+    await citation.click();
     await expect(page.getByRole('region', {name:'引用原文'})).toContainText(name);
     await expect(page.locator('mark')).toHaveText(name === '范围支付说明.md' ? '最多重试 3 次' : body);
     await expect(page.locator('.source-passage')).toHaveText(body);

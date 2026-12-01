@@ -1,7 +1,12 @@
 import { createServer } from 'node:http';
 
+let releaseVersionAnswer;
 createServer(async (request, response) => {
   if (request.url === '/health') return response.end('OK');
+  if (request.method === 'POST' && request.url === '/release-version-answer') {
+    releaseVersionAnswer?.();
+    return response.end();
+  }
   let body = '';
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
@@ -51,6 +56,13 @@ createServer(async (request, response) => {
   for (let i=0; i<items.length; i++) {
     const line = JSON.stringify(items[i]) + '\n';
     delta(line.slice(0,7)); delta(line.slice(7));
+    if (i === 0 && input.question.includes('等待版本整理')) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 30000);
+        releaseVersionAnswer = () => { clearTimeout(timer); resolve(); };
+      });
+      releaseVersionAnswer = null;
+    }
     if (input.question.includes('多项刷新')) await new Promise(resolve => setTimeout(resolve, 700));
     if (i === 1 && input.question.includes('渐进')) {
       await new Promise(resolve=>setTimeout(resolve,input.question.includes('慢速') ? 31000 : 3000));

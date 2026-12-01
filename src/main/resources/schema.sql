@@ -14,6 +14,7 @@ create table if not exists manual_version (
 );
 alter table manual_version add column if not exists project_id uuid references project_manual(id);
 alter table manual_version add column if not exists version_number int;
+alter table manual_version add column if not exists archived boolean default false not null;
 insert into project_manual(id, filename, received_at)
     select id, filename, received_at from manual_version v
     where project_id is null and not exists (select 1 from project_manual p where p.id = v.id);

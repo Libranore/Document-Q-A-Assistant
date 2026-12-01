@@ -17,6 +17,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClient;
@@ -82,22 +83,24 @@ class ManualQuestions {
         return manuals.context(id, position);
     }
 
+    @Transactional
     @PostMapping(value = "/manuals/{id}/questions", produces = "application/x-ndjson")
     StreamingResponseBody ask(@PathVariable UUID id, @RequestBody Question input) throws JsonProcessingException {
-        return answer(input, List.of(manuals.get(id)));
+        return answer(input, manuals.questionScope(List.of(id)));
     }
 
+    @Transactional
     @PostMapping(value = "/questions", produces = "application/x-ndjson")
     StreamingResponseBody askScope(@RequestBody Question input) throws JsonProcessingException {
         if (input.all() && input.manualIds() != null && !input.manualIds().isEmpty())
             throw new ResponseStatusException(BAD_REQUEST);
         List<Manuals.Manual> scope;
         if (input.all()) {
-            scope = manuals.list().stream().filter(m -> m.status() == Manuals.Status.READY).toList();
+            scope = manuals.questionScope(null);
         } else {
             if (input.manualIds() == null || input.manualIds().isEmpty() || input.manualIds().contains(null))
                 throw new ResponseStatusException(BAD_REQUEST, "请选择手册");
-            scope = input.manualIds().stream().distinct().map(manuals::get).toList();
+            scope = manuals.questionScope(input.manualIds());
         }
         if (scope.isEmpty()) throw new ResponseStatusException(CONFLICT, "没有可提问的手册");
         return answer(input, scope);
@@ -130,11 +133,12 @@ class ManualQuestions {
             }
         }
         if (url.isBlank() || key.isBlank() || name.isBlank()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
-        UUID turn = conversations.begin(conversation, question);
+        var scopeEvent = Map.of("type", "scope", "scope", answerScope, "conversationId", conversation);
+        UUID turn = conversations.begin(conversation, question, json.writeValueAsString(List.of(scopeEvent)));
         return output -> {
-            var events = new AnswerEvents(output, conversation, turn);
+            var events = new AnswerEvents(output, conversation, turn, scopeEvent);
             try {
-                events.send(Map.of("type", "scope", "scope", answerScope, "conversationId", conversation));
+                events.write(scopeEvent);
                 var stream = new ModelItems(events, passages);
                 askModel(question, passages, context, stream);
                 if (!stream.done || stream.names.isEmpty()) throw new IOException("Incomplete model answer");
@@ -150,13 +154,17 @@ class ManualQuestions {
         private OutputStream output;
         private final UUID conversation, turn;
         private final List<Object> saved = new ArrayList<>();
-        AnswerEvents(OutputStream output, UUID conversation, UUID turn) {
+        AnswerEvents(OutputStream output, UUID conversation, UUID turn, Map<String, ?> scopeEvent) {
+            saved.add(scopeEvent);
             this.output = output; this.conversation = conversation; this.turn = turn;
         }
         void send(Map<String, ?> event) throws IOException {
             saved.add(event);
             String type = event.get("type").toString();
             conversations.save(conversation, turn, saved, type.equals("complete") ? "COMPLETE" : type.equals("error") ? "FAILED" : "RUNNING");
+            write(event);
+        }
+        void write(Map<String, ?> event) throws IOException {
             if (output == null) return;
             byte[] line = (json.writeValueAsString(event) + "\n").getBytes(StandardCharsets.UTF_8);
             try {
