@@ -49,3 +49,13 @@ a { color: #17685c; text-underline-offset: 3px }
 
 .answer-columns .conflict { border-left: 4px solid #a45d12 }
 .conflict > strong { color: #81460a }
+
+#source pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; tab-size: 4 }
+#source fieldset { border: 1px solid #cfdbdb; border-radius: 6px }
+#source fieldset label { margin: 4px 0; font-weight: normal; cursor: pointer }
+.difference { position: relative }
+.difference-trigger { display: inline; padding: 0 2px; color: #613e10; background: #fff0bd; text-decoration: underline dotted; font: inherit }
+.source-preview { position: absolute; z-index: 2; top: 100%; left: 0; width: min(22rem, 80vw); max-height: 45vh; overflow: auto; padding: 8px 14px; background: white; border: 1px solid #aabbbd; border-radius: 6px; box-shadow: 0 4px 14px #2333; white-space: normal }
+.source-preview a, .source-preview a span { display: block }
+.source-preview a { padding: 4px }
+.source-preview a span { color: #202c34; white-space: pre-wrap; overflow-wrap: anywhere }

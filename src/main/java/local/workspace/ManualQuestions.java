@@ -79,8 +79,9 @@ class ManualQuestions {
     List<Conversations.Turn> history(@PathVariable UUID id) { return conversations.history(id); }
 
     @GetMapping("/manuals/{id}/source/{position}")
-    List<Manuals.Passage> source(@PathVariable UUID id, @PathVariable int position) {
-        return manuals.context(id, position);
+    List<Manuals.Passage> source(@PathVariable UUID id, @PathVariable int position,
+                                @RequestParam(defaultValue = "1") int version) {
+        return manuals.context(id, version, position);
     }
 
     @Transactional

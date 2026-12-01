@@ -361,3 +361,38 @@ test('工作区重启后，按作答版本恢复各轮普通引用与冲突双�
     await context.close();
   }
 });
+
+test('浏览默认读最新版本，多版对照保留各自段落位置且不改变作答版本', async ({ page }) => {
+  await page.goto('/');
+  const name = '多版核对.md';
+  const target = await uploadManual(page, name, '生产环境支付回调最多重试 3 次。');
+  await page.goto(target);
+  await checkAnswer(page, 'v1', '最多重试 3 次');
+  const oldCitation = page.url();
+  await page.goto(target);
+  for (const [version, count] of [[2, 5], [3, 7]]) {
+    await appendVersion(page, page, '修订' + version + '.md', '# 修订' + version + '\n\n生产环境支付回调最多重试 ' + count + ' 次。');
+    await expect(historyRows(page).first()).toContainText('修订' + version + '.md');
+    await expect(historyRows(page).first()).toContainText('最新可用版本');
+  }
+  await page.goto(oldCitation);
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+  await page.getByRole('link', { name: '对照原文' }).click();
+  const reader = page.getByRole('region', { name: '版本对照' });
+  await expect(reader).toContainText('作答版本 v1');
+  await expect(reader.getByRole('checkbox', { name: /v3/ })).toBeChecked();
+  await expect(reader.locator('pre')).toContainText('最多重试 7 次');
+  for (const version of [1, 2]) await reader.getByRole('checkbox', { name: new RegExp('v' + version) }).check();
+  await reader.getByRole('checkbox', { name: /v3/ }).uncheck();
+  for (const [version, count, position] of [[1, 3, 1], [2, 5, 2]]) {
+    await reader.getByRole('button', { name: '3', exact: true }).hover();
+    const preview = reader.getByRole('region', { name: '差异出处' });
+    const source = preview.getByRole('link', { name: new RegExp(name + '.*v' + version) });
+    await expect(source).toContainText('第 ' + position + ' 段');
+    await expect(source).toContainText('生产环境支付回调最多重试 ' + count + ' 次。');
+    await source.click();
+    await expect(page.locator('mark')).toHaveText(String(count));
+    await page.getByRole('link', { name: '返回版本对照' }).click();
+  }
+  await checkAnswer(page, 'v3', '最多重试 7 次');
+});

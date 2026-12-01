@@ -1,3 +1,4 @@
+import { element, link, versionLabel, citationLabel, citationHash, compareHash, renderComparison, differenceText } from './source-review.js';
 const byId = id => document.getElementById(id);
 const manualId = new URLSearchParams(location.search).get('manual');
 const scopeParam = new URLSearchParams(location.search).get('scope');
@@ -23,27 +24,11 @@ const endpoint = '/api/manuals';
 const detailUrl = id => '/?manual=' + encodeURIComponent(id);
 const detailApi = endpoint + '/' + encodeURIComponent(manualId);
 
-function element(tag, text) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  return node;
-}
-
-function link(text, url) {
-  const node = element('a', text);
-  node.href = url;
-  return node;
-}
-
 function state(manual) {
   const badge = element('span', states[manual.status].label);
   badge.className = 'status';
   badge.dataset.ready = !!states[manual.status].searchable;
   return badge;
-}
-
-function versionLabel(number) {
-  return number === 1 ? 'v1（首版）' : 'v' + number;
 }
 
 function versionStatus(id, version, allowRetry) {
@@ -153,6 +138,9 @@ function showDetail(manual) {
   if (states[manual.status].searchable && !searching) {
     byId('state').append(link('按关键词查原文', '#search'));
   }
+  if (manual.latestAvailableVersion && !location.hash.startsWith('#source') && !location.hash.startsWith('#compare')) {
+    byId('state').append(link('对照原文', compareHash(manual.id)));
+  }
   const showVersions = !location.hash || location.hash === '#versions';
   byId('versions').hidden = !showVersions;
   if (showVersions) {
@@ -181,17 +169,18 @@ function showDetail(manual) {
   updateSource();
 }
 
-function citationLabel({filename, version = 1, position}) {
-  return filename + ' · ' + versionLabel(version) + ' · 第 ' + (position + 1) + ' 段';
-}
-
-function citationHash({manualId, version = 1, position, start, end}) {
-  return `#source-${manualId}-v${version}-${position}-${start}-${end}`;
-}
-
 let openSourceHash = '';
 function updateSource() {
-  const match = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(?:v([1-9]\d*)-)?(\d+)-(\d+)-(\d+)$/);
+  const [route, query] = location.hash.split('?');
+  if (route === '#compare') {
+    byId('source').hidden = false;
+    if (openSourceHash !== location.hash) {
+      openSourceHash = location.hash;
+      renderComparison(byId('source'), new URLSearchParams(query), request);
+    }
+    return true;
+  }
+  const match = route.match(/^#source-(?:([0-9a-f-]{36})-)?(?:v([1-9]\d*)-)?(\d+)-(\d+)-(\d+)$/);
   const id = match && (match[1] || manualId);
   byId('source').hidden = !id;
   if (!id) { openSourceHash = ''; return false; }
@@ -224,7 +213,12 @@ async function showSource({manualId: sourceId, version, position, start, end}) {
     const fullText = element('pre', '');
     fullText.id = 'source-text';
     fullText.append(text.slice(0, passageStart), passage, text.slice(passageEnd));
-    panel.replaceChildren(element('h2', '引用原文'), element('p', attribution), fullText, link('返回提问', '#ask'));
+    const from = new URLSearchParams(hash.split('?')[1]).get('from');
+    const comparing = from?.startsWith('#compare?');
+    panel.replaceChildren(element('h2', '引用原文'), element('p', attribution),
+      ...(comparing ? [link('返回版本对照', from)] : [
+        element('p', '作答版本 ' + versionLabel(version)), link('对照原文', compareHash(sourceId, version)),
+      ]), fullText, link('返回提问', '#ask'));
     highlight.scrollIntoView({ block: 'center' });
   } catch (error) {
     if (location.hash === hash) panel.textContent = error.message;
@@ -288,6 +282,12 @@ byId('ask').onsubmit = async event => {
   }
 };
 
+async function citationContext({ citation }) {
+  const { manualId, position, version = 1 } = citation;
+  const passages = await request(endpoint + '/' + manualId + '/source/' + position + '?version=' + version);
+  return passages.map(p => p.text).join('\n\n');
+}
+
 function renderAnswer(result, pending, failed = false, target = byId('answer')) {
     const columns = element('div', '');
     columns.className = 'answer-columns';
@@ -307,9 +307,11 @@ function renderAnswer(result, pending, failed = false, target = byId('answer')) 
             row.className = 'conflict';
             row.append(element('strong', '来源存在冲突'));
           }
-          for (const source of item.sources || [item]) {
+          for (const [index, source] of (item.sources || [item]).entries()) {
             const evidence = element('div', '');
-            evidence.append(element('p', source.text),
+            const quote = element('p', '');
+            quote.append(item.sources ? differenceText(item.sources, index, citationContext) : source.text);
+            evidence.append(quote,
               link(citationLabel(source.citation), citationHash(source.citation)));
             row.append(evidence);
           }

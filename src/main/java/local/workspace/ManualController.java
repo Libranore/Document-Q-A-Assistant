@@ -63,6 +63,11 @@ class ManualController {
         return manuals.search(id, version, q);
     }
 
+    @GetMapping("/{id}/versions/{number}/source")
+    Manuals.VersionText versionText(@PathVariable UUID id, @PathVariable int number) {
+        return manuals.versionText(id, number);
+    }
+
     @GetMapping("/{id}/versions/{number}/source/{position}")
     Manuals.Source source(@PathVariable UUID id, @PathVariable int number, @PathVariable int position) {
         return manuals.source(id, number, position);

@@ -139,14 +139,23 @@ public class Manuals {
         return version;
     }
 
-    public List<Passage> context(UUID id, int position) {
-        var first = readyVersion(id, 1);
+    public List<Passage> context(UUID id, int number, int position) {
+        var version = readyVersion(id, number);
         var context = db.sql("""
                 select position, body as text from passage where version_id=?
                 and position between ? and ? order by position
-                """).params(first.id(), (long) position - 1, (long) position + 1).query(Passage.class).list();
+                """).params(version.id(), (long) position - 1, (long) position + 1).query(Passage.class).list();
         if (context.stream().noneMatch(p -> p.position() == position)) throw new ResponseStatusException(NOT_FOUND);
         return context;
+    }
+
+    public record PassageRange(int start, int end) {}
+    public record VersionText(String text, List<PassageRange> passages) {}
+
+    public VersionText versionText(UUID id, int number) {
+        String text = sourceText(readyVersion(id, number).id());
+        return new VersionText(text, ManualMarkdown.indexedPassages(text)
+                .map(p -> new PassageRange(p.start(), p.start() + p.text().length())).toList());
     }
 
     public Source source(UUID id, int number, int position) {

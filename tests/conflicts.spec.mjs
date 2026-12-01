@@ -48,3 +48,22 @@ for (const fault of ['错误冲突引用', '重复冲突引用']) {
     await expect(answer).not.toContainText('来源存在冲突');
   });
 }
+
+test('悬停跨手册差异后可分别打开两份首版的上下文与差异文字', async ({ page }) => {
+  const manuals = await openManuals(page, '预览');
+  await page.getByLabel('你的问题').fill('生产环境支付回调实际生效的重试次数是多少？');
+  await page.getByRole('button', { name: '发送问题' }).click();
+  const answer = page.getByRole('region', { name: '回答', exact: true });
+  for (const [name, text] of manuals) {
+    await answer.getByRole('button', { name: '3', exact: true }).hover({ timeout: 5000 });
+    const preview = answer.getByRole('region', { name: '差异出处' });
+    await expect(preview.getByRole('link')).toHaveCount(2);
+    const entry = preview.getByRole('link', { name: new RegExp(name) });
+    await expect(entry).toContainText('v1（首版） · 第 1 段');
+    await expect(entry).toContainText(text);
+    await entry.click();
+    await expect(page.locator('mark')).toHaveText(text.match(/\d+/)[0]);
+    await expect(page.getByRole('region', { name: '引用原文' })).toContainText(name);
+    await page.getByRole('link', { name: '返回提问' }).click();
+  }
+});
