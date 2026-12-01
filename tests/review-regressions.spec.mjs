@@ -53,7 +53,8 @@ test('下划线标题可把支付回调问题定位到下一段正文', async ({
   await row.getByText('提问', {exact:true}).click();
   await ask(page, '支付回调次数？');
   await page.locator('#answer a').click();
-  await expect(page.locator('mark')).toHaveText('失败后最多重试 3 次。');
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+  await expect(page.locator('.source-passage')).toHaveText('失败后最多重试 3 次。');
 });
 
 test('追问间隔优先检索间隔段落', async ({page}) => {
@@ -69,20 +70,21 @@ test('追问间隔优先检索间隔段落', async ({page}) => {
 
 test('管理状态轮询保留正在阅读的原文', async ({page}) => {
   const id = '12345678-1234-1234-1234-123456789abc';
-  const ready = {id, filename:'引用.md', status:'READY'};
+  const ready = {id, filename:'引用.md', status:'READY', versions:[{number:1, status:'READY'}]};
   let polls = 0;
   let opens = 0;
   await page.route('**/api/manuals', route => {
     polls++;
-    return route.fulfill({json:[ready, {id:'other', filename:'导入.md', status:'PROCESSING'}]});
+    return route.fulfill({json:[ready, {id:'other', filename:'导入.md', status:'PROCESSING', versions:[{number:1, status:'PROCESSING'}]}]});
   });
   await page.route('**/api/manuals/' + id, route => route.fulfill({json:ready}));
-  await page.route('**/source/0', route => {
+  await page.route('**/versions/1/source/0', route => {
     opens++;
-    return route.fulfill({json:[{position:0, text:'测试原文'}]});
+    return route.fulfill({json:{text:'测试原文', passageStart:0, passageEnd:4}});
   });
   await page.goto('/?scope=all#source-' + id + '-0-0-2');
-  await expect(page.locator('mark')).toHaveText('测试原文');
+  await expect(page.locator('mark')).toHaveText('测试');
+  await expect(page.locator('.source-passage')).toHaveText('测试原文');
   await expect.poll(() => polls).toBeGreaterThan(3);
   expect(opens).toBe(1);
 });

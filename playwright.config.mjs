@@ -20,6 +20,8 @@ export default defineConfig({
       MANUAL_MODEL_KEY: 'test-only',
       MANUAL_MODEL_NAME: 'test-model',
       SPRING_DATASOURCE_URL: 'jdbc:h2:mem:manual-test',
+      SPRING_SQL_INIT_ENCODING: 'UTF-8',
+      SPRING_SQL_INIT_SCHEMA_LOCATIONS: 'file:./tests/legacy-workspace.sql,classpath:schema.sql',
       SPRING_SQL_INIT_DATA_LOCATIONS: 'file:./tests/fail-first-passage.sql',
     },
   }],

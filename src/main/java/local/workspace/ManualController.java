@@ -28,16 +28,16 @@ class ManualController {
         return manuals.list();
     }
 
-    @PostMapping
+    @PostMapping({"", "/{id}/versions"})
     @ResponseStatus(CREATED)
-    Manuals.Manual upload(@RequestParam MultipartFile file) throws IOException {
+    Manuals.Manual upload(@PathVariable(required = false) UUID id, @RequestParam MultipartFile file) throws IOException {
         String filename = file.getOriginalFilename();
         if (filename == null || !filename.toLowerCase(Locale.ROOT).matches(".*\\.(md|markdown)")) {
             throw new ResponseStatusException(BAD_REQUEST, "请选择 Markdown 文件");
         }
         try {
             String source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.getBytes())).toString();
-            return manuals.receive(filename, source);
+            return id == null ? manuals.receive(filename, source) : manuals.append(id, filename, source);
         } catch (CharacterCodingException e) {
             throw new ResponseStatusException(BAD_REQUEST, "请使用 UTF-8 编码");
         }
@@ -49,12 +49,17 @@ class ManualController {
     }
 
     @GetMapping("/{id}/passages")
-    List<String> search(@PathVariable UUID id, @RequestParam String q) {
-        return manuals.search(id, q);
+    List<String> search(@PathVariable UUID id, @RequestParam String q, @RequestParam(required = false) Integer version) {
+        return manuals.search(id, version, q);
     }
 
-    @PostMapping("/{id}/retry")
-    Manuals.Manual retry(@PathVariable UUID id) {
-        return manuals.retry(id);
+    @GetMapping("/{id}/versions/{number}/source/{position}")
+    Manuals.Source source(@PathVariable UUID id, @PathVariable int number, @PathVariable int position) {
+        return manuals.source(id, number, position);
+    }
+
+    @PostMapping({"/{id}/retry", "/{id}/versions/{number}/retry"})
+    Manuals.Manual retry(@PathVariable UUID id, @PathVariable(required = false) Integer number) {
+        return manuals.retry(id, number == null ? 1 : number);
     }
 }

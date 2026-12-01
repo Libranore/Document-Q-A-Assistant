@@ -24,9 +24,10 @@ test('单问支付接入手册，回答和高亮引用均来自支付回调段',
   await expect(answer).toContainText('3 次');
   await answer.getByRole('link', { name: /支付接入手册/ }).click();
   await expect(page.getByRole('heading', { name: '支付接入手册.md' })).toBeVisible();
-  await expect(page.locator('mark')).toHaveText('支付回调失败后最多重试 3 次。');
-  await expect(page.getByText('支付查询失败后最多重试 15 次。', { exact: true })).toBeVisible();
-  await expect(page.getByText('订单核对需等待 7 分钟。', { exact: true })).toBeVisible();
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+  await expect(page.locator('.source-passage')).toHaveText('支付回调失败后最多重试 3 次。');
+  await expect(page.locator('#source-text')).toContainText('支付查询失败后最多重试 15 次。');
+  await expect(page.locator('#source-text')).toContainText('订单核对需等待 7 分钟。');
   await page.getByRole('link', { name: '返回提问' }).click();
   await page.getByLabel('你的问题').fill('支付回调的错误引用');
   await page.getByRole('button', { name: '发送问题' }).click();
@@ -45,8 +46,8 @@ test('根据父标题查找正文，在紧邻的章节中只高亮引用行', as
   await page.getByLabel('你的问题').fill('支付回调次数？');
   await page.getByRole('button', { name: '发送问题' }).click();
   await page.getByRole('region', { name: '回答', exact: true }).getByRole('link', { name: /章节手册/ }).click({timeout: 4000});
-  await expect(page.locator('mark')).toHaveText('最多重试 3 次。');
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
   await page.reload();
-  await expect(page.locator('mark')).toHaveText('最多重试 3 次。');
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
   await expect(page.getByRole('region', { name: '引用原文' })).toContainText('最多重试 8 次。');
 });

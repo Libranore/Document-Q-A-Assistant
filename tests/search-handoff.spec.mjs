@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
+  const version = { id: 'version-1', number: 1, filename: '交互测试.md', status: 'READY' };
   await page.route('**/api/manuals/example', route => route.fulfill({
-    json: { id: 'example', filename: '交互测试.md', status: 'READY' },
+    json: { id: 'example', filename: version.filename, status: version.status, latestAvailableVersion: version, versions: [version] },
   }));
   await page.goto('/?manual=example#search');
 });

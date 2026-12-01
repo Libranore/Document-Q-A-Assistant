@@ -19,7 +19,8 @@ test('追问沿用支付回调主题，刷新及新浏览器恢复两轮问答�
   await expect(page.getByRole('region',{name:'回答',exact:true})).toContainText('30 秒');
   await expect(page.getByText('那每次隔多久？',{exact:true})).toBeVisible();
   await page.getByRole('region',{name:'历史问答'}).getByRole('link').click();
-  await expect(page.locator('mark')).toHaveText('支付回调最多重试 3 次。');
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+  await expect(page.locator('.source-passage')).toHaveText('支付回调最多重试 3 次。');
   await page.getByRole('link',{name:'返回提问'}).click();
   await page.getByRole('region',{name:'回答',exact:true}).getByRole('link').click();
   await expect(page.locator('mark')).toHaveText('支付回调每次重试间隔 30 秒。');
@@ -52,6 +53,7 @@ for (const ending of ['完成', '中断']) {
     await page.reload();
     await expect(answer.getByRole('link')).toHaveCount(1);
     await answer.getByRole('link').click();
-    await expect(page.locator('mark')).toHaveText('支付回调最多重试 3 次。');
+    await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+    await expect(page.locator('.source-passage')).toHaveText('支付回调最多重试 3 次。');
   });
 }

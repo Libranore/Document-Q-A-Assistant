@@ -28,7 +28,8 @@ a { color: #17685c; text-underline-offset: 3px }
 #results p { white-space: pre-wrap; overflow-wrap: anywhere }
 #error { color: #94342a }
 #answer:not(:empty), #source { margin: 16px 0; padding: 18px; background: white; border: 1px solid #cfdbdb; border-radius: 10px }
-#source p, #answer p { white-space: pre-wrap; overflow-wrap: anywhere }
+#source p, #source-text, #answer p { white-space: pre-wrap; overflow-wrap: anywhere }
+#source-text { font: inherit; tab-size: 4 }
 #source mark { background: #fff0ad; color: inherit; scroll-margin: 24px }
 #questions { margin-bottom: 20px }
 #question { border: 1px solid #aabbbd; border-radius: 5px; padding: 8px }
@@ -42,6 +43,9 @@ a { color: #17685c; text-underline-offset: 3px }
 #manuals input[type=checkbox] { flex: none; width: 18px; height: 18px }
 #manuals li > a { flex: 1; overflow-wrap: anywhere }
 #scope p { overflow-wrap: anywhere }
+#versions { margin-bottom: 24px }
+#version-list li > span:first-of-type { flex: 1; overflow-wrap: anywhere }
+#version-list small { color: #225c46 }
 
 .answer-columns .conflict { border-left: 4px solid #a45d12 }
 .conflict > strong { color: #81460a }

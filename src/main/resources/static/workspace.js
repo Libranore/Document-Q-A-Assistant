@@ -42,14 +42,18 @@ function state(manual) {
   return badge;
 }
 
-function actions(manual) {
-  if (states[manual.status].retryable) {
+function versionLabel(number) {
+  return number === 1 ? 'v1（首版）' : 'v' + number;
+}
+
+function versionStatus(id, version, allowRetry) {
+  if (allowRetry && states[version.status].retryable) {
     const retry = element('button', '重试');
     retry.onclick = async () => {
       retry.disabled = true;
       byId('error').textContent = '';
       try {
-        await request(endpoint + '/' + manual.id + '/retry', { method: 'POST' });
+        await request(endpoint + '/' + id + '/versions/' + version.number + '/retry', { method: 'POST' });
       } catch (error) {
         byId('error').textContent = error.message;
       } finally {
@@ -57,10 +61,28 @@ function actions(manual) {
         await refresh();
       }
     };
-    return [state(manual), retry];
+    return [state(version), retry];
   }
-  return states[manual.status].searchable
-    ? [state(manual), link('提问', detailUrl(manual.id) + '#ask')] : [state(manual)];
+  return [state(version)];
+}
+
+function actions(manual, inList) {
+  const latest = manual.versions[0];
+  const items = [element('span', versionLabel(latest.number)), ...versionStatus(manual.id, latest, inList)];
+  const available = manual.latestAvailableVersion;
+  if (available) {
+    if (available.number !== latest.number) items.push(element('span', '最新可用版本 ' + versionLabel(available.number)));
+    items.push(link('提问', detailUrl(manual.id) + '#ask'));
+  }
+  if (inList) items.push(link('版本历史', detailUrl(manual.id) + '#versions'));
+  const upload = element('button', '上传新版');
+  upload.onclick = () => {
+    const picker = byId('version-file');
+    picker.dataset.manualId = manual.id;
+    picker.click();
+  };
+  items.push(upload);
+  return items;
 }
 
 async function request(url, options, onEvent) {
@@ -106,59 +128,77 @@ async function request(url, options, onEvent) {
 function showDetail(manual) {
   byId('title').textContent = manual.filename;
   document.title = manual.filename + ' · 项目手册';
-  byId('state').replaceChildren(...actions(manual));
+  byId('state').replaceChildren(...actions(manual, false));
   const asking = states[manual.status].searchable && location.hash === '#ask';
   const searching = states[manual.status].searchable && location.hash === '#search';
   if (states[manual.status].searchable && !searching) {
     byId('state').append(link('按关键词查原文', '#search'));
   }
-  showQueryScope([manual]);
+  const showVersions = !location.hash || location.hash === '#versions';
+  byId('versions').hidden = !showVersions;
+  if (showVersions) {
+    byId('version-list').replaceChildren(...manual.versions.map(version => {
+      const row = element('li', '');
+      row.append(element('strong', versionLabel(version.number)), element('span', version.filename),
+        ...versionStatus(manual.id, version, true));
+      if (version.number === manual.latestAvailableVersion?.number) row.append(element('small', '最新可用版本'));
+      return row;
+    }));
+  } else {
+    byId('state').append(link('版本历史', '#versions'));
+  }
+  if (!answeredScope && !questionPending) showQueryScope(manual.latestAvailableVersion ? [manual] : []);
   byId('questions').hidden = !asking;
   byId('search').hidden = !searching;
   byId('results').hidden = !searching;
   updateSource();
 }
 
-function citationHash({manualId, position, start, end}) {
-  return `#source-${manualId}-${position}-${start}-${end}`;
+function citationLabel({filename, version = 1, position}) {
+  return filename + ' · ' + versionLabel(version) + ' · 第 ' + (position + 1) + ' 段';
+}
+
+function citationHash({manualId, version = 1, position, start, end}) {
+  return `#source-${manualId}-v${version}-${position}-${start}-${end}`;
 }
 
 let openSourceHash = '';
 function updateSource() {
-  const match = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(\d+)-(\d+)-(\d+)$/);
+  const match = location.hash.match(/^#source-(?:([0-9a-f-]{36})-)?(?:v([1-9]\d*)-)?(\d+)-(\d+)-(\d+)$/);
   const id = match && (match[1] || manualId);
   byId('source').hidden = !id;
   if (!id) { openSourceHash = ''; return false; }
   if (openSourceHash !== location.hash) {
     openSourceHash = location.hash;
-    showSource({manualId: id, position: Number(match[2]), start: Number(match[3]), end: Number(match[4])});
+    showSource({manualId: id, version: Number(match[2] || 1), position: Number(match[3]), start: Number(match[4]), end: Number(match[5])});
   }
   return true;
 }
 
-async function showSource({manualId: sourceId, position, start, end}) {
+async function showSource({manualId: sourceId, version, position, start, end}) {
   const hash = location.hash;
   const panel = byId('source');
   panel.textContent = '正在打开引用原文…';
   try {
-    const passages = await request(endpoint + '/' + encodeURIComponent(sourceId) + '/source/' + position);
-    const sourceManual = scopeMode ? await request(endpoint + '/' + encodeURIComponent(sourceId)) : null;
+    const sourceApi = endpoint + '/' + encodeURIComponent(sourceId);
+    const [source, manual] = await Promise.all([
+      request(sourceApi + '/versions/' + version + '/source/' + position),
+      latestDetail?.id === sourceId ? latestDetail : request(sourceApi),
+    ]);
     if (location.hash !== hash) return;
-    panel.replaceChildren(element('h2', sourceManual ? sourceManual.filename + ' · 引用原文' : '引用原文'), ...passages.map(p => {
-      const paragraph = element('p', p.text);
-      if (p.position === position) {
-        if (start >= end || end > p.text.length) throw new Error('找不到引用的原文位置。');
-        const lineStart = p.text.lastIndexOf('\n', start - 1) + 1;
-        const newline = p.text.indexOf('\n', end);
-        const lineEnd = newline === -1 ? p.text.length : newline;
-        const longLine = lineEnd - lineStart > 1000;
-        const from = longLine ? start : lineStart;
-        const to = longLine ? end : lineEnd;
-        paragraph.replaceChildren(p.text.slice(0, from), element('mark', p.text.slice(from, to)), p.text.slice(to));
-      }
-      return paragraph;
-    }), link('返回提问', '#ask'));
-    panel.querySelector('mark').scrollIntoView({ block: 'center' });
+    const attribution = citationLabel({filename: manual.filename, version, position});
+    const {text, passageStart, passageEnd} = source;
+    const passageText = text.slice(passageStart, passageEnd);
+    if (start >= end || end > passageText.length) throw new Error('找不到引用的原文位置。');
+    const highlight = element('mark', passageText.slice(start, end));
+    const passage = element('span', '');
+    passage.className = 'source-passage';
+    passage.append(passageText.slice(0, start), highlight, passageText.slice(end));
+    const fullText = element('pre', '');
+    fullText.id = 'source-text';
+    fullText.append(text.slice(0, passageStart), passage, text.slice(passageEnd));
+    panel.replaceChildren(element('h2', '引用原文'), element('p', attribution), fullText, link('返回提问', '#ask'));
+    highlight.scrollIntoView({ block: 'center' });
   } catch (error) {
     if (location.hash === hash) panel.textContent = error.message;
   }
@@ -241,10 +281,9 @@ function renderAnswer(result, pending, failed = false, target = byId('answer')) 
             row.append(element('strong', '来源存在冲突'));
           }
           for (const source of item.sources || [item]) {
-            const {filename, position} = source.citation;
             const evidence = element('div', '');
             evidence.append(element('p', source.text),
-              link(filename + ' · 第 ' + (position + 1) + ' 段', citationHash(source.citation)));
+              link(citationLabel(source.citation), citationHash(source.citation)));
             row.append(evidence);
           }
         }
@@ -276,7 +315,7 @@ function renderHistory() {
     renderSaved(turn.result, panel);
     for (const section of panel.querySelectorAll('[aria-label]')) section.setAttribute('aria-label', section.getAttribute('aria-label') + '（历史）');
     entry.append(element('h3', turn.question));
-    if (turn.result.scope) entry.append(element('p', '查询范围：' + turn.result.scope.map(m => m.filename).join('、')));
+    if (turn.result.scope) entry.append(element('p', '查询范围：' + turn.result.scope.map(scopeLabel).join('、')));
     entry.append(panel);
     return entry;
   }));
@@ -311,10 +350,14 @@ async function restoreConversation() {
   }
 }
 
+function scopeLabel(manual) {
+  return manual.filename + ' · ' + versionLabel(manual.version ?? manual.latestAvailableVersion?.number ?? 1);
+}
+
 function showQueryScope(manuals) {
   queryScope = manuals;
   byId('scope').replaceChildren(element('h2', '本轮查询范围'),
-    element('p', manuals.length ? manuals.map(m => m.filename).join('、') : '暂无可提问的手册。'));
+    element('p', manuals.length ? manuals.map(scopeLabel).join('、') : '暂无可提问的手册。'));
 }
 
 function showScope() {
@@ -349,7 +392,7 @@ function showList(manuals) {
       if (checkbox.checked) selectedIds.add(manual.id); else selectedIds.delete(manual.id);
       byId('ask-selected').disabled = selectedIds.size === 0;
     };
-    row.append(checkbox, link(manual.filename, detailUrl(manual.id)), ...actions(manual));
+    row.append(checkbox, link(manual.filename, detailUrl(manual.id)), ...actions(manual, true));
     return row;
   }));
 }
@@ -364,6 +407,7 @@ async function refresh() {
     if (current !== revision) return;
     byId('sync-error').textContent = '';
     if (manualId) {
+      if (latestDetail?.latestAvailableVersion?.id !== data.latestAvailableVersion?.id) clearSearchResults();
       latestDetail = data;
       showDetail(data);
     } else if (scopeMode) {
@@ -372,7 +416,7 @@ async function refresh() {
     } else {
       showList(data);
     }
-    if ([].concat(data).some(m => states[m.status].pending)) {
+    if ([].concat(data).some(m => m.versions.some(v => states[v.status].pending))) {
       poll = setTimeout(refresh, 300);
     }
   } catch (error) {
@@ -403,6 +447,22 @@ byId('upload').onsubmit = async event => {
   }
 };
 
+byId('version-file').onchange = async event => {
+  const picker = event.currentTarget;
+  const file = picker.files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  picker.value = '';
+  byId('error').textContent = '';
+  try {
+    await request(endpoint + '/' + picker.dataset.manualId + '/versions', { method: 'POST', body: form });
+    await refresh();
+  } catch (error) {
+    byId('error').textContent = error.message;
+  }
+};
+
 function clearSearchResults() {
   byId('matches').replaceChildren();
   byId('ask-query').hidden = true;
@@ -424,9 +484,12 @@ byId('search').onsubmit = async event => {
   clearSearchResults();
   byId('error').textContent = '';
   const query = byId('query').value.trim();
+  await refresh();
+  const version = latestDetail.latestAvailableVersion;
+  const stillCurrent = () => query === byId('query').value.trim() && version.id === latestDetail.latestAvailableVersion?.id;
   try {
-    const passages = await request(detailApi + '/passages?' + new URLSearchParams({ q: query }));
-    if (query !== byId('query').value.trim()) return;
+    const passages = await request(detailApi + '/passages?' + new URLSearchParams({ q: query, version: version.number }));
+    if (!stillCurrent()) return;
     if (passages.length) {
       byId('matches').replaceChildren(...passages.map(p => element('p', p)));
     } else {
@@ -437,7 +500,7 @@ byId('search').onsubmit = async event => {
       byId('ask-query').hidden = tooLong;
     }
   } catch (error) {
-    if (query === byId('query').value.trim()) byId('error').textContent = error.message;
+    if (stillCurrent()) byId('error').textContent = error.message;
   } finally {
     button.disabled = false;
   }

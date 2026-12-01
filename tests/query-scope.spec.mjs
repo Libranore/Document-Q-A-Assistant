@@ -27,7 +27,8 @@ test('勾选三份限定证据，问全部可引用第四份', async ({ page }) 
   for (const [name, body] of manuals.slice(0,3)) {
     await supported.getByRole('link', {name:new RegExp(name)}).click();
     await expect(page.getByRole('region', {name:'引用原文'})).toContainText(name);
-    await expect(page.locator('mark')).toHaveText(body);
+    await expect(page.locator('mark')).toHaveText(name === '范围支付说明.md' ? '最多重试 3 次' : body);
+    await expect(page.locator('.source-passage')).toHaveText(body);
     await page.getByRole('link', {name:'返回提问'}).click();
   }
   await page.getByRole('link', {name:'文档管理'}).click();

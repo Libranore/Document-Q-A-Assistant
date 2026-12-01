@@ -6,13 +6,15 @@ createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
-  const evidence = input.passages.find(p => p.text.includes('最多重试 3 次'));
+  const retryLimit = /最多重试 [357] 次/;
+  const evidence = input.passages.find(p => p.text.includes('最多重试 3 次'))
+    ?? input.passages.find(p => retryLimit.test(p.text));
   if (request.url !== '/v1/chat/completions' || request.headers.authorization !== 'Bearer test-only'
       || payload.model !== 'test-model' || !input.question.includes('支付回调') && !(input.question.includes('那每次隔多久') && input.history?.some(t => t.question.includes('支付回调')))) {
     response.writeHead(400).end();
     return;
   }
-  const quote = input.question.includes('错误引用') ? '最多重试 99 次' : '最多重试 3 次';
+  const quote = input.question.includes('错误引用') ? '最多重试 99 次' : evidence?.text.match(retryLimit)[0];
   const items = [evidence
     ? { item: '重试次数', manualId: evidence.manualId, position: evidence.position, offset: evidence.offset, quote }
     : { item: '重试次数', position: null, quote: '' }];

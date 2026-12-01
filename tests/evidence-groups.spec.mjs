@@ -17,7 +17,8 @@ test('复合问题逐项分栏，缺失项不补写值或引用，已有引用�
   await expect(missing.getByRole('listitem')).toHaveText(['重试间隔', '告警接收人']);
   await expect(missing.getByRole('link')).toHaveCount(0);
   await supported.getByRole('link', { name: /分栏支付手册/ }).click();
-  await expect(page.locator('mark')).toHaveText('支付回调失败后最多重试 3 次。');
+  await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+  await expect(page.locator('.source-passage')).toHaveText('支付回调失败后最多重试 3 次。');
 });
 
 test('未检索到相关原文时仍逐项列出待确认事项', async ({ page }) => {

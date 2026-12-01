@@ -40,6 +40,14 @@ async function select(page,names) {
   await page.getByRole('button',{name:'询问所选手册'}).click();
 }
 
+async function openAndCheckCitation(page, citation, paragraph) {
+  const quote = await citation.locator('..').locator('p').innerText();
+  expect(quote.trim()).not.toBe('');
+  await citation.click();
+  await expect(page.locator('mark')).toHaveText(quote);
+  await expect(page.locator('.source-passage')).toHaveText(paragraph);
+}
+
 test('真实模型：单手册、缺依据、追问与刷新后引用',async({page})=>{
   const name='真实联调支付说明.md';
   await upload(page,name,'支付回调失败后最多重试 3 次。\n\n支付回调每次重试间隔 30 秒。\n\n库存同步间隔 5 分钟。');
@@ -50,14 +58,12 @@ test('真实模型：单手册、缺依据、追问与刷新后引用',async({pa
   await ask(page,'那每次隔多久？');
   await expect(answer).toContainText(/30\s*秒/);
   await expect(answer).not.toContainText('5 分钟');
-  await answer.getByRole('link').click();
-  await expect(page.locator('mark')).toContainText('支付回调每次重试间隔 30 秒');
+  await openAndCheckCitation(page, answer.getByRole('link'), '支付回调每次重试间隔 30 秒。');
   await page.getByRole('link',{name:'返回提问'}).click();
   await page.reload();
   await expect(page.getByRole('region',{name:'历史问答'})).toContainText(/3\s*次/);
   await expect(answer).toContainText(/30\s*秒/);
-  await answer.getByRole('link').click();
-  await expect(page.locator('mark')).toContainText('支付回调每次重试间隔 30 秒');
+  await openAndCheckCitation(page, answer.getByRole('link'), '支付回调每次重试间隔 30 秒。');
 });
 
 test('真实模型：多文档范围限制与全部文档',async({page})=>{
@@ -74,16 +80,14 @@ test('真实模型：多文档范围限制与全部文档',async({page})=>{
   const observations = await page.evaluate(() => window.liveStreamObservations);
   expect(observations.some(o=>o.pending && o.references > 0 && o.missingItems === 0), 'Verified citations should appear before the real model finishes').toBeTruthy();
   for(const [name,text] of docs.slice(0,3)) {
-    await answer.getByRole('link',{name:new RegExp(name)}).click();
-    await expect(page.locator('mark')).toContainText(text);
+    await openAndCheckCitation(page, answer.getByRole('link',{name:new RegExp(name)}), text);
     await page.getByRole('link',{name:'返回提问'}).click();
   }
   await page.goto('/');
   await page.getByRole('button',{name:'问全部文档'}).click();
   await ask(page,question);
   await expect(answer).toContainText('值班研发');
-  await answer.getByRole('link',{name:/真实范围告警/}).click();
-  await expect(page.locator('mark')).toContainText('告警接收人为值班研发');
+  await openAndCheckCitation(page, answer.getByRole('link',{name:/真实范围告警/}), '告警接收人为值班研发。');
 });
 
 test('真实模型：同条件冲突与不同环境区分',async({page})=>{
@@ -96,8 +100,7 @@ test('真实模型：同条件冲突与不同环境区分',async({page})=>{
   await expect(answer).toContainText(/5\s*次/);
   await expect(page.getByRole('region',{name:'本次未找到原文依据',exact:true})).toContainText('实际生效');
   for(const [name,text] of docs.slice(0,2)) {
-    await answer.getByRole('link',{name:new RegExp(name)}).click();
-    await expect(page.locator('mark')).toContainText(text);
+    await openAndCheckCitation(page, answer.getByRole('link',{name:new RegExp(name)}), text);
     await page.getByRole('link',{name:'返回提问'}).click();
   }
   await select(page,[docs[0][0],docs[2][0]]);

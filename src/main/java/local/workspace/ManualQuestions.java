@@ -28,8 +28,13 @@ import static org.springframework.http.HttpStatus.*;
 @RequestMapping("/api")
 class ManualQuestions {
     record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId) {}
-    record Evidence(UUID manualId, String filename, int position, int offset, String heading, String text) {}
-    record Citation(UUID manualId, String filename, int position, int start, int end) {}
+    record ScopeEntry(UUID id, String filename, Manuals.Status status, int version) {}
+    record Evidence(UUID manualId, String filename, int version, int position, int offset, String heading, String text) {
+        Citation citation(int start, int end) {
+            return new Citation(manualId, filename, version, position, start, end);
+        }
+    }
+    record Citation(UUID manualId, String filename, int version, int position, int start, int end) {}
     record AnswerItem(String item, String text, Citation citation) {}
     record ConflictItem(String item, List<AnswerItem> sources) {}
     private static final String INSTRUCTIONS = """
@@ -113,10 +118,15 @@ class ManualQuestions {
                 .collect(java.util.stream.Collectors.joining(" "));
         if (previousTopic.length() > 2000) previousTopic = previousTopic.substring(0, 2000);
         String retrievalContext = previousTopic + " " + String.join(" ", context.stream().map(Conversations.Turn::question).toList());
+        var answerScope = new ArrayList<ScopeEntry>();
         var passages = new ArrayList<Evidence>();
         for (var manual : scope) {
-            for (var excerpt : PassageRetrieval.find(question, retrievalContext, manuals.passages(manual.id()))) {
-                passages.add(new Evidence(manual.id(), manual.filename(), excerpt.position(), excerpt.offset(), excerpt.heading(), excerpt.text()));
+            var version = manual.latestAvailableVersion();
+            if (version == null) throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
+            answerScope.add(new ScopeEntry(manual.id(), manual.filename(), version.status(), version.number()));
+            for (var excerpt : PassageRetrieval.find(question, retrievalContext, manuals.passages(version.id()))) {
+                passages.add(new Evidence(manual.id(), manual.filename(), version.number(), excerpt.position(),
+                        excerpt.offset(), excerpt.heading(), excerpt.text()));
             }
         }
         if (url.isBlank() || key.isBlank() || name.isBlank()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
@@ -124,7 +134,7 @@ class ManualQuestions {
         return output -> {
             var events = new AnswerEvents(output, conversation, turn);
             try {
-                events.send(Map.of("type", "scope", "scope", scope, "conversationId", conversation));
+                events.send(Map.of("type", "scope", "scope", answerScope, "conversationId", conversation));
                 var stream = new ModelItems(events, passages);
                 askModel(question, passages, context, stream);
                 if (!stream.done || stream.names.isEmpty()) throw new IOException("Incomplete model answer");
@@ -250,7 +260,7 @@ class ManualQuestions {
                 int match = excerpt.text().indexOf(quote);
                 if (match >= 0 && match == excerpt.text().lastIndexOf(quote)) {
                     int start = excerpt.offset() + match;
-                    return new Citation(excerpt.manualId(), excerpt.filename(), excerpt.position(), start, start + quote.length());
+                    return excerpt.citation(start, start + quote.length());
                 }
             }
         }

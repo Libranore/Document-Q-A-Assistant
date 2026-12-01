@@ -1,16 +1,33 @@
-create table if not exists manual (
+-- Each original manual becomes version 1 with its existing ID and passage positions.
+alter table if exists manual rename to manual_version;
+create table if not exists project_manual (
+    id uuid primary key,
+    filename varchar not null,
+    received_at timestamp default current_timestamp not null
+);
+create table if not exists manual_version (
     id uuid primary key,
     filename varchar not null,
     source_text clob not null,
     status varchar not null,
     received_at timestamp default current_timestamp not null
 );
+alter table manual_version add column if not exists project_id uuid references project_manual(id);
+alter table manual_version add column if not exists version_number int;
+insert into project_manual(id, filename, received_at)
+    select id, filename, received_at from manual_version v
+    where project_id is null and not exists (select 1 from project_manual p where p.id = v.id);
+update manual_version set project_id = id, version_number = 1 where project_id is null;
+alter table manual_version alter column project_id set not null;
+alter table manual_version alter column version_number set not null;
+create unique index if not exists manual_version_order on manual_version(project_id, version_number);
 create table if not exists passage (
-    manual_id uuid references manual(id),
+    version_id uuid references manual_version(id),
     position int not null,
     body clob not null,
-    primary key (manual_id, position)
+    primary key (version_id, position)
 );
+alter table passage alter column if exists manual_id rename to version_id;
 create table if not exists conversation (
     id uuid primary key,
     busy boolean default false not null

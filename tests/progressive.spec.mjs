@@ -18,7 +18,8 @@ for (const ending of ['完成', '中断', '慢速完成']) {
     await expect(page.getByRole('button', {name:'发送问题'})).toBeDisabled();
     await expect(missing.getByRole('listitem')).toHaveCount(0);
     await supported.getByRole('link').click();
-    await expect(page.locator('mark')).toHaveText('支付回调失败后最多重试 3 次。');
+    await expect(page.locator('mark')).toHaveText('最多重试 3 次');
+    await expect(page.locator('.source-passage')).toHaveText('支付回调失败后最多重试 3 次。');
     await page.getByRole('link', {name:'返回提问'}).click();
     if (ending !== '中断') {
       await expect(missing.getByRole('listitem')).toHaveText(['重试间隔', '告警接收人'], {timeout:35000});

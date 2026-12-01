@@ -1,6 +1,7 @@
 package local.workspace;
 
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -14,8 +15,16 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 public class Manuals {
     public enum Status { RECEIVED, PROCESSING, READY, EMPTY, FAILED }
-    public record Manual(UUID id, String filename, Status status) {}
+    public record Version(UUID id, int number, String filename, Status status) {}
+    public record Manual(UUID id, String filename, Status status, Version latestAvailableVersion, List<Version> versions) {}
     public record Passage(int position, String text) {}
+    public record Source(String text, int passageStart, int passageEnd) {}
+    private record ProjectManualKey(UUID id, String filename) {}
+    private static final String HISTORY = """
+            select p.id, p.filename, v.id as version_id, v.version_number, v.filename as upload_name, v.status
+            from project_manual p join manual_version v on p.id = v.project_id
+            """;
+    private static final String HISTORY_ORDER = " order by p.received_at desc, p.id, v.version_number desc";
 
     private final JdbcClient db;
 
@@ -23,95 +32,147 @@ public class Manuals {
         this.db = db;
     }
 
+    @Transactional
     public Manual receive(String filename, String source) {
-        Manual manual = new Manual(UUID.randomUUID(), filename, Status.RECEIVED);
-        db.sql("insert into manual(id,filename,source_text,status) values(?,?,?,?)")
-                .params(manual.id(), filename, source, manual.status().name()).update();
-        return manual;
+        var id = UUID.randomUUID();
+        db.sql("insert into project_manual(id, filename) values(?,?)").params(id, filename).update();
+        insertVersion(id, 1, filename, source);
+        return get(id);
+    }
+
+    @Transactional
+    public Manual append(UUID id, String filename, String source) {
+        // Serialize uploads to this manual, including the allocation of their version numbers.
+        db.sql("select id from project_manual where id=? for update").param(id).query(UUID.class)
+                .optional().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        int number = db.sql("select max(version_number) + 1 from manual_version where project_id=?")
+                .param(id).query(Integer.class).single();
+        insertVersion(id, number, filename, source);
+        return get(id);
+    }
+
+    private void insertVersion(UUID manualId, int number, String filename, String source) {
+        db.sql("""
+                insert into manual_version(id,project_id,version_number,filename,source_text,status)
+                values(?,?,?,?,?,'RECEIVED')
+                """).params(UUID.randomUUID(), manualId, number, filename, source).update();
     }
 
     public List<Manual> list() {
-        return db.sql("select id,filename,status from manual order by received_at desc, id")
-                .query(Manual.class).list();
+        return histories(db.sql(HISTORY + HISTORY_ORDER));
     }
 
     public Manual get(UUID id) {
-        return db.sql("select id,filename,status from manual where id=?").param(id)
-                .query(Manual.class).optional().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        return histories(db.sql(HISTORY + " where p.id=?" + HISTORY_ORDER).param(id)).stream()
+                .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
-    public void requireReady(UUID id) {
-        if (get(id).status() != Status.READY) {
-            throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
-        }
+    private List<Manual> histories(JdbcClient.StatementSpec statement) {
+        var versionsByManual = new LinkedHashMap<ProjectManualKey, List<Version>>();
+        statement.query(rs -> {
+            var manual = new ProjectManualKey(rs.getObject("id", UUID.class), rs.getString("filename"));
+            var version = new Version(rs.getObject("version_id", UUID.class), rs.getInt("version_number"),
+                    rs.getString("upload_name"), Status.valueOf(rs.getString("status")));
+            versionsByManual.computeIfAbsent(manual, key -> new ArrayList<>()).add(version);
+        });
+        return versionsByManual.entrySet().stream().map(entry -> {
+            var versions = entry.getValue();
+            var ready = versions.stream().filter(v -> v.status() == Status.READY).findFirst().orElse(null);
+            return new Manual(entry.getKey().id(), entry.getKey().filename(),
+                    ready == null ? versions.get(0).status() : Status.READY, ready, versions);
+        }).toList();
     }
 
-    public List<Passage> passages(UUID id) {
-        requireReady(id);
-        return db.sql("select position, body as text from passage where manual_id=? order by position")
-                .param(id).query(Passage.class).list();
+    public List<Passage> passages(UUID versionId) {
+        return db.sql("select position, body as text from passage where version_id=? order by position")
+                .param(versionId).query(Passage.class).list();
+    }
+
+    private Version readyVersion(UUID id, int number) {
+        var version = version(id, number);
+        if (version.status() != Status.READY) throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
+        return version;
     }
 
     public List<Passage> context(UUID id, int position) {
-        requireReady(id);
+        var first = readyVersion(id, 1);
         var context = db.sql("""
-                select position, body as text from passage where manual_id=?
+                select position, body as text from passage where version_id=?
                 and position between ? and ? order by position
-                """).params(id, (long) position - 1, (long) position + 1).query(Passage.class).list();
+                """).params(first.id(), (long) position - 1, (long) position + 1).query(Passage.class).list();
         if (context.stream().noneMatch(p -> p.position() == position)) throw new ResponseStatusException(NOT_FOUND);
         return context;
     }
 
-    public List<String> search(UUID id, String query) {
-        requireReady(id);
+    public Source source(UUID id, int number, int position) {
+        if (position < 0) throw new ResponseStatusException(NOT_FOUND);
+        String text = sourceText(readyVersion(id, number).id());
+        var passage = ManualMarkdown.indexedPassages(text).skip(position).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        return new Source(text, passage.start(), passage.start() + passage.text().length());
+    }
+
+    private String sourceText(UUID versionId) {
+        return db.sql("select source_text from manual_version where id=?").param(versionId).query(String.class).single();
+    }
+
+    private Version version(UUID id, int number) {
+        return db.sql("""
+                select id, version_number as number, filename, status from manual_version
+                where project_id=? and version_number=?
+                """).params(id, number).query(Version.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+    }
+
+    public List<String> search(UUID id, Integer version, String query) {
+        var ready = version == null ? get(id).latestAvailableVersion() : readyVersion(id, version);
+        if (ready == null) throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
         if (query.isBlank()) {
             throw new ResponseStatusException(BAD_REQUEST, "请输入检索词");
         }
         return db.sql("""
                 select body from passage
-                where manual_id=? and locate(lower(?), lower(body)) > 0 order by position
-                """).params(id, query.strip()).query(String.class).list();
+                where version_id=? and locate(lower(?), lower(body)) > 0 order by position
+                """).params(ready.id(), query.strip()).query(String.class).list();
     }
 
     public List<UUID> processing() {
-        return db.sql("select id from manual where status='PROCESSING'").query(UUID.class).list();
+        return db.sql("select id from manual_version where status='PROCESSING'").query(UUID.class).list();
     }
 
     public void beginReceived() {
-        db.sql("update manual set status='PROCESSING' where status='RECEIVED'").update();
+        db.sql("update manual_version set status='PROCESSING' where status='RECEIVED'").update();
     }
 
     public void markProcessingFailed(UUID id) {
-        db.sql("update manual set status='FAILED' where id=? and status='PROCESSING'").param(id).update();
+        db.sql("update manual_version set status='FAILED' where id=? and status='PROCESSING'").param(id).update();
     }
 
     @Transactional
-    public Manual retry(UUID id) {
-        db.sql("update manual set status='RECEIVED' where id=? and status='FAILED'").param(id).update();
-        Manual manual = get(id);
-        if (manual.status() == Status.EMPTY) {
+    public Manual retry(UUID id, int number) {
+        var version = version(id, number);
+        if (version.status() == Status.EMPTY) {
             throw new ResponseStatusException(CONFLICT, "正文为空，请更换文件重新上传");
         }
-        return manual;
+        db.sql("update manual_version set status='RECEIVED' where id=? and status='FAILED'").param(version.id()).update();
+        return get(id);
     }
 
     @Transactional
     public void index(UUID id) {
-        String source = db.sql("select source_text from manual where id=?").param(id).query(String.class).single();
+        String source = sourceText(id);
         String content = source.startsWith("\uFEFF") ? source.substring(1) : source;
         if (!ManualMarkdown.hasBody(ManualMarkdown.PARSER.parse(content))) {
-            db.sql("update manual set status='EMPTY' where id=?").param(id).update();
+            db.sql("update manual_version set status='EMPTY' where id=?").param(id).update();
             return;
         }
-        List<String> passages = Arrays.stream(content.split("\\R\\s*\\R"))
-                .map(String::strip)
-                .filter(text -> text.codePoints().anyMatch(c -> !Character.isWhitespace(c) && !Character.isSpaceChar(c)))
-                .toList();
-        for (int i = 0; i < passages.size(); i++) {
-            db.sql("insert into passage(manual_id,position,body) values(?,?,?)")
-                    .params(id, i, passages.get(i)).update();
+        var passages = ManualMarkdown.indexedPassages(source).iterator();
+        int position = 0;
+        while (passages.hasNext()) {
+            db.sql("insert into passage(version_id,position,body) values(?,?,?)")
+                    .params(id, position++, passages.next().text()).update();
         }
-        db.sql("update manual set status=? where id=?")
-                .params((passages.isEmpty() ? Status.EMPTY : Status.READY).name(), id).update();
+        db.sql("update manual_version set status=? where id=?")
+                .params((position == 0 ? Status.EMPTY : Status.READY).name(), id).update();
     }
 }
