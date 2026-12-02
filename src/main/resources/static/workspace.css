@@ -56,6 +56,6 @@ a { color: #17685c; text-underline-offset: 3px }
 .difference { position: relative }
 .difference-trigger { display: inline; padding: 0 2px; color: #613e10; background: #fff0bd; text-decoration: underline dotted; font: inherit }
 .source-preview { position: absolute; z-index: 2; top: 100%; left: 0; width: min(22rem, 80vw); max-height: 45vh; overflow: auto; padding: 8px 14px; background: white; border: 1px solid #aabbbd; border-radius: 6px; box-shadow: 0 4px 14px #2333; white-space: normal }
-.source-preview a, .source-preview a span { display: block }
+.source-preview a, .source-preview strong, .source-preview a span { display: block }
 .source-preview a { padding: 4px }
-.source-preview a span { color: #202c34; white-space: pre-wrap; overflow-wrap: anywhere }
+.source-preview a span { max-height: 8em; overflow: auto; color: #202c34; white-space: pre-wrap; overflow-wrap: anywhere }

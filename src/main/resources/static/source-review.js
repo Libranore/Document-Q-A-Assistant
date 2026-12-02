@@ -109,7 +109,7 @@ export function differenceTexts(group, contextFor, returnHash) {
       const citation = { ...source.citation,
         start: source.citation.start + (end > start ? start : 0),
         end: source.citation.start + (end > start ? end : source.text.length) };
-      return { ...source, citation };
+      return { ...source, quoteStart: source.citation.start, citation };
     });
     group.forEach(({ text }, i) => {
       const { start, end } = ranges[i];
@@ -144,7 +144,8 @@ function previewButton(label, sources, contextFor, returnHash) {
       const url = citationHash(source.citation) + (returnHash ? '?' + new URLSearchParams({ from: returnHash }) : '');
       const entry = link(citationLabel(source.citation), url);
       const context = element('span', '正在读取上下文…');
-      entry.append(context);
+      const selected = source.text.slice(source.citation.start - source.quoteStart, source.citation.end - source.quoteStart);
+      entry.append(element('strong', selected), context);
       preview.append(entry);
       Promise.resolve(contextFor(source)).then(value => { context.textContent = value; })
         .catch(error => { context.textContent = error.message; });
@@ -217,25 +218,25 @@ function comparisonTexts(documents, returnHash) {
   });
 }
 
-function sectionAt(sections, offset) {
+function sectionIndex(sections, offset) {
   let low = 0, high = sections.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
     if (sections[mid].start <= offset) low = mid + 1; else high = mid;
   }
-  return sections[low - 1]?.title || '';
+  return low - 1;
 }
 
 export function previewContext(doc, citation) {
   const { text, passages, sections } = doc;
   const { position, start } = citation;
   const passage = passages[position];
-  const section = sectionAt(sections, passage.start + start);
-  const previous = passages[position - 1], next = passages[position + 1];
-  const from = previous && sectionAt(sections, previous.start) === section ? previous.start : passage.start;
-  const to = next && sectionAt(sections, next.end - 1) === section ? next.end : passage.end;
-  const nearby = text.slice(from, to);
-  return section ? section + '\n' + nearby : nearby;
+  const index = sectionIndex(sections, passage.start + start);
+  const heading = sections[index];
+  const from = heading?.start ?? 0;
+  const to = Math.max(sections[index + 1]?.start ?? text.length, passage.start + citation.end);
+  const context = text.slice(from, to).trim();
+  return heading ? heading.title + '\n' + context : context;
 }
 
 export async function renderComparison(panel, query, request) {
@@ -273,7 +274,7 @@ export async function renderComparison(panel, query, request) {
       const { text, passages, sections } = doc;
       const sources = passages.map(({ start, end }, position) => ({
         text: text.slice(start, end), offset: start,
-        section: sectionAt(sections, end - 1), context: citation => previewContext(doc, citation),
+        section: sections[sectionIndex(sections, end - 1)]?.title || '', context: citation => previewContext(doc, citation),
         citation: { manualId: manual.id, filename: manual.filename, version: v.number, position, start: 0 },
       }));
       return { text, sources, version: v.number, filename: v.filename };

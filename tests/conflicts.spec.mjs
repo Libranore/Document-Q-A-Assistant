@@ -50,7 +50,7 @@ for (const fault of ['错误冲突引用', '重复冲突引用']) {
 }
 
 test('悬停跨手册差异后可分别打开两份首版的上下文与差异文字', async ({ page }) => {
-  const manuals = await openManuals(page, '预览', '仅在收到 HTTP 5xx 时适用。\n\n');
+  const manuals = await openManuals(page, '预览', '仅在收到 HTTP 5xx 时适用。\n\n先记录回调日志。\n\n');
   await page.getByLabel('你的问题').fill('生产环境支付回调实际生效的重试次数是多少？');
   await page.getByRole('button', { name: '发送问题' }).click();
   const answer = page.getByRole('region', { name: '回答', exact: true });
@@ -59,7 +59,7 @@ test('悬停跨手册差异后可分别打开两份首版的上下文与差异�
     const preview = answer.getByRole('region', { name: '差异出处' });
     await expect(preview.getByRole('link')).toHaveCount(2);
     const entry = preview.getByRole('link', { name: new RegExp(name) });
-    await expect(entry).toContainText('v1（首版） · 第 2 段');
+    await expect(entry).toContainText('v1（首版） · 第 3 段');
     await expect(entry).toContainText('仅在收到 HTTP 5xx 时适用。');
     await expect(entry).toContainText(text);
     await entry.click();
