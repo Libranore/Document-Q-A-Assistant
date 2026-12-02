@@ -1,4 +1,4 @@
-import { element, link, versionLabel, citationLabel, citationHash, compareHash, renderComparison, differenceText } from './source-review.js';
+import { element, link, versionLabel, citationLabel, citationHash, compareHash, renderComparison, differenceTexts, previewContext } from './source-review.js';
 const byId = id => document.getElementById(id);
 const manualId = new URLSearchParams(location.search).get('manual');
 const scopeParam = new URLSearchParams(location.search).get('scope');
@@ -282,10 +282,13 @@ byId('ask').onsubmit = async event => {
   }
 };
 
-async function citationContext({ citation }) {
-  const { manualId, position, version = 1 } = citation;
-  const passages = await request(endpoint + '/' + manualId + '/source/' + position + '?version=' + version);
-  return passages.map(p => p.text).join('\n\n');
+function answerDifferences(sources) {
+  const documents = new Map();
+  return differenceTexts(sources, ({ citation }) => {
+    const url = endpoint + '/' + citation.manualId + '/versions/' + (citation.version ?? 1) + '/source';
+    if (!documents.has(url)) documents.set(url, request(url).catch(error => { documents.delete(url); throw error; }));
+    return documents.get(url).then(doc => previewContext(doc, citation));
+  });
 }
 
 function renderAnswer(result, pending, failed = false, target = byId('answer')) {
@@ -303,14 +306,15 @@ function renderAnswer(result, pending, failed = false, target = byId('answer')) 
         const row = element('li', supported ? '' : item);
         if (supported) {
           row.append(element('h4', item.item));
-          if (item.sources) {
+          if (item.conflict) {
             row.className = 'conflict';
             row.append(element('strong', '来源存在冲突'));
           }
+          const differences = item.sources && answerDifferences(item.sources);
           for (const [index, source] of (item.sources || [item]).entries()) {
             const evidence = element('div', '');
             const quote = element('p', '');
-            quote.append(item.sources ? differenceText(item.sources, index, citationContext) : source.text);
+            quote.append(differences ? differences[index] : source.text);
             evidence.append(quote,
               link(citationLabel(source.citation), citationHash(source.citation)));
             row.append(evidence);
@@ -326,7 +330,7 @@ function renderAnswer(result, pending, failed = false, target = byId('answer')) 
 
 function applyAnswerEvent(result, event) {
   if (event.type === 'scope') result.scope = event.scope;
-  else if (event.type === 'supported' || event.type === 'conflict') result.supported.push(event.item);
+  else if (event.type === 'supported' || event.type === 'conflict') result.supported.push({ ...event.item, conflict: event.type === 'conflict' });
   else if (event.type === 'complete') { result.complete = true; result.missing = event.missing; }
   else if (event.type === 'error') result.error = event.message;
   else throw new Error('查找未完成：收到异常响应，请重试。');

@@ -34,6 +34,12 @@ createServer(async (request, response) => {
     items.push(source ? {item:label, manualId:source.manualId, position:source.position, offset:source.offset, quote}
       : {item:label, position:null, quote:''});
   }
+  if (input.question.includes('生产和测试环境分别')) {
+    const conditions = input.passages.filter(p => retryLimit.test(p.text)).map(p => ({
+      manualId: p.manualId, position: p.position, offset: p.offset, quote: p.text,
+    }));
+    items.splice(0, items.length, { item: '分环境重试次数', conditions });
+  }
   if (input.question.includes('生产环境支付回调实际生效')) {
     const sources = input.passages.filter(p => /生产环境支付回调最多重试 [35] 次/.test(p.text));
     if (sources.length >= 2) {

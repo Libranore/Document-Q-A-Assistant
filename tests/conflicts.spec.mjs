@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test';
 
-async function openManuals(page, suffix = '') {
+async function openManuals(page, suffix = '', condition = '', secondEnvironment = '生产环境') {
   const manuals = [
     ['冲突甲' + suffix + '说明.md', '生产环境支付回调最多重试 3 次。'],
-    ['冲突乙' + suffix + '说明.md', '生产环境支付回调最多重试 5 次。'],
+    ['冲突乙' + suffix + '说明.md', secondEnvironment + '支付回调最多重试 5 次。'],
   ];
   await page.goto('/');
   for (const [name, text] of manuals) {
-    await page.getByLabel('选择 Markdown 手册').setInputFiles({name, mimeType:'text/markdown', buffer:Buffer.from(text)});
+    await page.getByLabel('选择 Markdown 手册').setInputFiles({name, mimeType:'text/markdown', buffer:Buffer.from(condition + text)});
     await page.getByRole('button', {name:'上传手册'}).click();
     await expect(page.getByRole('listitem').filter({hasText:name})).toContainText('可提问');
     await page.getByRole('checkbox', {name:'选择 ' + name, exact:true}).check();
@@ -50,7 +50,7 @@ for (const fault of ['错误冲突引用', '重复冲突引用']) {
 }
 
 test('悬停跨手册差异后可分别打开两份首版的上下文与差异文字', async ({ page }) => {
-  const manuals = await openManuals(page, '预览');
+  const manuals = await openManuals(page, '预览', '仅在收到 HTTP 5xx 时适用。\n\n');
   await page.getByLabel('你的问题').fill('生产环境支付回调实际生效的重试次数是多少？');
   await page.getByRole('button', { name: '发送问题' }).click();
   const answer = page.getByRole('region', { name: '回答', exact: true });
@@ -59,11 +59,26 @@ test('悬停跨手册差异后可分别打开两份首版的上下文与差异�
     const preview = answer.getByRole('region', { name: '差异出处' });
     await expect(preview.getByRole('link')).toHaveCount(2);
     const entry = preview.getByRole('link', { name: new RegExp(name) });
-    await expect(entry).toContainText('v1（首版） · 第 1 段');
+    await expect(entry).toContainText('v1（首版） · 第 2 段');
+    await expect(entry).toContainText('仅在收到 HTTP 5xx 时适用。');
     await expect(entry).toContainText(text);
     await entry.click();
     await expect(page.locator('mark')).toHaveText(text.match(/\d+/)[0]);
     await expect(page.getByRole('region', { name: '引用原文' })).toContainText(name);
     await page.getByRole('link', { name: '返回提问' }).click();
   }
+});
+
+test('不同适用条件可逐条预览并保留各自结论', async ({ page }) => {
+  const manuals = await openManuals(page, '分环境', '', '测试环境');
+  await page.getByLabel('你的问题').fill('支付回调在生产和测试环境分别重试几次？');
+  await page.getByRole('button', { name: '发送问题' }).click();
+  const answer = page.getByRole('region', { name: '回答', exact: true });
+  await expect(answer).toContainText('测试环境支付回调最多重试 5 次。');
+  await expect(answer).not.toContainText('来源存在冲突');
+  await answer.getByRole('button', { name: '3', exact: true }).hover();
+  const preview = answer.getByRole('region', { name: '差异出处' });
+  for (const [name, quote] of manuals) await expect(preview.getByRole('link', { name: new RegExp(name) })).toContainText(quote);
+  await preview.getByRole('link', { name: /冲突乙/ }).click();
+  await expect(page.locator('mark')).toHaveText('5');
 });

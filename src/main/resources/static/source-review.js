@@ -28,32 +28,104 @@ export function compareHash(id, answerVersion) {
   return '#compare?' + query;
 }
 
-// Keep offsets in UTF-16 units, as in the saved citations, but compare whole code points.
-function changedSources(sources) {
-  const words = sources.map(source => Array.from(source.text));
-  const shortest = Math.min(...words.map(word => word.length));
-  let prefix = 0, suffix = 0;
-  if (words.length > 1) {
-    while (prefix < shortest && words.every(word => word[prefix] === words[0][prefix])) prefix++;
-    while (prefix + suffix < shortest && words.every(word => word.at(-1 - suffix) === words[0].at(-1 - suffix))) suffix++;
-  }
-  return sources.map((source, i) => {
-    const word = words[i];
-    let start = word.slice(0, prefix).join('').length;
-    let end = source.text.length - word.slice(word.length - suffix).join('').length;
-    // A pure insertion has no character range on the other side. Cite its full passage.
-    if (start === end) { start = 0; end = source.text.length; }
-    const citation = { ...source.citation, start: source.citation.start + start, end: source.citation.start + end };
-    return { ...source, start, end, citation };
-  });
+// Align complete numeric and Latin tokens so 3 → 30 selects both values in full.
+// Other characters are Unicode code points. All resulting offsets index the original UTF-16 text.
+function tokens(text) {
+  return text.match(/\d+(?:\.\d+)?|[a-zA-Z]+|[零〇一二两三四五六七八九十百千万]+|[^]/gu) || [];
 }
 
-export function differenceText(group, index, contextFor, returnHash) {
-  const sources = changedSources(group);
-  const { text, start, end } = sources[index];
+function commonTokens(left, right) {
+  const matches = [];
+  let start = 0, a = left.length, b = right.length;
+  while (start < a && start < b && left[start] === right[start]) {
+    matches.push([start, start]);
+    start++;
+  }
+  while (a > start && b > start && left[a - 1] === right[b - 1]) { a--; b--; }
+  // Bound the LCS table for large rewrites. The unmatched middle then forms one excerpt.
+  const rows = a - start, cols = b - start;
+  if (rows && cols && rows * cols <= 250000) {
+    const width = cols + 1;
+    const lengths = new Uint32Array((rows + 1) * width);
+    for (let i = rows - 1; i >= 0; i--) {
+      for (let j = cols - 1; j >= 0; j--) {
+        const k = i * width + j;
+        lengths[k] = left[start + i] === right[start + j] ? 1 + lengths[k + width + 1]
+          : Math.max(lengths[k + width], lengths[k + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < rows && j < cols) {
+      if (left[start + i] === right[start + j]) { matches.push([start + i++, start + j++]); }
+      else if (lengths[(i + 1) * width + j] >= lengths[i * width + j + 1]) i++;
+      else j++;
+    }
+  }
+  while (a < left.length) matches.push([a++, b++]);
+  return matches;
+}
+
+// Each anchor is the same token in all compared versions, at its own original position.
+function changedRanges(group) {
+  if (group.length === 1 || group.every(s => s.text === group[0].text)) {
+    return [group.map(s => ({ start: 0, end: s.text.length }))];
+  }
+  // Very large passages are compared by line. Bound token count even for generated Markdown.
+  const byLine = group.some(s => s.text.length > 16384);
+  const words = group.map(s => {
+    if (!byLine) return tokens(s.text);
+    const lines = s.text.match(/[^\n]*\n|[^\n]+$/g);
+    return lines.length > 16384 ? [s.text] : lines;
+  });
+  let anchors = words[0].map((_, index) => [index]);
+  for (const word of words.slice(1)) {
+    const matches = commonTokens(anchors.map(a => words[0][a[0]]), word);
+    anchors = matches.map(([index, next]) => [...anchors[index], next]);
+  }
+  const offsets = words.map(word => {
+    const positions = [0];
+    for (const token of word) positions.push(positions.at(-1) + token.length);
+    return positions;
+  });
+  const changes = [];
+  let previous = words.map(() => -1);
+  anchors.push(words.map(word => word.length));
+  for (const anchor of anchors) {
+    if (anchor.some((at, i) => at > previous[i] + 1)) {
+      changes.push(anchor.map((at, i) => ({ start: offsets[i][previous[i] + 1], end: offsets[i][at] })));
+    }
+    previous = anchor;
+  }
+  return changes;
+}
+
+export function differenceTexts(group, contextFor, returnHash) {
+  const fragments = group.map(() => document.createDocumentFragment());
+  const cursors = group.map(() => 0);
+  for (const ranges of changedRanges(group)) {
+    const entries = group.map((source, i) => {
+      const { start, end } = ranges[i];
+      // An insertion has no range on one side. Its passage provides the source context.
+      const citation = { ...source.citation,
+        start: source.citation.start + (end > start ? start : 0),
+        end: source.citation.start + (end > start ? end : source.text.length) };
+      return { ...source, citation };
+    });
+    group.forEach(({ text }, i) => {
+      const { start, end } = ranges[i];
+      fragments[i].append(text.slice(cursors[i], start));
+      if (start < end) fragments[i].append(previewButton(text.slice(start, end), entries, contextFor, returnHash));
+      cursors[i] = end;
+    });
+  }
+  fragments.forEach((fragment, i) => fragment.append(group[i].text.slice(cursors[i])));
+  return fragments;
+}
+
+function previewButton(label, sources, contextFor, returnHash) {
   const wrap = element('span', '');
   wrap.className = 'difference';
-  const trigger = element('button', text.slice(start, end));
+  const trigger = element('button', label);
   trigger.className = 'difference-trigger';
   trigger.setAttribute('aria-expanded', 'false');
   const preview = element('span', '');
@@ -87,20 +159,23 @@ export function differenceText(group, index, contextFor, returnHash) {
   wrap.onfocusout = event => { if (!wrap.contains(event.relatedTarget)) close(); };
   wrap.onkeydown = event => { if (event.key === 'Escape') { trigger.focus(); close(); } };
   wrap.append(trigger, preview);
-  const fragment = document.createDocumentFragment();
-  fragment.append(text.slice(0, start), wrap, text.slice(end));
-  return fragment;
+  return wrap;
 }
 
 function groupPassages(documents) {
   // Match by content across moves. Only use a weaker anchor when it is unique in each version.
   const groups = documents.flatMap(doc => doc.sources.map(source => [source]));
+  const shape = text => text.replace(/(?:\d+|[零〇一二两三四五六七八九十百千万]+)/gu, '#');
+  // Prefer evidence under the same heading before attempting to match across a section move.
+  const keys = [s => JSON.stringify([s.section, s.text]), s => JSON.stringify([s.section, shape(s.text)]),
+    s => s.text, s => shape(s.text), s => s.text.length >= 8 && s.text.slice(0, 8),
+    s => s.text.length >= 8 && s.text.slice(-8), s => s.section];
   let remaining = groups;
-  for (const keyFor of [text => text, text => text.replace(/\d+/g, '#'),
-    text => text.length >= 8 && text.slice(0, 8), text => text.length >= 8 && text.slice(-8)]) {
+  for (const keyFor of keys) {
     const buckets = new Map();
     for (const group of remaining) {
-      const key = keyFor(group[0].text);
+      if (group.length === documents.length) continue;
+      const key = keyFor(group[0]);
       if (!key) continue;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push(group);
@@ -123,8 +198,8 @@ function comparisonTexts(documents, returnHash) {
   if (documents.length > 1) {
     for (const group of groupPassages(documents)) {
       if (group.length === documents.length && group.every(s => s.text === group[0].text)) continue;
-      group.forEach((source, index) => differences.set(source, () =>
-        differenceText(group, index, s => s.context(), returnHash)));
+      const fragments = differenceTexts(group, s => s.context(s.citation), returnHash);
+      group.forEach((source, index) => differences.set(source, fragments[index]));
     }
   }
   return documents.map(doc => {
@@ -133,13 +208,34 @@ function comparisonTexts(documents, returnHash) {
     const body = element('pre', '');
     let cursor = 0;
     for (const source of doc.sources) {
-      body.append(doc.text.slice(cursor, source.offset), differences.get(source)?.() ?? source.text);
+      body.append(doc.text.slice(cursor, source.offset), differences.get(source) ?? source.text);
       cursor = source.offset + source.text.length;
     }
     body.append(doc.text.slice(cursor));
     section.append(body);
     return section;
   });
+}
+
+function sectionAt(sections, offset) {
+  let low = 0, high = sections.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (sections[mid].start <= offset) low = mid + 1; else high = mid;
+  }
+  return sections[low - 1]?.title || '';
+}
+
+export function previewContext(doc, citation) {
+  const { text, passages, sections } = doc;
+  const { position, start } = citation;
+  const passage = passages[position];
+  const section = sectionAt(sections, passage.start + start);
+  const previous = passages[position - 1], next = passages[position + 1];
+  const from = previous && sectionAt(sections, previous.start) === section ? previous.start : passage.start;
+  const to = next && sectionAt(sections, next.end - 1) === section ? next.end : passage.end;
+  const nearby = text.slice(from, to);
+  return section ? section + '\n' + nearby : nearby;
 }
 
 export async function renderComparison(panel, query, request) {
@@ -173,10 +269,11 @@ export async function renderComparison(panel, query, request) {
     }
     reader.append(choices, link('返回提问', '#ask'));
     const docs = await Promise.all(ready.filter(v => selected.has(v.number)).map(async v => {
-      const { text, passages } = await request(base + '/versions/' + v.number + '/source');
+      const doc = await request(base + '/versions/' + v.number + '/source');
+      const { text, passages, sections } = doc;
       const sources = passages.map(({ start, end }, position) => ({
         text: text.slice(start, end), offset: start,
-        context: () => text.slice(passages[position - 1]?.start ?? start, passages[position + 1]?.end ?? end),
+        section: sectionAt(sections, end - 1), context: citation => previewContext(doc, citation),
         citation: { manualId: manual.id, filename: manual.filename, version: v.number, position, start: 0 },
       }));
       return { text, sources, version: v.number, filename: v.filename };

@@ -1,5 +1,8 @@
 package local.workspace;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -15,7 +18,24 @@ final class ManualMarkdown {
     // Keep the first workspace's paragraph delimiter and strip rules so its saved positions stay valid.
     private static final Pattern PASSAGE = Pattern.compile("(.*?)(?:\\R\\s*\\R|\\z)", Pattern.DOTALL);
 
-    record IndexedPassage(int start, String text) {}
+    record IndexedPassage(int start, String text) {
+        int end() { return start + text.length(); }
+    }
+
+    record Section(int start, String title) {}
+
+    static List<Section> sections(String source) {
+        var sections = new ArrayList<Section>();
+        var titles = new TreeMap<Integer, String>();
+        for (var node = PARSER.parse(source).getFirstChild(); node != null; node = node.getNext()) {
+            if (node instanceof Heading heading) {
+                titles.tailMap(heading.getLevel()).clear();
+                titles.put(heading.getLevel(), TEXT.render(heading).strip());
+                sections.add(new Section(heading.getSourceSpans().get(0).getInputIndex(), String.join(" / ", titles.values())));
+            }
+        }
+        return sections;
+    }
 
     static Stream<IndexedPassage> indexedPassages(String source) {
         var matches = PASSAGE.matcher(source).region(source.startsWith("\uFEFF") ? 1 : 0, source.length());

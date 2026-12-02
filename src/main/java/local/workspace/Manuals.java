@@ -139,23 +139,23 @@ public class Manuals {
         return version;
     }
 
-    public List<Passage> context(UUID id, int number, int position) {
-        var version = readyVersion(id, number);
+    public List<Passage> context(UUID id, int position) {
+        var first = readyVersion(id, 1);
         var context = db.sql("""
                 select position, body as text from passage where version_id=?
                 and position between ? and ? order by position
-                """).params(version.id(), (long) position - 1, (long) position + 1).query(Passage.class).list();
+                """).params(first.id(), (long) position - 1, (long) position + 1).query(Passage.class).list();
         if (context.stream().noneMatch(p -> p.position() == position)) throw new ResponseStatusException(NOT_FOUND);
         return context;
     }
 
     public record PassageRange(int start, int end) {}
-    public record VersionText(String text, List<PassageRange> passages) {}
+    public record VersionText(String text, List<PassageRange> passages, List<ManualMarkdown.Section> sections) {}
 
     public VersionText versionText(UUID id, int number) {
         String text = sourceText(readyVersion(id, number).id());
         return new VersionText(text, ManualMarkdown.indexedPassages(text)
-                .map(p -> new PassageRange(p.start(), p.start() + p.text().length())).toList());
+                .map(p -> new PassageRange(p.start(), p.end())).toList(), ManualMarkdown.sections(text));
     }
 
     public Source source(UUID id, int number, int position) {
@@ -163,7 +163,7 @@ public class Manuals {
         String text = sourceText(readyVersion(id, number).id());
         var passage = ManualMarkdown.indexedPassages(text).skip(position).findFirst()
                 .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
-        return new Source(text, passage.start(), passage.start() + passage.text().length());
+        return new Source(text, passage.start(), passage.end());
     }
 
     private String sourceText(UUID versionId) {

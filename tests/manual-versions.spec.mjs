@@ -396,3 +396,27 @@ test('浏览默认读最新版本，多版对照保留各自段落位置且不�
   }
   await checkAnswer(page, 'v3', '最多重试 7 次');
 });
+
+test('章节调序后同段的两项改动分别定位到各自适用条件', async ({ page }) => {
+  const file = '环境规则.md';
+  const section = (name, retries, wait) => '# ' + name + '\n\n先记录回调日志。\n\n重试 ' + retries + ' 次，等待 ' + wait + ' 秒。';
+  await page.goto('/');
+  const first = section('生产', 3, 10) + '\n\n' + section('测试', 30, 20);
+  const target = await uploadManual(page, file, first);
+  await page.goto(target);
+  await appendVersion(page, page, '修订.md', section('测试', 3, 10) + '\n\n' + section('生产', 30, 20));
+  await expect(historyRows(page).first()).toContainText('修订.md');
+  await expect(historyRows(page).first()).toContainText('最新可用版本');
+  await page.getByRole('link', { name: '对照原文' }).click();
+  await page.getByRole('checkbox', { name: /v1/ }).check();
+  const old = page.getByRole('region', { name: '版本对照' }).locator('section').filter({ has: page.getByRole('heading', { name: /环境规则.md · v1/ }) });
+  for (const [before, after] of [['3','30'], ['10','20']]) {
+    await old.getByRole('button', { name: before, exact: true }).first().hover();
+    const entry = old.getByRole('region', { name: '差异出处' }).getByRole('link', { name: /v2/ });
+    await expect(entry).toContainText('生产');
+    await expect(entry).toContainText('第 6 段');
+    await entry.click();
+    await expect(page.locator('mark')).toHaveText(after);
+    await page.getByRole('link', { name: '返回版本对照' }).click();
+  }
+});

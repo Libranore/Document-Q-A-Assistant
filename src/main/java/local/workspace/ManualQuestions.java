@@ -37,7 +37,7 @@ class ManualQuestions {
     }
     record Citation(UUID manualId, String filename, int version, int position, int start, int end) {}
     record AnswerItem(String item, String text, Citation citation) {}
-    record ConflictItem(String item, List<AnswerItem> sources) {}
+    record MultipleSources(String item, List<AnswerItem> sources) {}
     private static final String INSTRUCTIONS = """
             history 是本会话按时间排列的已完成问答，仅用于理解追问主题和指代。优先沿用最近相关主题；本轮事实必须重新由 passages 支持，不能将历史答案当作原文证据。
             第一行必须是 {"items":["事项名称", ...]}。先仅依据原问题逐一列出所有独立事项，保留无依据的事项。后续每行的 item 必须逐字使用清单中的名称。
@@ -50,6 +50,7 @@ class ManualQuestions {
             冲突事项使用一行 {"item":"待判断事项名称","conflict":[{"manualId":"来源ID","position":段落编号,"offset":片段起点,"quote":"完整保留条件的连续原文"},另一处原文对象]}。
             conflict 至少包含两处不同的原文，每处均使用本轮片段的字段。冲突事项不要再输出普通答案或缺失项，系统会说明无法确定实际生效值。
             不同环境、不同条件的数值差异不是冲突；若原文明确规定优先级，应按优先规则回答并引用包含规则及结论的原文，不得仅凭文档名或排列顺序决定优先级。
+            若问题涵盖多种适用条件且各自结论不同，把同一事项各条件的完整引文放在 conditions 数组中，数组成员格式与 conflict 相同。只询问某一条件时只回答该条件。
             没有充分依据的事项仍须列出，使用 {"item":"事项名称","position":null,"quote":""}，不补写推测值或引用。
             即使 passages 为空也须逐项列出。每个事项恰好出现一次，至少一项。最后另起一行输出 {"done":true}。不要代码围栏。
             """;
@@ -79,9 +80,8 @@ class ManualQuestions {
     List<Conversations.Turn> history(@PathVariable UUID id) { return conversations.history(id); }
 
     @GetMapping("/manuals/{id}/source/{position}")
-    List<Manuals.Passage> source(@PathVariable UUID id, @PathVariable int position,
-                                @RequestParam(defaultValue = "1") int version) {
-        return manuals.context(id, version, position);
+    List<Manuals.Passage> source(@PathVariable UUID id, @PathVariable int position) {
+        return manuals.context(id, position);
     }
 
     @Transactional
@@ -227,31 +227,32 @@ class ManualQuestions {
             String label = item.path("item").textValue().strip();
             if (!expected.contains(label) || !names.add(label))
                 throw new IOException("Invalid item name");
-            if (item.has("conflict")) {
-                acceptConflict(label, item.path("conflict"));
+            if (item.has("conflict") || item.has("conditions")) {
+                boolean conflict = item.has("conflict");
+                acceptSources(label, item.path(conflict ? "conflict" : "conditions"), conflict);
                 return;
             }
             Citation citation = verifyCitation(item, passages);
             if (citation == null) missing.add(label);
             else events.send(Map.of("type", "supported", "item", new AnswerItem(label, item.path("quote").textValue().strip(), citation)));
         }
-        private void acceptConflict(String label, JsonNode evidence) throws IOException {
+        private void acceptSources(String label, JsonNode evidence, boolean conflict) throws IOException {
             if (!evidence.isArray() || evidence.size() < 2 || evidence.size() > 20)
-                throw new IOException("Invalid conflict evidence");
+                throw new IOException("Invalid source group");
             var sources = new ArrayList<AnswerItem>();
             var citations = new HashSet<Citation>();
             var quotes = new HashSet<String>();
             for (JsonNode source : evidence) {
                 Citation citation = verifyCitation(source, passages);
-                if (citation == null || !citations.add(citation)) throw new IOException("Invalid conflict citation");
+                if (citation == null || !citations.add(citation)) throw new IOException("Invalid group citation");
                 String quote = source.path("quote").textValue().strip();
                 quotes.add(quote);
                 sources.add(new AnswerItem(label, quote, citation));
             }
-            if (quotes.size() < 2) throw new IOException("Identical conflict evidence");
+            if (quotes.size() < 2) throw new IOException("Identical group evidence");
             // Publish only after every source has passed the same citation checks as a normal answer.
-            events.send(Map.of("type", "conflict", "item", new ConflictItem(label, sources)));
-            missing.add(label + "：来源存在冲突，无法从本轮手册确定实际生效的值。");
+            events.send(Map.of("type", conflict ? "conflict" : "supported", "item", new MultipleSources(label, sources)));
+            if (conflict) missing.add(label + "：来源存在冲突，无法从本轮手册确定实际生效的值。");
         }
     }
 
