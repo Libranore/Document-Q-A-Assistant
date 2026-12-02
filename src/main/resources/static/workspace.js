@@ -169,23 +169,28 @@ function showDetail(manual) {
   updateSource();
 }
 
-let openSourceHash = '';
+let openSourceKey = '';
 function updateSource() {
   const [route, query] = location.hash.split('?');
   if (route === '#compare') {
     byId('source').hidden = false;
-    if (openSourceHash !== location.hash) {
-      openSourceHash = location.hash;
-      renderComparison(byId('source'), new URLSearchParams(query), request);
+    const params = new URLSearchParams(query);
+    const id = params.get('manual');
+    const manual = latestDetail?.id === id ? latestDetail : listedManuals.find(m => m.id === id);
+    const readyVersions = manual?.versions.filter(v => v.status === 'READY').map(v => [v.number, v.archived]);
+    const key = JSON.stringify([location.hash, readyVersions]);
+    if (openSourceKey !== key) {
+      openSourceKey = key;
+      renderComparison(byId('source'), params, request, manual);
     }
     return true;
   }
   const match = route.match(/^#source-(?:([0-9a-f-]{36})-)?(?:v([1-9]\d*)-)?(\d+)-(\d+)-(\d+)$/);
   const id = match && (match[1] || manualId);
   byId('source').hidden = !id;
-  if (!id) { openSourceHash = ''; return false; }
-  if (openSourceHash !== location.hash) {
-    openSourceHash = location.hash;
+  if (!id) { openSourceKey = ''; return false; }
+  if (openSourceKey !== location.hash) {
+    openSourceKey = location.hash;
     showSource({manualId: id, version: Number(match[2] || 1), position: Number(match[3]), start: Number(match[4]), end: Number(match[5])});
   }
   return true;
@@ -414,6 +419,7 @@ let latestDetail;
 window.addEventListener('hashchange', () => {
   if (scopeMode) showScope();
   else if (latestDetail) showDetail(latestDetail);
+  if (location.hash.startsWith('#compare?')) refresh();
 });
 
 let listedManuals = [];
@@ -455,6 +461,7 @@ async function refresh() {
       latestDetail = data;
       showDetail(data);
     } else if (scopeMode) {
+      listedManuals = data;
       if (!answeredScope && !scopeQuestionPending) showQueryScope(data.filter(m => states[m.status].searchable && (scopeParam === 'all' || requestedIds.includes(m.id))));
       showScope();
     } else {
@@ -462,6 +469,8 @@ async function refresh() {
     }
     if ([].concat(data).some(m => m.versions.some(v => states[v.status].pending))) {
       poll = setTimeout(refresh, 300);
+    } else if (location.hash.startsWith('#compare?')) {
+      poll = setTimeout(refresh, 1500);
     }
   } catch (error) {
     if (current !== revision) return;

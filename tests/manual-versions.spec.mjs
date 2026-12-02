@@ -420,3 +420,72 @@ test('章节调序后同段的两项改动分别定位到各自适用条件', as
     await page.getByRole('link', { name: '返回版本对照' }).click();
   }
 });
+
+test('同一环境的规则互换后可逐版核对', async ({ page }) => {
+  const rules = (prod, sandbox) => '# Production\n\n' + prod + ' the request.\n\n# Sandbox\n\n' + sandbox + ' the request.';
+  await page.goto('/');
+  const movedRule = 'Record the decision.';
+  const target = await uploadManual(page, '规则互换.md', rules('Reject', 'Allow') + '\n\n# Europe\n\n' + movedRule + '\n\n# Asia');
+  await page.goto(target);
+  await appendVersion(page, page, '修订规则.md', rules('Allow', 'Reject') + '\n\n# Europe\n\n# Asia\n\n' + movedRule);
+  await expect(historyRows(page).filter({ hasText: '修订规则.md' })).toContainText('最新可用版本');
+  await page.getByRole('link', { name: '对照原文' }).click();
+  const reader = page.getByRole('region', { name: '版本对照' });
+  await reader.getByRole('checkbox', { name: /v1/ }).check();
+  const old = reader.locator('section').filter({ has: page.getByRole('heading', { name: /规则互换.md · v1/ }) });
+  for (const [before, after, environment] of [['Reject', 'Allow', 'Production'], ['Allow', 'Reject', 'Sandbox']]) {
+    await old.getByRole('button', { name: before, exact: true }).hover({ timeout: 5000 });
+    const entry = old.getByRole('region', { name: '差异出处' }).getByRole('link', { name: /v2/ });
+    await expect(entry).toContainText(environment);
+    await entry.click();
+    await expect(page.locator('mark')).toHaveText(after);
+    await page.getByRole('link', { name: '返回版本对照' }).click();
+  }
+  await old.getByRole('button', { name: movedRule, exact: true }).hover();
+  const move = old.getByRole('region', { name: '差异出处' });
+  await expect(move.getByRole('link', { name: /v1/ })).toContainText('Europe');
+  await expect(move.getByRole('link', { name: /v2/ })).toContainText('Asia');
+});
+
+test('子章节预览保留父章节条件并排除兄弟章节', async ({ page }) => {
+  const rule = count => '# 支付\n\n仅适用于 HTTP 503。\n\n## 库存\n\n先释放库存。\n\n## 回调\n\n仅在超时时执行。\n\n### 重试\n\n重试 ' + count + ' 次。';
+  await page.goto('/');
+  const target = await uploadManual(page, '嵌套条件.md', rule(3));
+  await page.goto(target);
+  await appendVersion(page, page, '修订条件.md', rule(5));
+  await expect(historyRows(page).filter({ hasText: '修订条件.md' })).toContainText('最新可用版本');
+  await page.getByRole('link', { name: '对照原文' }).click();
+  const reader = page.getByRole('region', { name: '版本对照' });
+  await reader.getByRole('checkbox', { name: /v1/ }).check();
+  await reader.getByRole('button', { name: '3', exact: true }).hover();
+  const preview = reader.getByRole('region', { name: '差异出处' });
+  for (const [version, count] of [[1, 3], [2, 5]]) {
+    const entry = preview.getByRole('link', { name: new RegExp('v' + version) });
+    await expect(entry).toContainText('仅适用于 HTTP 503');
+    await expect(entry).toContainText('仅在超时时执行');
+    await expect(entry).toContainText('重试 ' + count + ' 次');
+    await expect(entry).not.toContainText('释放库存');
+  }
+});
+
+test('对照中新版就绪后更新默认阅读并保留显式选择', async ({ page }) => {
+  await page.goto('/');
+  const target = await uploadManual(page, '就绪切换.md', '首版原文');
+  await page.goto(target);
+  await page.getByRole('link', { name: '对照原文' }).click();
+  const reader = page.getByRole('region', { name: '版本对照' });
+  await expect(reader.locator('pre')).toHaveText('首版原文');
+  await appendVersion(page, page, '第二版.md', '第二版原文');
+  await expect(reader.getByRole('checkbox', { name: /v2.*最新可用版本/ })).toBeChecked();
+  await expect(reader.locator('pre')).toHaveText('第二版原文');
+  await reader.getByRole('checkbox', { name: /v1/ }).check();
+  await reader.getByRole('checkbox', { name: /v2/ }).uncheck();
+  const editor = await page.context().newPage();
+  await editor.goto(target);
+  await appendVersion(editor, editor, '第三版.md', '第三版原文');
+  const latest = reader.getByRole('checkbox', { name: /v3.*最新可用版本/ });
+  await expect(latest).toBeVisible();
+  await expect(latest).not.toBeChecked();
+  await expect(reader.getByRole('checkbox', { name: /v1/ })).toBeChecked();
+  await expect(reader.locator('pre')).toHaveText('首版原文');
+});

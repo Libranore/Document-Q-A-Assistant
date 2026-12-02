@@ -22,16 +22,21 @@ final class ManualMarkdown {
         int end() { return start + text.length(); }
     }
 
-    record Section(int start, String title) {}
+    record Section(int start, int level, String title) {}
 
     static List<Section> sections(String source) {
+        return sections(source, new TreeMap<>(), Integer.MAX_VALUE);
+    }
+
+    static List<Section> sections(String source, TreeMap<Integer, String> titles, int titleLimit) {
         var sections = new ArrayList<Section>();
-        var titles = new TreeMap<Integer, String>();
         for (var node = PARSER.parse(source).getFirstChild(); node != null; node = node.getNext()) {
             if (node instanceof Heading heading) {
-                titles.tailMap(heading.getLevel()).clear();
-                titles.put(heading.getLevel(), TEXT.render(heading).strip());
-                sections.add(new Section(heading.getSourceSpans().get(0).getInputIndex(), String.join(" / ", titles.values())));
+                int level = heading.getLevel();
+                String title = TEXT.render(heading).strip();
+                titles.tailMap(level).clear();
+                titles.put(level, title.substring(0, Math.min(title.length(), titleLimit)));
+                sections.add(new Section(heading.getSourceSpans().get(0).getInputIndex(), level, String.join(" / ", titles.values())));
             }
         }
         return sections;

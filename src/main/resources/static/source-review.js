@@ -169,8 +169,8 @@ function groupPassages(documents) {
   const shape = text => text.replace(/(?:\d+|[零〇一二两三四五六七八九十百千万]+)/gu, '#');
   // Prefer evidence under the same heading before attempting to match across a section move.
   const keys = [s => JSON.stringify([s.section, s.text]), s => JSON.stringify([s.section, shape(s.text)]),
-    s => s.text, s => shape(s.text), s => s.text.length >= 8 && s.text.slice(0, 8),
-    s => s.text.length >= 8 && s.text.slice(-8), s => s.section];
+    s => s.section, s => s.text, s => shape(s.text), s => s.text.length >= 8 && s.text.slice(0, 8),
+    s => s.text.length >= 8 && s.text.slice(-8)];
   let remaining = groups;
   for (const keyFor of keys) {
     const buckets = new Map();
@@ -198,7 +198,7 @@ function comparisonTexts(documents, returnHash) {
   const differences = new Map();
   if (documents.length > 1) {
     for (const group of groupPassages(documents)) {
-      if (group.length === documents.length && group.every(s => s.text === group[0].text)) continue;
+      if (group.length === documents.length && group.every(s => s.text === group[0].text && s.section === group[0].section)) continue;
       const fragments = differenceTexts(group, s => s.context(s.citation), returnHash);
       group.forEach((source, index) => differences.set(source, fragments[index]));
     }
@@ -235,17 +235,25 @@ export function previewContext(doc, citation) {
   const heading = sections[index];
   const from = heading?.start ?? 0;
   const to = Math.max(sections[index + 1]?.start ?? text.length, passage.start + citation.end);
-  const context = text.slice(from, to).trim();
-  return heading ? heading.title + '\n' + context : context;
+  const excerpts = [text.slice(from, to).trim()];
+  // Each ancestor contributes its introduction, ending before its first child.
+  let level = heading?.level ?? 0;
+  for (let i = index - 1; i >= 0 && level > 1; i--) {
+    if (sections[i].level < level) {
+      excerpts.push(text.slice(sections[i].start, sections[i + 1].start).trim());
+      level = sections[i].level;
+    }
+  }
+  return excerpts.reverse().join('\n\n');
 }
 
-export async function renderComparison(panel, query, request) {
+export async function renderComparison(panel, query, request, knownManual) {
   const reader = element('section', '');
   reader.setAttribute('aria-label', '版本对照');
   panel.replaceChildren(reader);
   const base = '/api/manuals/' + encodeURIComponent(query.get('manual'));
   try {
-    const manual = await request(base);
+    const manual = knownManual ?? await request(base);
     const ready = manual.versions.filter(v => v.status === 'READY');
     const answer = Number(query.get('answer'));
     const selected = new Set(query.has('versions') ? query.get('versions').split(',').map(Number)

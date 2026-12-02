@@ -32,29 +32,23 @@ final class PassageRetrieval {
         Set<String> history = terms(context);
         List<Match> matches = new ArrayList<>();
         var headings = new TreeMap<Integer, String>();
+        String heading = "";
         for (var passage : passages) {
             int start = 0;
             String text = passage.text();
-            var document = ManualMarkdown.PARSER.parse(text);
-            for (var node = document.getFirstChild(); node != null; node = node.getNext()) {
-                if (node instanceof org.commonmark.node.Heading title) {
-                    int next = title.getSourceSpans().get(0).getInputIndex();
-                    collect(matches, passage.position(), start, text.substring(start, next), headings, requested, history);
-                    start = next;
-                    headings.tailMap(title.getLevel()).clear();
-                    String name = ManualMarkdown.TEXT.render(title).strip();
-                    headings.put(title.getLevel(), name.substring(0, Math.min(name.length(), 120)));
-                }
+            for (var section : ManualMarkdown.sections(text, headings, 120)) {
+                collect(matches, passage.position(), start, text.substring(start, section.start()), heading, requested, history);
+                start = section.start();
+                heading = section.title();
             }
-            collect(matches, passage.position(), start, text.substring(start), headings, requested, history);
+            collect(matches, passage.position(), start, text.substring(start), heading, requested, history);
         }
         return matches.stream().sorted(Comparator.comparingInt(Match::relevance)
                 .thenComparingInt(Match::contextScore).reversed()).limit(6).map(Match::excerpt).toList();
     }
 
     private static void collect(List<Match> matches, int position, int start, String block,
-                                SortedMap<Integer, String> headings, Set<String> requested, Set<String> history) {
-        String heading = String.join(" / ", headings.values());
+                                String heading, Set<String> requested, Set<String> history) {
         int headingScore = score(heading, requested);
         int headingContext = score(heading, history);
         for (int offset = 0; offset < block.length(); offset += WINDOW - 100) {
