@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from urllib.error import HTTPError, URLError
 from typing import TypedDict
 from urllib.request import Request, urlopen
 
@@ -57,7 +58,8 @@ def plan(state: Inquiry):
     result = json.loads(message)
     if result.get("scope") not in ("正式环境", "沙箱") or result.get("intent") not in ("decision", "reason"):
         raise ValueError("invalid plan")
-    return {k: result[k] for k in ("scope", "topic", "intent")}
+    topic = result.get("topic") if result.get("topic") == "支付失败重试次数" else ""
+    return {"topic": topic, "scope": result["scope"], "intent": result["intent"]}
 
 
 def read(state: Inquiry, kind: str):
@@ -101,4 +103,16 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except TimeoutError:
+        send({"failure": "model-timeout"})
+    except HTTPError:
+        send({"failure": "model-unavailable"})
+    except URLError as error:
+        send({"failure": "model-timeout" if isinstance(error.reason, TimeoutError) else "model-unavailable"})
+    except KeyError as error:
+        missing_config = error.args[0] in ("MANUAL_MODEL_URL", "MANUAL_MODEL_KEY", "MANUAL_MODEL_NAME")
+        send({"failure": "model-configuration" if missing_config else "model-response"})
+    except (ValueError, IndexError, TypeError):
+        send({"failure": "model-response"})

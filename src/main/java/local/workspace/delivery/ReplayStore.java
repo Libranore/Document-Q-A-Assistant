@@ -13,7 +13,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import static org.springframework.http.HttpStatus.*;
@@ -90,16 +92,37 @@ class ReplayStore {
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
-    Conversation append(String member, String id, Function<List<Turn>,Turn> next) {
-        return tx.execute(status -> {
-            String key = id == null ? UUID.randomUUID().toString() : id;
+    record Context(int position, Snapshot snapshot, Turn previous) {}
+    private int lastPosition(String id) {
+        return db.queryForObject("select coalesce(max(position),0) from replay_turn where conversation_id=?", Integer.class, id);
+    }
+    private Context context(String member, String id) {
+        if (id == null) return new Context(0, Snapshot.approved, null);
+        authorizeConversation(member, id, false);
+        int position = lastPosition(id);
+        Set<String> readable = readableIds(member);
+        Snapshot snapshot = Snapshot.approved;
+        for (int index = position; index > 0; index--) {
+            var turn = visible(readable, decode(db.queryForObject(
+                "select payload from replay_turn where conversation_id=? and position=?", String.class, id, index)));
+            if (index == position) snapshot = turn.snapshot;
+            if (!turn.scope.isEmpty() || turn.run.stop.equals("restricted")) return new Context(position, snapshot, turn);
+        }
+        return new Context(position, snapshot, null);
+    }
+    Conversation append(String member, String id, Function<Context,Turn> next) {
+        var context = context(member, id);
+        var turn = next.apply(context);
+        String key = id == null ? UUID.randomUUID().toString() : id;
+        tx.executeWithoutResult(status -> {
             if (id == null) db.update("insert into replay_conversation values (?,?)", key, member);
-            authorizeConversation(member, key, true);
-            var history = history(member, key);
-            var turn = next.apply(history);
-            db.update("insert into replay_turn values (?,?,?)", key, history.size()+1, encode(turn));
-            return new Conversation(key, history(member, key));
+            else {
+                authorizeConversation(member, key, true);
+                if (lastPosition(key) != context.position) throw new ResponseStatusException(CONFLICT);
+            }
+            db.update("insert into replay_turn values (?,?,?)", key, context.position + 1, encode(turn));
         });
+        return conversation(member, key);
     }
     Conversation conversation(String member, String id) {
         authorizeConversation(member, id, false);
@@ -110,17 +133,20 @@ class ReplayStore {
                 String.class, member, id).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
     }
     private List<Turn> history(String member, String id) {
-        return db.queryForList("select payload from replay_turn where conversation_id=? order by position", String.class, id)
-            .stream().map(this::decode).map(turn -> visible(member, turn)).toList();
+        var turns = db.queryForList("select payload from replay_turn where conversation_id=? order by position", String.class, id);
+        Set<String> readable = readableIds(member);
+        return turns.stream().map(this::decode).map(turn -> visible(readable, turn)).toList();
     }
-    private Turn visible(String member, Turn turn) {
-        var evidence = turn.run.steps.stream().flatMap(step -> step.evidence.stream()).distinct().toList();
-        for (String id : evidence) {
-            if (sources(turn.snapshot, " and e.id=?", member, id).isEmpty())
-                return new Turn(turn.question, "这部分资料目前无权查看。", "", "", turn.snapshot, List.of(),
-                    new Run(turn.run.id, turn.run.budget, turn.run.used, "restricted", List.of()));
-        }
-        return turn;
+    private Set<String> readableIds(String member) {
+        return new HashSet<>(db.queryForList("""
+            select e.id from replay_evidence e join replay_grant g on g.scope=e.scope where g.member_id=?
+            """, String.class, member));
+    }
+    private Turn visible(Set<String> readable, Turn turn) {
+        // Snapshots are immutable. Recheck the current grant for every source used by this saved turn.
+        if (turn.run.steps.stream().allMatch(step -> readable.containsAll(step.evidence))) return turn;
+        return new Turn(turn.question, "这部分资料目前无权查看。", "", "", turn.snapshot, List.of(),
+            new Run(turn.run.id, turn.run.budget, turn.run.used, "restricted", List.of()));
     }
     private String encode(Turn turn) {
         try { return json.writeValueAsString(turn); }

@@ -44,6 +44,14 @@ test('网页成员可以在同一会话移除审批证据，并点开版本化�
   const source = await opened;
   await expect(source.getByRole('main')).toContainText('pay-prod-v3');
   await expect(source.getByRole('main')).toContainText('正式环境支付失败后最多重试 3 次');
+  const approved = page.waitForEvent('popup');
+  await turn.getByRole('link', {name:'批准记录 · 林宁'}).click();
+  const approval = await approved;
+  await expect(approval.getByRole('main')).toContainText('pay-prod-v3');
+  await expect(approval.getByRole('main')).toContainText('林宁批准该版本');
+  await page.getByLabel('证据快照').selectOption('partial');
+  await webAsk(page, question);
+  await expect(page.getByRole('article').last()).toContainText('已有 1 人批准，还差 1 人');
   await page.getByLabel('证据快照').selectOption('proposal');
   await webAsk(page, question);
   turn = page.getByRole('article').last();
@@ -118,6 +126,12 @@ for (const entry of ['API', '网页']) {
         await expect(cards.last()).toContainText('上一条回答适用于沙箱');
         await expect(cards.last()).toContainText(expected);
         await expect(cards.last().getByRole('link', {name:'Spec 原文'})).toHaveCount(member === 'reviewer' ? 1 : 0);
+        if (member === 'sandbox') {
+          await webAsk(page, '那定了几次？');
+          await page.reload();
+          await expect(cards.last()).toContainText(expected);
+          await expect(cards.last().getByRole('link')).toHaveCount(0);
+        }
       }
     });
   }
@@ -140,6 +154,27 @@ test('个人批准仍缺一人，沙箱成员不能直接读取正式原文、�
     const own = await ask(other, {question});
     expect(own.turns[0].answer).toContain('无法确认正式环境获批的重试次数');
   } finally { await other.dispose(); }
+});
+
+test('移除批准依据后仍能区分采纳票据与正式批准', async ({request}) => {
+  await login(request, 'reviewer');
+  const first = await ask(request, {question, snapshot:'proposal'});
+  const followup = await ask(request, {conversationId:first.id, question:'为什么选这个次数？'});
+  const turn = followup.turns.at(-1);
+  expect(turn.answer).toContain('能查到提议，无法确认已获批');
+  expect(turn.answer).toContain('第四次重试未改善成功率');
+  expect(turn.answer).not.toContain('最终采纳原因未明确');
+  expect(turn.run.stop).toBe('insufficient');
+});
+
+test('模型中断后继续追问沿用最近可见的沙箱决定', async ({request}) => {
+  await login(request, 'reviewer');
+  const first = await ask(request, {question: '沙箱支付失败后最多重试几次？'});
+  const interrupted = await ask(request, {conversationId: first.id, question: '为什么？（模拟模型中断）'});
+  expect(interrupted.turns.at(-1).run.stop).toBe('model-unavailable');
+  const resumed = await ask(request, {conversationId: first.id, question: '为什么？'});
+  expect(resumed.turns.at(-1).scope).toBe('沙箱');
+  expect(resumed.turns.at(-1).answer).toContain('重试 5 次');
 });
 
 async function webLogin(page, member) {

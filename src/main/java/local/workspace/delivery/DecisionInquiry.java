@@ -67,6 +67,12 @@ class DecisionInquiry {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     JsonNode message = json.readTree(line);
+                    if (message.has("failure")) {
+                        String reason = message.path("failure").asText();
+                        if (!Set.of("model-timeout","model-unavailable","model-configuration","model-response").contains(reason))
+                            reason = "interrupted";
+                        return interrupted(question, snapshot, trace, reason);
+                    }
                     if (message.has("result"))
                         return verify(member, snapshot, question, previousScope, trace, message.required("result"));
                     if (trace.steps.size() >= TOOL_BUDGET)
@@ -135,7 +141,7 @@ class DecisionInquiry {
         if ("reason".equals(result.path("intent").asText())) {
             var adoption = evidence.stream().filter(s -> s.kind().equals("adoption")).findFirst();
             var discussion = evidence.stream().filter(s -> s.kind().equals("discussion")).findFirst();
-            if (approved && adoption.isPresent()) answer += " 采纳理由：" + adoption.get().text();
+            if (adoption.isPresent()) answer += " 票据记录的采纳理由：" + adoption.get().text();
             else {
                 answer += discussion.map(s -> " 讨论中提到：" + s.text()).orElse("") + " 最终采纳原因未明确。";
                 if (approved) stop = "reason-unconfirmed";

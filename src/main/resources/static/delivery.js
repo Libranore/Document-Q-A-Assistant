@@ -68,7 +68,14 @@ function handle(id, event, action) {
     const controls = [...document.querySelectorAll('button,input,select')];
     controls.forEach(el => el.disabled = true);
     $('error').textContent = '';
-    try { await action(); } catch (error) { showError(error); }
+    try { await action(); } catch (error) {
+      if (error.status === 409 && conversationId) {
+        try {
+          displayConversation(await api('/conversations/' + encodeURIComponent(conversationId)));
+          $('error').textContent = '会话已有新回答。请核对更新后的对话，再发送问题。';
+        } catch (refreshError) { showError(refreshError); }
+      } else showError(error);
+    }
     finally { controls.forEach(el => el.disabled = false); $('status').textContent = ''; }
   });
 }

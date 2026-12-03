@@ -59,16 +59,15 @@ class ReplayController {
         String member = member(req);
         if (input.question == null || input.question.isBlank() || input.question.length() > 500)
             throw new ResponseStatusException(BAD_REQUEST);
-        return store.append(member, input.conversationId, history -> {
-            Turn previous = history.isEmpty() ? null : history.get(history.size()-1);
-            Snapshot snapshot = input.snapshot != null ? input.snapshot : previous == null ? Snapshot.approved : previous.snapshot();
-            return inquiry.ask(member, snapshot, input.question.strip(), previous);
+        return store.append(member, input.conversationId, context -> {
+            Snapshot snapshot = input.snapshot != null ? input.snapshot : context.snapshot();
+            return inquiry.ask(member, snapshot, input.question.strip(), context.previous());
         });
     }
     @PostMapping(value="/misquoted", consumes="application/json")
     Conversation misquoted(HttpServletRequest req) {
         String member = member(req);
-        return store.append(member, null, history -> inquiry.misquoted(member, Snapshot.approved));
+        return store.append(member, null, context -> inquiry.misquoted(member, Snapshot.approved));
     }
     @GetMapping("/conversations/{id}")
     Conversation conversation(@PathVariable String id, HttpServletRequest req) { return store.conversation(member(req), id); }
