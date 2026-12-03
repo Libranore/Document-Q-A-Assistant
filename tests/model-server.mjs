@@ -13,6 +13,8 @@ createServer(async (request, response) => {
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
   if (input.task === 'decision-plan') {
     if (input.question.includes('模拟模型中断')) { response.writeHead(503).end(); return; }
+    // Keep the socket open until the client's model-read timeout.
+    if (input.question.includes('模拟模型超时')) return;
     const scope = /沙箱/.test(input.question) ? '沙箱' : /正式|生产/.test(input.question) ? '正式环境' : input.previousScope || '正式环境';
     const intent = /为什么|理由/.test(input.question) ? 'reason' : 'decision';
     const content = JSON.stringify({topic: '支付失败重试次数', scope, intent});

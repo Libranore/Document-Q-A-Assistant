@@ -18,7 +18,7 @@ $env:DELIVERY_SANDBOX_PASSWORD = Read-Host '设置沙箱成员密码' -MaskInput
 mvn spring-boot:run
 ```
 
-Python 需 3.10 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为相应虚拟环境的 Python 路径。若从其他目录启动 JAR，设置 `DELIVERY_AGENT` 为 `agent/decision.py` 的绝对路径。模型接收问题与上一轮的主题和环境，原文及批准人数由 Java 核验。
+Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为相应虚拟环境的 Python 路径。若从其他目录启动 JAR，设置 `DELIVERY_AGENT` 为 `agent/decision.py` 的绝对路径。模型接收问题与上一轮的主题和环境，原文及批准人数由 Java 核验。
 
 1. 用评审成员登录，问「正式环境支付失败后最多重试几次？」。点击「Spec 原文」和「批准记录」可核对同一版本。展开「运行记录」可查看取证标识、工具预算及终止原因。
 2. 将「证据快照」切到「移除正式环境批准记录」或「正式环境仅一人批准」，再问同一问题。前者只可确认提议，后者还可核实两人审批规则目前缺一人。

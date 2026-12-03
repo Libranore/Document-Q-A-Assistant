@@ -177,6 +177,15 @@ test('模型中断后继续追问沿用最近可见的沙箱决定', async ({req
   expect(resumed.turns.at(-1).answer).toContain('重试 5 次');
 });
 
+test('模型未返回时记录模型超时并保留原会话', async ({request}) => {
+  test.setTimeout(60000);
+  await login(request, 'reviewer');
+  const {id, turns} = await ask(request, {question: '定了几次？（模拟模型超时）'});
+  expect(turns[0].run.stop).toBe('model-timeout');
+  const history = await (await request.get(project + '/conversations/' + id)).json();
+  expect(history.turns[0].run.id).toBe(turns[0].run.id);
+});
+
 async function webLogin(page, member) {
   await page.getByLabel('成员账号').selectOption(member);
   await page.getByLabel('密码').fill(password[member]);

@@ -7,7 +7,7 @@ test('上传两份手册，刷新处理中记录，分别打开详情并检索�
       name, mimeType: 'text/markdown', buffer: Buffer.from('# 说明\n\n' + body),
     });
     await page.getByRole('button', { name: '上传手册' }).click();
-    const row = page.getByRole('listitem').filter({ hasText: name });
+    const row = page.getByRole('listitem').filter({ has: page.getByRole('link', { name, exact: true }) });
     await expect(row).toContainText('已接收');
     await expect(row).toContainText('处理中');
     const detail = await row.getByRole('link', { name }).getAttribute('href');
@@ -26,7 +26,7 @@ test('上传两份手册，刷新处理中记录，分别打开详情并检索�
     await page.getByRole('link', { name: '文档管理' }).click();
   }
   for (const name of ['支付.md', '库存.md']) {
-    await expect(page.getByRole('link', { name })).toHaveCount(1);
+    await expect(page.getByRole('link', { name, exact: true })).toHaveCount(1);
   }
 });
 
