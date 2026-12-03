@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>项目决定查证 · 支付项目</title>
+  <link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/delivery.css">
+  <script type="module" src="/delivery.js"></script>
+</head>
+<body>
+<header><div class="bar"><strong>支付项目</strong><nav><a href="/">文档管理</a></nav></div></header>
+<main>
+  <h1>项目决定查证</h1>
+  <p>历史回放 · 使用受控样本查证支付失败后的重试要求。项目默认查询正式环境。</p>
+  <form id="login" hidden>
+    <label>成员账号 <select id="member"><option value="reviewer">评审成员</option><option value="sandbox">沙箱成员</option></select></label>
+    <label>密码 <input id="password" type="password" autocomplete="current-password" required></label>
+    <button>进入项目</button>
+  </form>
+  <div id="session" hidden><span id="identity"></span> <button id="logout">退出</button></div>
+  <section id="inquiry" hidden>
+    <div class="controls">
+      <label>证据快照 <select id="snapshot">
+        <option value="approved">完整批准与采纳记录</option>
+        <option value="proposal">移除正式环境批准记录</option>
+        <option value="partial">正式环境仅一人批准</option>
+        <option value="discussion">保留批准与讨论，移除采纳记录</option>
+      </select></label>
+      <button id="new">新对话</button><button id="misquoted">打开误引沙箱的示例对话</button>
+    </div>
+    <section id="turns" aria-label="会话记录"></section>
+    <form id="ask"><label for="question">你的问题</label>
+      <div class="controls"><input id="question" maxlength="500" required placeholder="正式环境支付失败后最多重试几次？"><button>发送问题</button></div>
+    </form>
+  </section>
+  <section id="source" hidden aria-label="引用原文"></section>
+  <p role="status" id="status"></p><p role="alert" id="error"></p>
+</main></body></html>

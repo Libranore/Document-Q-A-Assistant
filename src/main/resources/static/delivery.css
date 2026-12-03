@@ -1,0 +1,12 @@
+#session { margin: 0 0 1.5rem }
+#session button, #new, #misquoted { color: #17685c; background: #e1eeec }
+#inquiry label { margin: 0 }
+#inquiry form label { margin-bottom: .6rem }
+select { font: inherit; padding: .35rem; max-width: 100% }
+article { background: white; border-left: 4px solid #17685c; padding: .8rem 1.25rem; margin: 1rem 0; overflow-wrap: anywhere }
+article h2, #source h2 { margin-top: 0 }
+article h2 { font-size: 1rem }
+article nav { display: flex; flex-wrap: wrap; gap: .8rem }
+article details { margin-top: .8rem; font-size: .9rem }
+blockquote { margin-left: 0; padding-left: 1rem; border-left: 3px solid #aabbbd }
+#ask { margin: 1.5rem 0 }

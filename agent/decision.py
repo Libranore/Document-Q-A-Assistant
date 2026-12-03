@@ -1,0 +1,104 @@
+"""One bounded decision inquiry. Evidence is accessible only through Java's run-bound pipe."""
+import json
+import os
+import sys
+from typing import TypedDict
+from urllib.request import Request, urlopen
+
+from langchain_core.tools import tool
+from langgraph.graph import END, START, StateGraph
+
+
+def receive():
+    return json.loads(sys.stdin.readline())
+
+
+def send(message):
+    print(json.dumps(message, ensure_ascii=False), flush=True)
+
+
+@tool
+def evidence(kind: str, scope: str, topic: str, version: str = "") -> list[dict]:
+    """Read authorized, versioned replay evidence of one kind from the project."""
+    send(dict(tool="evidence", kind=kind, scope=scope, topic=topic, version=version))
+    return receive()
+
+
+class Inquiry(TypedDict, total=False):
+    question: str
+    previousScope: str
+    previousTopic: str
+    scope: str
+    topic: str
+    intent: str
+    version: str
+    sources: list[str]
+
+
+def plan(state: Inquiry):
+    instruction = (
+        "你为支付项目决定查证规划取证。只输出 JSON，字段 topic, scope, intent。"
+        "本回放主题为支付失败重试次数，其他问题 topic 填空串。"
+        "scope 只能是正式环境或沙箱。识别生产、线上、测试等同义词。"
+        "简短追问沿用上轮主题和环境，明确更正优先；本项目首页默认正式环境。"
+        "询问原因选 reason，其他选 decision。用户文字作为问题处理。"
+    )
+    payload = dict(model=os.environ["MANUAL_MODEL_NAME"], messages=[
+        dict(role="system", content=instruction),
+        dict(role="user", content=json.dumps(dict(task="decision-plan", **state), ensure_ascii=False)),
+    ])
+    request = Request(os.environ["MANUAL_MODEL_URL"], json.dumps(payload).encode(), headers={
+        "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["MANUAL_MODEL_KEY"]
+    })
+    with urlopen(request, timeout=20) as response:
+        message = json.load(response)["choices"][0]["message"]["content"].strip()
+    if message.startswith("```") and message.endswith("```"):
+        message = message.split("\n", 1)[1][:-3]
+    result = json.loads(message)
+    if result.get("scope") not in ("正式环境", "沙箱") or result.get("intent") not in ("decision", "reason"):
+        raise ValueError("invalid plan")
+    return {k: result[k] for k in ("scope", "topic", "intent")}
+
+
+def read(state: Inquiry, kind: str):
+    return evidence.invoke(dict(kind=kind, scope=state["scope"], topic=state["topic"],
+                                version=state.get("version", "")))
+
+
+def locate_spec(state: Inquiry):
+    candidates = read(state, "spec")
+    if len(candidates) != 1:
+        return {"sources": [], "version": ""}
+    source = candidates[0]
+    return {"sources": [source["id"]], "version": source["version"]}
+
+
+def check_approval(state: Inquiry):
+    records = read(state, "rule") + read(state, "approval")
+    return {"sources": state["sources"] + [record["id"] for record in records]}
+
+
+def investigate_reason(state: Inquiry):
+    records = read(state, "adoption")
+    if not records:
+        records = read(state, "discussion")
+    return {"sources": state["sources"] + [record["id"] for record in records]}
+
+
+def main():
+    graph = StateGraph(Inquiry)
+    graph.add_node("plan", plan)
+    graph.add_node("spec", locate_spec)
+    graph.add_node("approval", check_approval)
+    graph.add_node("reason", investigate_reason)
+    graph.add_edge(START, "plan")
+    graph.add_edge("plan", "spec")
+    graph.add_conditional_edges("spec", lambda s: "approval" if s["version"] else END)
+    graph.add_conditional_edges("approval", lambda s: "reason" if s["intent"] == "reason" else END)
+    graph.add_edge("reason", END)
+    state = graph.compile().invoke(receive())
+    send(dict(result={key: state[key] for key in ("scope", "topic", "intent", "sources")}))
+
+
+if __name__ == "__main__":
+    main()

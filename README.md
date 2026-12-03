@@ -1,5 +1,37 @@
 # 项目手册工作区
 
+## 支付项目决定查证（02、03）
+
+从首页进入「项目决定查证」。这里使用人工编写的 GitLab 历史回放样本。评审成员可读取正式环境和沙箱，沙箱成员只能读取沙箱。每次提问都由 Python 的 LangGraph 工作流调用对话模型识别所问的决定、环境和是否需要补查理由。Java 根据登录会话限定工具可读范围，按文档版本核验原文、审批规则和批准人数，保存回答、引用和运行记录。
+
+在已有 JDK、Maven 和 `MANUAL_MODEL_URL`、`MANUAL_MODEL_NAME`、`MANUAL_MODEL_KEY` 配置的终端，为回放单独准备一个可创建表的空 PostgreSQL 数据库。在项目根目录用 PowerShell 7 运行以下命令。首次启用会创建回放数据表并装入样本，后续启动沿用该库。旧手册继续使用原有工作区。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r agent/requirements.txt
+$env:DELIVERY_PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
+$env:DELIVERY_JDBC_URL = 'jdbc:postgresql://127.0.0.1:5432/delivery_replay'
+$env:DELIVERY_DB_USER = 'delivery'
+$env:DELIVERY_DB_PASSWORD = Read-Host 'PostgreSQL 密码' -MaskInput
+$env:DELIVERY_REVIEWER_PASSWORD = Read-Host '设置评审成员密码' -MaskInput
+$env:DELIVERY_SANDBOX_PASSWORD = Read-Host '设置沙箱成员密码' -MaskInput
+mvn spring-boot:run
+```
+
+Python 需 3.10 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为相应虚拟环境的 Python 路径。若从其他目录启动 JAR，设置 `DELIVERY_AGENT` 为 `agent/decision.py` 的绝对路径。模型接收问题与上一轮的主题和环境，原文及批准人数由 Java 核验。
+
+1. 用评审成员登录，问「正式环境支付失败后最多重试几次？」。点击「Spec 原文」和「批准记录」可核对同一版本。展开「运行记录」可查看取证标识、工具预算及终止原因。
+2. 将「证据快照」切到「移除正式环境批准记录」或「正式环境仅一人批准」，再问同一问题。前者只可确认提议，后者还可核实两人审批规则目前缺一人。
+3. 选回完整快照，追问「为什么定为 3 次？」。切换到仅保留讨论的快照再追问，可以看到讨论出处和采纳原因的缺口。
+4. 点击「打开误引沙箱的示例对话」，追问「我问的是正式环境」。评审成员能打开更正后的原文。用沙箱成员在独立浏览器会话重做此步骤，会看到证据不足。刷新会保留当前成员的对话和仍可读的引用。
+
+项目 API 的前缀为 `/api/projects/payment-replay`。请求体使用 JSON。先向 `POST /session` 提交 `member`（`reviewer` 或 `sandbox`）和 `password`，后续请求沿用登录 cookie。向 `POST /questions` 提交 `{"question":"定了几次？"}`，在返回的 `turns` 中查看回答、`citations[].href` 与 `run`。追问附上返回的 `id` 作为 `conversationId`，可选的 `snapshot` 取 `approved`、`proposal`、`partial`、`discussion`。向 `POST /misquoted` 提交 `{}` 可打开一份属于该成员的误引回放。用 `GET /conversations/{id}` 重读会话。
+
+回归测试需要上述 Python 环境和 `DELIVERY_PYTHON`。默认使用独立的内存测试库及本地模型替身。要用 PostgreSQL 验收，可设置 `DELIVERY_TEST_JDBC_URL`、`DELIVERY_TEST_DB_USER`、`DELIVERY_TEST_DB_PASSWORD` 指向专用测试库，然后执行 `mvn package` 和 `npx playwright test tests/delivery.spec.mjs`。
+
+## 项目手册
+
+
 安装 JDK 17 和 Maven 3.6.3 或以上版本，在项目根目录运行 `mvn spring-boot:run`，打开 <http://127.0.0.1:8088/>。需要更换端口时，可在启动前设置环境变量 `SERVER_PORT`。
 
 在「文档管理」选择 UTF-8 编码的 `.md` 或 `.markdown` 文件（最大 5 MB），然后点击「上传手册」。点击手册名打开详情。状态变为「可提问」后，点击「提问」可输入完整问题，也可以从「按关键词查原文」入口检索原文段落。工作区保存在启动目录的 `data/` 中。

@@ -11,6 +11,13 @@ createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
+  if (input.task === 'decision-plan') {
+    const scope = /沙箱/.test(input.question) ? '沙箱' : /正式|生产/.test(input.question) ? '正式环境' : input.previousScope || '正式环境';
+    const intent = /为什么|理由/.test(input.question) ? 'reason' : 'decision';
+    const content = JSON.stringify({topic: '支付失败重试次数', scope, intent});
+    response.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify({choices: [{message: {content}}]}));
+    return;
+  }
   const retryLimit = /最多重试 [357] 次/;
   const evidence = input.passages.find(p => p.text.includes('最多重试 3 次'))
     ?? input.passages.find(p => retryLimit.test(p.text));

@@ -1,0 +1,161 @@
+package local.workspace.delivery;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+import static local.workspace.delivery.ReplayStore.*;
+
+@Component
+@ConditionalOnProperty(name="delivery.jdbc-url")
+class DecisionInquiry {
+    private static final int TOOL_BUDGET = 6;
+    private static final Set<String> KINDS = Set.of("spec","rule","approval","adoption","discussion");
+    private final ReplayStore store;
+    private final ObjectMapper json;
+    private final String python;
+    private final String script;
+
+    DecisionInquiry(ReplayStore store, ObjectMapper json, @Value("${delivery.python:python}") String python,
+                    @Value("${delivery.agent:agent/decision.py}") String script) {
+        this.store = store;
+        this.json = json;
+        this.python = python;
+        this.script = script;
+    }
+
+    private static class Trace {
+        final String id = UUID.randomUUID().toString();
+        final List<Step> steps = new ArrayList<>();
+        final Map<String, Source> observed = new HashMap<>();
+
+        void record(String kind, List<Source> records, long start) {
+            records.forEach(s -> observed.put(s.id(), s));
+            steps.add(new Step(kind, records.stream().map(Source::id).toList(),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start)));
+        }
+        Run finish(String stop) { return new Run(id, TOOL_BUDGET, steps.size(), stop, List.copyOf(steps)); }
+    }
+
+    Turn ask(String member, Snapshot snapshot, String question, Turn previous) {
+        var trace = new Trace();
+        var previousScope = previous == null ? "" : previous.scope();
+        var previousTopic = previous == null ? "" : previous.topic();
+        var builder = new ProcessBuilder(python, "-X", "utf8", script);
+        // The worker receives model credentials and its private run pipe, never project or database credentials.
+        builder.environment().keySet().removeIf(k -> !Set.of("PATH","SYSTEMROOT","WINDIR","TEMP","TMP",
+            "HOME","USERPROFILE","LOCALAPPDATA","APPDATA","SSL_CERT_FILE","HTTPS_PROXY","HTTP_PROXY","NO_PROXY",
+            "MANUAL_MODEL_URL","MANUAL_MODEL_KEY","MANUAL_MODEL_NAME").contains(k.toUpperCase(Locale.ROOT)));
+        builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process worker = null;
+        long start = System.nanoTime();
+        try {
+            worker = builder.start();
+            var process = worker;
+            CompletableFuture.delayedExecutor(45, TimeUnit.SECONDS).execute(() -> {
+                if (process.isAlive()) process.destroyForcibly();
+            });
+            try (var writer = worker.outputWriter(StandardCharsets.UTF_8);
+                 var reader = worker.inputReader(StandardCharsets.UTF_8)) {
+                send(writer, Map.of("question", question, "previousScope", previousScope, "previousTopic", previousTopic));
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    JsonNode message = json.readTree(line);
+                    if (message.has("result"))
+                        return verify(member, snapshot, question, previousScope, trace, message.required("result"));
+                    if (trace.steps.size() >= TOOL_BUDGET)
+                        return interrupted(question, snapshot, trace, "budget");
+                    String kind = message.path("kind").asText();
+                    if (!"evidence".equals(message.path("tool").asText()) || !KINDS.contains(kind))
+                        throw new IOException("Unknown evidence request");
+                    long callStart = System.nanoTime();
+                    var records = store.find(member, snapshot, message.path("topic").asText(),
+                        message.path("scope").asText(), kind, message.path("version").asText());
+                    trace.record(kind, records, callStart);
+                    send(writer, records);
+                }
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            // Persist a bounded failure without logging questions, evidence or credentials.
+        } finally {
+            if (worker != null && worker.isAlive()) worker.destroyForcibly();
+        }
+        String reason = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-start) >= 45 ? "timeout" : "interrupted";
+        return interrupted(question, snapshot, trace, reason);
+    }
+    private void send(BufferedWriter writer, Object value) throws IOException {
+        writer.write(json.writeValueAsString(value));
+        writer.newLine();
+        writer.flush();
+    }
+    private Turn interrupted(String question, Snapshot snapshot, Trace trace, String stop) {
+        return new Turn(question, "查证中断。请查看运行记录，检查工作进程与模型连接后重新提问。", "", "",
+            snapshot, List.of(), trace.finish(stop));
+    }
+    private Turn verify(String member, Snapshot snapshot, String question, String previousScope,
+                        Trace trace, JsonNode result) throws IOException {
+        String scope = result.path("scope").asText();
+        String topic = result.path("topic").asText();
+        if (!Set.of("正式环境","沙箱").contains(scope) || !result.path("sources").isArray())
+            throw new IOException("Invalid result");
+        var evidence = new ArrayList<Source>();
+        for (var ref : result.get("sources")) {
+            if (!trace.observed.containsKey(ref.asText())) throw new IOException("Unobserved source");
+            var source = store.source(member, snapshot, ref.asText());
+            if (!source.scope().equals(scope) || !source.topic().equals(topic)) throw new IOException("Scope mismatch");
+            if (!evidence.contains(source)) evidence.add(source);
+        }
+        var spec = evidence.stream().filter(s -> s.kind().equals("spec")).findFirst();
+        if (spec.isPresent() && evidence.stream().anyMatch(s -> !spec.get().version().equals(s.version())))
+            throw new IOException("Version mismatch");
+        String prefix = previousScope.isEmpty() || previousScope.equals(scope) ? ""
+            : "上一条回答适用于" + previousScope + "。本次按" + scope + "重新查证。";
+        if (spec.isEmpty()) {
+            String missing = TOPIC.equals(topic) ? "无法确认" + scope + "获批的重试次数。" : "未找到与问题对应的获批要求。";
+            return new Turn(question, prefix + "在当前可读资料中，" + missing, topic, scope, snapshot, List.of(), trace.finish("insufficient"));
+        }
+        var rule = evidence.stream().filter(s -> s.kind().equals("rule")).findFirst();
+        long count = evidence.stream().filter(s -> s.kind().equals("approval")).map(Source::reviewer)
+            .filter(Objects::nonNull).distinct().count();
+        Integer required = rule.map(Source::required).orElse(null);
+        boolean approved = required != null && required > 0 && count >= required;
+        String answer;
+        if (approved) answer = "已获批：" + spec.get().text();
+        else {
+            answer = "能查到提议，无法确认已获批。提议原文：" + spec.get().text();
+            if (count > 0) answer += " 已有 " + count + " 人批准，" + (required == null ? "审批要求未明。" : "还差 " + (required-count) + " 人。");
+        }
+        String stop = approved ? "verified" : "insufficient";
+        if ("reason".equals(result.path("intent").asText())) {
+            var adoption = evidence.stream().filter(s -> s.kind().equals("adoption")).findFirst();
+            var discussion = evidence.stream().filter(s -> s.kind().equals("discussion")).findFirst();
+            if (approved && adoption.isPresent()) answer += " 采纳理由：" + adoption.get().text();
+            else {
+                answer += discussion.map(s -> " 讨论中提到：" + s.text()).orElse("") + " 最终采纳原因未明确。";
+                if (approved) stop = "reason-unconfirmed";
+            }
+        }
+        return new Turn(question, prefix + answer, topic, scope, snapshot, evidence.stream().map(s -> s.cite(snapshot)).toList(),
+            trace.finish(stop));
+    }
+
+    Turn misquoted(String member, Snapshot snapshot) {
+        var trace = new Trace();
+        var records = new ArrayList<Source>();
+        for (String kind : List.of("spec", "rule", "approval")) {
+            long start = System.nanoTime();
+            var found = store.find(member, snapshot, TOPIC, "沙箱", kind, "pay-sandbox-v5");
+            trace.record(kind, found, start);
+            records.addAll(found);
+        }
+        var spec = records.stream().filter(s -> s.kind().equals("spec")).findFirst();
+        return new Turn("支付失败后最多重试几次？", spec.map(Source::text).orElse("当前没有可读原文。"), TOPIC,
+            "沙箱", snapshot, records.stream().map(s -> s.cite(snapshot)).toList(), trace.finish("historical-replay"));
+    }
+}
