@@ -7,13 +7,16 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:32,created_at:date(5),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
-let denied=new Set();
+const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
 createServer((req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
   if(url.pathname==='/health') return send({});
   if(url.pathname==='/deny' && req.method==='POST') {denied.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   const token=req.headers['private-token'];
+  const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(!token || denied.has(token)) return send({},403);
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');
   if(p==='') return send({id:21,path_with_namespace:'team/pay'});
@@ -22,13 +25,14 @@ createServer((req,res)=>{
   if(p===mr) return send({iid:1,sha:code});
   if(p===mr+'/versions')return send(revisions.toReversed());
   if(p.startsWith(mr+'/versions/'))return send({diffs:[{new_path:p.endsWith('3')?'Pay.java':'Spec.md'}]});
-  if(p===mr+'/notes')return send(notes);
-  if(p.startsWith(mr+'/notes/'))return send(notes.find(n=>n.id===Number(p.split('/').at(-1))));
+  if(p===mr+'/notes')return send(visibleNotes);
+  if(p.startsWith(mr+'/notes/'))return send(visibleNotes.find(n=>n.id===Number(p.split('/').at(-1))));
   if(p===mr+'/approvals')return send({approved:true});
+  if(p===mr+'/approval_state' && hiddenRules.has(token))return send({},403);
   if(p===mr+'/approval_state')return send({rules:[{name:'维护者',approvals_required:1,approved:true,approved_by:[{username:'lin'}]}]});
   if(p==='/repository/files/Spec.md'){
     const old=url.searchParams.get('ref')===first;
     return send({blob_id:(old?'d':'e').repeat(40),content:Buffer.from('正式环境支付失败后最多重试 '+(old?'3':'5')+' 次。').toString('base64')});
   }
   send({},404);
-}).listen(18083,'127.0.0.1');
+}).listen(18173,'127.0.0.1');

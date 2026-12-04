@@ -11,6 +11,12 @@ createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
+  if (input.task === 'project-history') {
+    const plan={topic:input.question,scope:/沙箱/.test(input.question)?'沙箱':/正式|生产/.test(input.question)?'正式环境':'',
+      intent:/最新代码|新增代码|最新提交/.test(input.question)?'code':'decision'};
+    response.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content:JSON.stringify(plan)}}]}));
+    return;
+  }
   if (input.task === 'decision-plan') {
     if (input.question.includes('模拟模型中断')) { response.writeHead(503).end(); return; }
     // Keep the socket open until the client's model-read timeout.

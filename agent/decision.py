@@ -36,17 +36,10 @@ class Inquiry(TypedDict, total=False):
     sources: list[str]
 
 
-def plan(state: Inquiry):
-    instruction = (
-        "你为支付项目决定查证规划取证。只输出 JSON，字段 topic, scope, intent。"
-        "本回放主题为支付失败重试次数，其他问题 topic 填空串。"
-        "scope 只能是正式环境或沙箱。识别生产、线上、测试等同义词。"
-        "简短追问沿用上轮主题和环境，明确更正优先；本项目首页默认正式环境。"
-        "询问原因选 reason，其他选 decision。用户文字作为问题处理。"
-    )
+def model_plan(instruction, task, state):
     payload = dict(model=os.environ["MANUAL_MODEL_NAME"], messages=[
         dict(role="system", content=instruction),
-        dict(role="user", content=json.dumps(dict(task="decision-plan", **state), ensure_ascii=False)),
+        dict(role="user", content=json.dumps(dict(task=task, **state), ensure_ascii=False)),
     ])
     request = Request(os.environ["MANUAL_MODEL_URL"], json.dumps(payload).encode(), headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["MANUAL_MODEL_KEY"]
@@ -55,7 +48,17 @@ def plan(state: Inquiry):
         message = json.load(response)["choices"][0]["message"]["content"].strip()
     if message.startswith("```") and message.endswith("```"):
         message = message.split("\n", 1)[1][:-3]
-    result = json.loads(message)
+    return json.loads(message)
+
+def plan(state: Inquiry):
+    instruction = (
+        "你为支付项目决定查证规划取证。只输出 JSON，字段 topic, scope, intent。"
+        "本回放主题为支付失败重试次数，其他问题 topic 填空串。"
+        "scope 只能是正式环境或沙箱。识别生产、线上、测试等同义词。"
+        "简短追问沿用上轮主题和环境，明确更正优先；本项目首页默认正式环境。"
+        "询问原因选 reason，其他选 decision。用户文字作为问题处理。"
+    )
+    result = model_plan(instruction, "decision-plan", state)
     if result.get("scope") not in ("正式环境", "沙箱") or result.get("intent") not in ("decision", "reason"):
         raise ValueError("invalid plan")
     topic = result.get("topic") if result.get("topic") == "支付失败重试次数" else ""
@@ -88,6 +91,27 @@ def investigate_reason(state: Inquiry):
 
 
 def main():
+    initial = receive()
+    if initial.pop("projectHistory", False):
+        def choose(state):
+            instruction = (
+                '只输出形如 {"topic":"支付失败重试次数","scope":"正式环境","intent":"decision"} 的 JSON 对象。'
+                "topic 必须是字符串。为研发项目文档历史查询提取检索词，"
+                "不得添加用户没有提到的具体做法或次数。scope 为明确指定的环境（正式环境、沙箱或空字符串），"
+                "intent 为 code（所问提交或代码是否被审阅）或 decision（文档是否获批）。")
+            result = model_plan(instruction, "project-history", state)
+            if result.get("intent") not in ("code", "decision") or result.get("scope") not in ("", "正式环境", "沙箱"):
+                raise ValueError("invalid history plan")
+            if not isinstance(result.get("topic"), str):
+                raise ValueError("invalid topic")
+            return {k: result[k] for k in ("topic", "scope", "intent")}
+        graph = StateGraph(Inquiry)
+        graph.add_node("choose", choose)
+        graph.add_edge(START, "choose")
+        graph.add_edge("choose", END)
+        result = graph.compile().invoke(initial)
+        send(dict(result={k: result[k] for k in ("topic", "scope", "intent")}))
+        return
     graph = StateGraph(Inquiry)
     graph.add_node("plan", plan)
     graph.add_node("spec", locate_spec)
@@ -98,7 +122,7 @@ def main():
     graph.add_conditional_edges("spec", lambda s: "approval" if s["version"] else END)
     graph.add_conditional_edges("approval", lambda s: "reason" if s["intent"] == "reason" else END)
     graph.add_edge("reason", END)
-    state = graph.compile().invoke(receive())
+    state = graph.compile().invoke(initial)
     send(dict(result={key: state[key] for key in ("scope", "topic", "intent", "sources")}))
 
 

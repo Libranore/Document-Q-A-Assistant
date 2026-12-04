@@ -77,6 +77,7 @@ test('成员查看自己的连接状态，连接失败时保留上次成功时�
 });
 
 test('同一审批时间线通过 API 和网页回读，撤回、再批准和只改代码各有出处',async({page,request})=>{
+  test.setTimeout(90000);
   const user=credentials('history');
   await post(request,'/api/accounts',user);
   const p=await post(request,projectApi,{name:'支付审阅'});
@@ -123,9 +124,23 @@ test('同一审批时间线通过 API 和网页回读，撤回、再批准和只
   await expect(page.getByRole('link',{name:/lin · 整体批准已撤回/})).toBeVisible();
   await page.getByRole('button',{name:'展开审批历史'}).click();
   await expect(page.getByRole('heading',{name:'可读的审批历史'})).toBeVisible();
-  await request.post('http://127.0.0.1:18083/deny?token='+token);
+  const sandbox=await post(request,root+'/questions',{question:'沙箱重试几次？'});
+  expect(sandbox.answer).toContain('无法确认沙箱'); expect(sandbox.citations).toEqual([]);
+  const current=await post(request,root+'/questions',{question:'支付失败后重试几次？'});
+  const last=current.citations.at(-1).href;
+  expect((await (await request.get(last)).json()).document.reviews.some(r=>r.rules.includes('维护者'))).toBe(true);
+  await request.post('http://127.0.0.1:18173/hide-rules?token='+token);
+  expect((await (await request.get(last)).json()).document.reviews.some(r=>r.rules.includes('维护者'))).toBe(false);
+  // No webhook arrives for this note. A scheduled reconciliation must recover it once.
+  await request.post('http://127.0.0.1:18173/add-note?token='+token);
+  await expect.poll(async()=>{
+    const evidence=await (await request.get(last+'?expand=true')).json();
+    return evidence.history.flatMap(d=>d.reviews).filter(r=>r.note==='35').length;
+  },{timeout:20000}).toBe(1);
+  await request.post('http://127.0.0.1:18173/deny?token='+token);
+  const beforeFailure=await (await request.get(root+'/connection')).json();
   const failed=await post(request,root+'/sync',{});
-  expect(failed).toMatchObject({connected:false,lastSuccess:connection.lastSuccess});
+  expect(failed).toMatchObject({connected:false,lastSuccess:beforeFailure.lastSuccess});
   const hidden=await (await request.get(root+'/conversations/'+saved.id)).json();
   expect(hidden.citations).toEqual([]);
   expect(hidden.answer).not.toContain('5 次');

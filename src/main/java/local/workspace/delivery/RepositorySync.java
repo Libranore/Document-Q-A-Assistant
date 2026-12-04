@@ -22,7 +22,7 @@ class RepositorySync {
     record Connection(String repository,boolean connected,String lastSuccess) {}
     record Link(String repository) {}
     record Credential(String token) {}
-    record Access(String repository,String token) {}
+    record Access(String repository,String token,String generation) {}
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
     final GitLab git;
@@ -50,6 +50,7 @@ class RepositorySync {
             if(!repo.equals(old)) {
                 data.db.update("delete from delivery_connection where project=?",id);
                 data.db.update("delete from delivery_hook where project=?",id);
+                data.db.update("delete from delivery_dirty_mr where project=?",id);
                 data.db.update("update delivery_project set repository=?,hook_secret=? where id=?",repo,UUID.randomUUID().toString(),id);
             }
             return Map.of("repository",repo,"hookSecret",data.db.queryForObject("select hook_secret from delivery_project where id=?",String.class,id));
@@ -78,8 +79,8 @@ class RepositorySync {
             String current=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
             if(!repository.equals(current)) throw new ResponseStatusException(CONFLICT);
             projects.require(id,account);
-            if(data.db.update("update delivery_connection set credential=?,healthy=false where project=? and account=?",sealed,id,account)==0)
-                data.db.update("insert into delivery_connection(project,account,credential,healthy) values(?,?,?,false)",id,account,sealed);
+            if(data.db.update("update delivery_connection set credential=?,generation=?,healthy=false where project=? and account=?",sealed,UUID.randomUUID().toString(),id,account)==0)
+                data.db.update("insert into delivery_connection(project,account,credential,generation,healthy) values(?,?,?,?,false)",id,account,sealed,UUID.randomUUID().toString());
         });
         reconcile(id,account);
         return status(id,account);
@@ -87,9 +88,9 @@ class RepositorySync {
     Access access(String id,String account) {
         projects.require(id,account);
         return data.db.query("""
-            select p.repository,c.credential from delivery_project p join delivery_connection c on c.project=p.id
+            select p.repository,c.credential,c.generation from delivery_project p join delivery_connection c on c.project=p.id
             where p.id=? and c.account=?
-            """,(r,i)->new Access(r.getString(1),tokens.open(id+"/"+account,r.getString(2))),id,account).stream().findFirst().orElse(null);
+            """,(r,i)->new Access(r.getString(1),tokens.open(id+"/"+account,r.getString(2)),r.getString(3)),id,account).stream().findFirst().orElse(null);
     }
     @Scheduled(fixedDelayString="${delivery.sync-period-ms:120000}")
     void reconcileAll() {
@@ -100,25 +101,55 @@ class RepositorySync {
         String account=Accounts.current(request); projects.require(id,account); reconcile(id,account); return status(id,account);
     }
     private void reconcile(String id,String account) {
-        // Serialize snapshots with relinking, token replacement and concurrent webhook reconciliation.
-        try { data.tx.executeWithoutResult(tx->{
-            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
-            var access=access(id,account); if(access==null) return;
-            History loaded=timeline.load(access.repository,access.token);
-            var reviews=new ArrayList<>(loaded.reviews().stream().filter(r->!r.action().startsWith("rules_")).toList());
-            var previous=history(id,account).reviews.stream().filter(r->r.action().startsWith("rules_")).toList();
-            reviews.addAll(previous);
-            for(var observation:loaded.reviews()) if(observation.action().startsWith("rules_")) {
-                Review last=null;
-                for(var review:previous) if(review.mr()==observation.mr()) last=review;
-                if(last==null || !last.sha().equals(observation.sha()) || !last.action().equals(observation.action()) ||
-                    !last.actor().equals(observation.actor()) || !last.rules().equals(observation.rules())) reviews.add(observation);
-            }
-            data.db.update("delete from delivery_history where project=? and account=?",id,account);
-            data.db.update("insert into delivery_history values(?,?,?,?)",id,account,encode(loaded.versions()),encode(reviews));
-            data.db.update("update delivery_connection set healthy=true,last_success=? where project=? and account=?",Instant.now().toString(),id,account);
-        }); } catch(RuntimeException e) {
-            data.db.update("update delivery_connection set healthy=false where project=? and account=?",id,account);
+        reconcile(id,account,null);
+    }
+    private boolean reconcile(String id,String account,Integer changedMr) {
+        var access=access(id,account);
+        if(access==null) return true;
+        try {
+            // Network reads run outside the transaction. A newer sync or a relink invalidates this snapshot.
+            History loaded=timeline.load(access.repository,access.token,changedMr);
+            return Boolean.TRUE.equals(data.tx.execute(tx->{
+                if(data.db.update("""
+                    update delivery_connection set generation=?,healthy=true,last_success=?
+                    where project=? and account=? and generation=? and exists
+                    (select 1 from delivery_project where id=? and repository=?)
+                    """,UUID.randomUUID().toString(),Instant.now().toString(),id,account,access.generation,id,access.repository)==0) return false;
+                var prior=history(id,account);
+                var versions=new ArrayList<>(loaded.versions());
+                var reviews=new ArrayList<>(prior.reviews.stream().filter(r->r.action().startsWith("rules_") ||
+                    (changedMr!=null && r.mr()!=changedMr)).toList());
+                if(changedMr!=null) prior.versions.stream().filter(v->v.mr()!=changedMr).forEach(versions::add);
+                for(var review:loaded.reviews()) {
+                    if(review.action().startsWith("rules_") && sameObservation(prior.reviews,review)) continue;
+                    reviews.add(review);
+                }
+                data.db.update("delete from delivery_history where project=? and account=?",id,account);
+                data.db.update("insert into delivery_history values(?,?,?,?)",id,account,encode(versions),encode(reviews));
+                return true;
+            }));
+        } catch(RuntimeException e) {
+            data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,access.generation);
+            return false;
+        }
+    }
+    private boolean sameObservation(List<Review> previous,Review observation) {
+        return previous.stream().filter(r->r.mr()==observation.mr() && r.action().startsWith("rules_"))
+            .max(Comparator.comparing(Review::at)).filter(last->last.sha().equals(observation.sha()) &&
+                last.action().equals(observation.action()) && last.actor().equals(observation.actor()) &&
+                last.rules().equals(observation.rules())).isPresent();
+    }
+    record Dirty(String project,int mr,String revision) {}
+    @Scheduled(fixedDelayString="${delivery.incremental-period-ms:5000}")
+    void reconcileChanges() {
+        var changes=data.db.query("select project,mr,revision from delivery_dirty_mr",
+            (r,i)->new Dirty(r.getString(1),r.getInt(2),r.getString(3)));
+        for(var change:changes) {
+            var accounts=data.db.queryForList("select account from delivery_connection where project=?",String.class,change.project);
+            boolean success=true;
+            for(String account:accounts) success &= reconcile(change.project,account,change.mr);
+            if(success) data.db.update("delete from delivery_dirty_mr where project=? and mr=? and revision=?",
+                change.project,change.mr,change.revision);
         }
     }
     record Stored(List<Version> versions,List<Review> reviews) {}
@@ -140,10 +171,14 @@ class RepositorySync {
             if(!body.path("project").path("path_with_namespace").asText().equals(rows.get(0).get("repository"))) throw new ResponseStatusException(BAD_REQUEST);
             if(!"merge_request".equals(body.path("object_kind").asText())) return;
             var attrs=body.path("object_attributes"); String action=attrs.path("action").asText();
+            int iid=attrs.path("iid").asInt();
+            if(iid<=0) throw new ResponseStatusException(BAD_REQUEST);
+            String revision=UUID.randomUUID().toString();
+            if(data.db.update("update delivery_dirty_mr set revision=? where project=? and mr=?",revision,id,iid)==0)
+                data.db.update("insert into delivery_dirty_mr values(?,?,?)",id,iid,revision);
             if(!Set.of("approved","unapproved").contains(action)) return;
             String sha=attrs.path("last_commit").path("id").asText();
-            int iid=attrs.path("iid").asInt();
-            if(iid<=0 || !sha.matches("[0-9a-fA-F]{40,64}")) throw new ResponseStatusException(BAD_REQUEST);
+            if(!sha.matches("[0-9a-fA-F]{40,64}")) throw new ResponseStatusException(BAD_REQUEST);
             Instant at;
             try {at=Instant.parse(attrs.path("actioned_at").asText(attrs.path("updated_at").asText()).replace(" UTC","Z").replace(' ','T'));}
             catch(java.time.format.DateTimeParseException e){throw new ResponseStatusException(BAD_REQUEST);}

@@ -10,10 +10,12 @@ class GitLabTimeline {
     record History(List<Version> versions,List<Review> reviews) {}
     private final GitLab git;
     GitLabTimeline(GitLab git) { this.git=git; }
-    History load(String repository,String token) {
+    History load(String repository,String token,Integer changedMr) {
         var versions=new ArrayList<Version>();
         var reviews=new ArrayList<Review>();
-        for (var merge : git.list(token,GitLab.project(repository)+"/merge_requests?scope=all&state=all")) {
+        var merges=changedMr==null ? git.list(token,GitLab.project(repository)+"/merge_requests?scope=all&state=all")
+            : List.of(git.get(token,GitLab.mr(repository,changedMr)));
+        for (var merge : merges) {
             int iid=merge.required("iid").asInt();
             String mr=GitLab.mr(repository,iid);
             var revisions=git.list(token,mr+"/versions").stream()

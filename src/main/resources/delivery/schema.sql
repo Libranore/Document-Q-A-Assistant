@@ -32,7 +32,7 @@ create table if not exists delivery_chat (
 );
 create table if not exists delivery_connection (
   project varchar(36), account varchar(64), credential text not null, last_success varchar(40), healthy boolean not null,
-  primary key(project,account), foreign key(project,account) references delivery_member(project,account) on delete cascade
+  generation varchar(36) not null, primary key(project,account), foreign key(project,account) references delivery_member(project,account) on delete cascade
 );
 create table if not exists delivery_history (
   project varchar(36), account varchar(64), versions text not null, reviews text not null,
@@ -41,4 +41,8 @@ create table if not exists delivery_history (
 create table if not exists delivery_hook (
   project varchar(36) references delivery_project, event_key varchar(80), payload text not null,
   primary key(project,event_key)
+);
+create table if not exists delivery_dirty_mr (
+  project varchar(36) references delivery_project, mr integer not null, revision varchar(36) not null,
+  primary key(project,mr)
 );

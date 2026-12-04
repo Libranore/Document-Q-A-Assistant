@@ -9,7 +9,7 @@ export default defineConfig({
   },
   webServer: [{
     command: 'node tests/gitlab-server.mjs',
-    url: 'http://127.0.0.1:18083/health',
+    url: 'http://127.0.0.1:18173/health',
   }, {
     command: 'node tests/model-server.mjs',
     url: 'http://127.0.0.1:18082/health',
@@ -19,7 +19,8 @@ export default defineConfig({
     timeout: 30000,
     env: {
       SERVER_PORT: String(port),
-      DELIVERY_GITLAB_URL: 'http://127.0.0.1:18083',
+      DELIVERY_GITLAB_URL: 'http://127.0.0.1:18173',
+      DELIVERY_SYNC_PERIOD_MS: '3000',
       DELIVERY_TOKEN_KEY: Buffer.alloc(32, 47).toString('base64'),
       DELIVERY_JDBC_URL: process.env.DELIVERY_TEST_JDBC_URL || 'jdbc:h2:mem:delivery;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
       DELIVERY_DB_USER: process.env.DELIVERY_TEST_DB_USER || '',

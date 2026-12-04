@@ -43,16 +43,40 @@ class DecisionInquiry {
         Run finish(String stop) { return new Run(id, TOOL_BUDGET, steps.size(), stop, List.copyOf(steps)); }
     }
 
-    Turn ask(String member, Snapshot snapshot, String question, Turn previous) {
-        var trace = new Trace();
-        var previousScope = previous == null ? "" : previous.scope();
-        var previousTopic = previous == null ? "" : previous.topic();
+    private ProcessBuilder workerBuilder() {
         var builder = new ProcessBuilder(python, "-X", "utf8", script);
         // The worker receives model credentials and its private run pipe, never project or database credentials.
         builder.environment().keySet().removeIf(k -> !Set.of("PATH","SYSTEMROOT","WINDIR","TEMP","TMP",
             "HOME","USERPROFILE","LOCALAPPDATA","APPDATA","SSL_CERT_FILE","HTTPS_PROXY","HTTP_PROXY","NO_PROXY",
             "MANUAL_MODEL_URL","MANUAL_MODEL_KEY","MANUAL_MODEL_NAME").contains(k.toUpperCase(Locale.ROOT)));
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+        return builder;
+    }
+    record Plan(String topic,String scope,String intent) {}
+    Plan planHistory(String question) {
+        Process process=null;
+        try {
+            process=workerBuilder().start();
+            var active=process;
+            CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
+            try(var writer=process.outputWriter(StandardCharsets.UTF_8); var reader=process.inputReader(StandardCharsets.UTF_8)) {
+                send(writer,Map.of("question",question,"projectHistory",true));
+                var line=reader.readLine();
+                if(line!=null) {
+                    var result=json.readTree(line).path("result");
+                    if(result.hasNonNull("topic") && Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
+                       Set.of("decision","code").contains(result.path("intent").asText())) return json.treeToValue(result,Plan.class);
+                }
+            }
+        } catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
+        finally {if(process!=null && process.isAlive()) process.destroyForcibly();}
+        throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"问答模型暂时不可用");
+    }
+    Turn ask(String member, Snapshot snapshot, String question, Turn previous) {
+        var trace = new Trace();
+        var previousScope = previous == null ? "" : previous.scope();
+        var previousTopic = previous == null ? "" : previous.topic();
+        var builder = workerBuilder();
         Process worker = null;
         long start = System.nanoTime();
         try {

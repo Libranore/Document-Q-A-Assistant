@@ -30,7 +30,7 @@ class ApprovalHistory {
         events.addAll(sync.hooks(id));
         var result=new ArrayList<Document>();
         var mrAccess=new HashMap<Integer,JsonNode>();
-        var ruleAccess=new HashMap<Integer,JsonNode>();
+        var ruleAccess=new HashMap<String,JsonNode>();
         for(var v:candidates) {
             String mr=GitLab.mr(access.repository(),v.mr());
             if(mrAccess.computeIfAbsent(v.mr(),k->sync.git.optional(access.token(),mr)).isNull()) continue;
@@ -42,7 +42,10 @@ class ApprovalHistory {
                 if(!event.note().isEmpty()) {
                     var note=sync.git.optional(access.token(),mr+"/notes/"+event.note());
                     if(!note.path("system").asBoolean() || !note.path("author").path("username").asText().equals(event.actor())) continue;
-                } else if(ruleAccess.computeIfAbsent(v.mr(),k->sync.git.optional(access.token(),mr+"/approvals")).isNull()) continue;
+                } else {
+                    String source=mr+(event.action().startsWith("rules_")?"/approval_state":"/approvals");
+                    if(ruleAccess.computeIfAbsent(source,k->sync.git.optional(access.token(),k)).isNull()) continue;
+                }
                 readable.add(event);
             }
             readable.sort(Comparator.comparing(Review::at));
@@ -65,15 +68,26 @@ class ApprovalHistory {
         }
         return (int)terms.stream().filter(target::contains).count();
     }
+    private static boolean matchesScope(String text,String scope) {
+        boolean sandbox=text.matches(".*(沙箱|测试环境|sandbox).*");
+        boolean production=text.matches(".*(正式环境|生产环境|线上|production).*");
+        return scope.equals("正式环境")?production && !sandbox:sandbox && !production;
+    }
     private static String excerpt(String question,Document doc) {
         return doc.text.lines().map(String::strip).filter(s->!s.isBlank() && !s.startsWith("#"))
             .max(Comparator.comparingInt(s->score(question,s))).orElse(doc.ref.path);
     }
-    Answer answer(String question,List<Document> documents) {
+    Answer answer(String question,DecisionInquiry.Plan plan,List<Document> documents) {
+        boolean code=plan.intent().equals("code");
+        String environment=plan.scope();
+        if(!environment.isBlank() && !documents.isEmpty()) {
+            documents=documents.stream().filter(d->matchesScope(excerpt(question,d),environment)).toList();
+            if(documents.isEmpty()) return new Answer("无法确认"+environment+"的获批要求。",List.of());
+        }
         if(documents.isEmpty()) return new Answer("目前没有可核实的项目依据。",List.of());
-        boolean code=question.matches(".*(最新代码|新增代码|最新改动|最新提交).*");
+
         var scores=new LinkedHashMap<String,Integer>();
-        for(var d:documents) scores.merge(d.ref.path,score(question,d.ref.path+" "+d.text),Math::max);
+        for(var d:documents) scores.merge(d.ref.path,score(question+" "+plan.topic(),d.ref.path+" "+d.text),Math::max);
         int best=Collections.max(scores.values());
         if((best==0 && !code && !question.matches(".*(方案|决定|审批|获批|Spec).*")) || scores.values().stream().filter(s->s==best).count()!=1)
             return new Answer("无法唯一确定所问的文档，请补充文件名或要求中的关键词。",List.of());
@@ -87,22 +101,52 @@ class ApprovalHistory {
         }
         var versions=new LinkedHashMap<String,List<Document>>();
         for(var d:docs) versions.computeIfAbsent(d.ref.mr+"/"+d.ref.blob,k->new ArrayList<>()).add(d);
-        var parts=new ArrayList<String>(); var refs=new LinkedHashSet<Reference>();
-        for(var group:versions.values()) {
-            var latest=group.get(group.size()-1);
+        var parts=new ArrayList<String>();
+        var refs=new LinkedHashSet<Reference>();
+        var latest=docs.get(docs.size()-1);
+        String latestKey=latest.ref.mr+"/"+latest.ref.blob;
+        Review latestStatus=null;
+        for(var entry:versions.entrySet()) {
+            var group=entry.getValue();
+            var doc=group.get(group.size()-1);
             var events=group.stream().flatMap(d->d.reviews.stream()).sorted(Comparator.comparing(Review::at)).toList();
-            var status=events.stream().filter(ApprovalHistory::overall).reduce((a,b)->b);
-            String state="待核实，缺少当时的整体审批依据";
-            if(status.isPresent()) {
-                var r=status.get();
-                state=label(r)+(r.rules().isEmpty()?"":"（"+r.rules()+"）");
-                for(var d:group) if(d.ref.sha.equals(r.sha())) refs.add(d.ref);
-                if (events.stream().anyMatch(e->e.at().isAfter(r.at()) && e.action().equals("unapproval")))
-                    state="有后续个人撤回，整体状态待核实";
-            } else if(!events.isEmpty()) state=label(events.get(events.size()-1))+"，缺少当时的审批规则，无法确认整体获批";
-            parts.add(excerpt(question,latest)+" — "+state);
-            if(status.isEmpty() || !latest.ref.sha.equals(status.get().sha())) refs.add(latest.ref);
+            Review state=documentStatus(events);
+            String summary="待核实，缺少当时的整体审批依据";
+            if(state!=null) {
+                summary=label(state)+(state.rules().isEmpty()?"":"（"+state.rules()+"）");
+                for(var version:group) if(version.ref.sha.equals(state.sha())) refs.add(version.ref);
+            } else if(!events.isEmpty()) {
+                summary=label(events.get(events.size()-1))+"，缺少当时的审批规则，无法确认整体获批";
+            }
+            refs.add(doc.ref);
+            parts.add(excerpt(question,doc)+" — "+summary);
+            if(entry.getKey().equals(latestKey)) latestStatus=state;
+        }
+        if(parts.size()>1) {
+            boolean sameMr=docs.stream().allMatch(d->d.ref.mr==latest.ref.mr);
+            if(sameMr && latestStatus!=null && approved(latestStatus))
+                parts.add("最新获批修订："+excerpt(question,latest));
+            else if(latestStatus!=null && latestStatus.action().equals("unapproved"))
+                parts.add("修订的批准已撤回，尚无依据确认旧版已恢复生效。");
+            else parts.add("以上为各版本的审阅结果，现行规则须结合仍有效的依据确认。");
         }
         return new Answer(String.join("\n",parts),List.copyOf(refs));
+    }
+    private static boolean approved(Review event) {
+        return event.action().equals("approved") || event.action().equals("rules_met");
+    }
+    private static Review documentStatus(List<Review> events) {
+        Review state=null;
+        for(var event:events) {
+            if(event.action().equals("unapproval") && state!=null && approved(state)) {
+                state=null;
+            } else if(overall(event)) {
+                // A pending review on a newer code-only head does not undo an earlier review of this blob.
+                boolean newCodePending=event.action().equals("rules_pending") && state!=null && approved(state)
+                    && !state.sha().equals(event.sha());
+                if(!newCodePending) state=event;
+            }
+        }
+        return state;
     }
 }
