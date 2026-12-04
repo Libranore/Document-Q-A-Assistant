@@ -24,7 +24,7 @@ class ProjectQuestions {
     private final ApprovalHistory history;
     private final RepositorySync sync;
     private final DecisionInquiry inquiry;
-    record Planned(DecisionInquiry.Plan plan,Answer answer) {}
+    private static final DecisionInquiry.Plan DEFAULT_PLAN=new DecisionInquiry.Plan("","","decision");
     ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,DecisionInquiry inquiry) {
         this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.inquiry=inquiry;
     }
@@ -53,38 +53,49 @@ class ProjectQuestions {
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
         String key=UUID.randomUUID().toString();
         Instant at=cutoff(input);
-        Answer answer;
-        var docs=List.<Document>of();
-        try { docs=history.documents(id,account,at,null); }
-        catch(ResponseStatusException e) {
-            if(e.getStatusCode()==NOT_FOUND) throw e;
-            docs=null;
+        DecisionInquiry.Investigation result;
+        if(sync.access(id,account)==null) {
+            result=new DecisionInquiry.Investigation(DEFAULT_PLAN,new Answer("目前没有可核实的项目依据。",List.of()));
+        } else {
+            result=inquiry.investigate(input.question,plan->{
+                try { return history.answer(input.question,plan,history.documents(id,account,at,null)); }
+                catch(ResponseStatusException e) {
+                    if(e.getStatusCode()==NOT_FOUND) throw e;
+                    return new Answer("GitLab 资料目前无法读取，本次仅查本地资料。",List.of());
+                }
+            });
         }
-        DecisionInquiry.Plan plan=docs==null || docs.isEmpty()?new DecisionInquiry.Plan("","","decision"):inquiry.planHistory(input.question);
-        answer=docs==null?new Answer("GitLab 资料目前无法读取，本次仅查本地资料。",List.of()):history.answer(input.question,plan,docs);
         projects.require(id,account);
-        data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,at.toString(),sync.encode(new Planned(plan,answer)));
-        return new Chat(key,input.question,answer.text(),citations(id,key,answer.citations()));
+        data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,at.toString(),sync.encode(result));
+        return new Chat(key,input.question,result.answer().text(),citations(id,key,result.answer().citations()));
     }
-    private record Saved(String question,Instant cutoff,Planned result) {}
+    private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
+    private DecisionInquiry.Investigation decode(String payload) {
+        var tree=sync.decode(payload,new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+        if(tree.has("plan")) return sync.decode(payload,new TypeReference<DecisionInquiry.Investigation>(){});
+        var oldAnswer=sync.decode(payload,new TypeReference<Answer>(){});
+        return new DecisionInquiry.Investigation(DEFAULT_PLAN,oldAnswer);
+    }
     private Saved saved(String id,String key,String account) {
         projects.require(id,account);
         return data.db.query("select question,cutoff,payload from delivery_chat where project=? and account=? and id=?",
-            (r,i)->new Saved(r.getString(1),Instant.parse(r.getString(2)),sync.decode(r.getString(3),new TypeReference<Planned>(){})),id,account,key)
+            (r,i)->new Saved(r.getString(1),Instant.parse(r.getString(2)),decode(r.getString(3))),id,account,key)
             .stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
     @GetMapping("/conversations/{key}") Chat conversation(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
         String account=Accounts.current(request);
         var saved=saved(id,key,account);
-        if(!saved.result.answer.citations().isEmpty()) {
+        if(!saved.result.answer().citations().isEmpty()) {
             try {
                 var docs=history.documents(id,account,saved.cutoff,null);
-                var checked=history.answer(saved.question,saved.result.plan,docs);
-                if(!saved.result.answer.equals(checked)) {
+                var originalRefs=saved.result.answer().citations();
+                var pinned=docs.stream().filter(d->originalRefs.contains(d.ref())).toList();
+                var checked=history.answer(saved.question,saved.result.plan(),pinned);
+                if(!saved.result.answer().equals(checked)) {
                     var remaining=new ArrayList<Citation>();
-                    var original=citations(id,key,saved.result.answer.citations());
+                    var original=citations(id,key,saved.result.answer().citations());
                     for(var ref:checked.citations()) {
-                        int index=saved.result.answer.citations().indexOf(ref);
+                        int index=saved.result.answer().citations().indexOf(ref);
                         if(index<0) return restricted(key,saved);
                         remaining.add(original.get(index));
                     }
@@ -93,14 +104,14 @@ class ProjectQuestions {
                 }
             } catch(ResponseStatusException e) {return restricted(key,saved);}
         }
-        return new Chat(key,saved.question,saved.result.answer.text(),citations(id,key,saved.result.answer.citations()));
+        return new Chat(key,saved.question,saved.result.answer().text(),citations(id,key,saved.result.answer().citations()));
     }
     private Chat restricted(String key,Saved saved) {return new Chat(key,saved.question,"这部分资料目前无权查看或依据已更新。",List.of());}
     @GetMapping("/conversations/{key}/evidence/{index}")
     Evidence evidence(@PathVariable String id,@PathVariable String key,@PathVariable int index,@RequestParam(defaultValue="false") boolean expand,HttpServletRequest request) {
         String account=Accounts.current(request);
         var saved=saved(id,key,account);
-        var refs=saved.result.answer.citations();
+        var refs=saved.result.answer().citations();
         if(index<0 || index>=refs.size()) throw new ResponseStatusException(NOT_FOUND);
         var ref=refs.get(index);
         var docs=history.documents(id,account,saved.cutoff,ref.path());

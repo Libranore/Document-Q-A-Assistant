@@ -77,7 +77,7 @@ async function start() {
     const panel=document.createElement('section'); $('title').after(panel);
     panel.append(renderDoc(view.document),button('展开审批历史',async()=>{
       const expanded=await api(source+'?expand=true');
-      panel.replaceChildren(renderDoc(view.document),node('h2','可读的审批历史'),...expanded.history.map(renderDoc));
+      panel.replaceChildren(renderDoc(expanded.document),node('h2','可读的审批历史'),...expanded.history.map(renderDoc));
     }));
     return;
   }

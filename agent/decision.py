@@ -108,7 +108,15 @@ def main():
         graph = StateGraph(Inquiry)
         graph.add_node("choose", choose)
         graph.add_edge(START, "choose")
-        graph.add_edge("choose", END)
+        def inspect_history(state):
+            send(dict(tool="approval-history", plan={k: state[k] for k in ("topic", "scope", "intent")}))
+            evidence = receive()
+            if not isinstance(evidence.get("citations"), list):
+                raise ValueError("invalid history evidence")
+            return {"sources": evidence["citations"]}
+        graph.add_node("inspect_history", inspect_history)
+        graph.add_edge("choose", "inspect_history")
+        graph.add_edge("inspect_history", END)
         result = graph.compile().invoke(initial)
         send(dict(result={k: result[k] for k in ("topic", "scope", "intent")}))
         return

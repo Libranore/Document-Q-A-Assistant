@@ -53,7 +53,8 @@ class DecisionInquiry {
         return builder;
     }
     record Plan(String topic,String scope,String intent) {}
-    Plan planHistory(String question) {
+    record Investigation(Plan plan,ApprovalHistory.Answer answer) {}
+    Investigation investigate(String question,java.util.function.Function<Plan,ApprovalHistory.Answer> readEvidence) {
         Process process=null;
         try {
             process=workerBuilder().start();
@@ -63,9 +64,17 @@ class DecisionInquiry {
                 send(writer,Map.of("question",question,"projectHistory",true));
                 var line=reader.readLine();
                 if(line!=null) {
-                    var result=json.readTree(line).path("result");
-                    if(result.hasNonNull("topic") && Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
-                       Set.of("decision","code").contains(result.path("intent").asText())) return json.treeToValue(result,Plan.class);
+                    var call=json.readTree(line);
+                    var result=call.path("plan");
+                    if(call.path("tool").asText().equals("approval-history") && result.hasNonNull("topic") &&
+                        Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
+                        Set.of("decision","code").contains(result.path("intent").asText())) {
+                        var plan=json.treeToValue(result,Plan.class);
+                        var answer=readEvidence.apply(plan);
+                        send(writer,Map.of("citations",answer.citations().stream().map(ApprovalHistory.Reference::sha).toList()));
+                        var completed=reader.readLine();
+                        if(completed!=null && result.equals(json.readTree(completed).path("result"))) return new Investigation(plan,answer);
+                    }
                 }
             }
         } catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
