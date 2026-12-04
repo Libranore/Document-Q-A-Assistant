@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>私有项目 · 研发交付助手</title><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/delivery.css">
+<script type="module" src="/projects.js"></script></head><body>
+<header><div class="bar"><strong>研发交付助手</strong><nav><a href="/">文档管理</a> · <a href="/projects.html">我的项目</a></nav></div></header>
+<main><h1 id="title">我的项目</h1><p role="alert" id="error"></p>
+<form id="auth" hidden><label>账号 <input name="account" required maxlength="64" autocomplete="username"></label>
+<label>密码 <input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
+<button value="login">登录</button> <button value="register">注册</button></form>
+<div id="session" hidden><span id="identity"></span> <button id="logout">退出账号</button></div>
+<section id="home" hidden><form id="create"><label>项目名称 <input name="name" required maxlength="120"></label><button>创建项目</button></form><ul id="list"></ul></section>
+<section id="project" hidden><section id="owner" hidden><h2>项目成员</h2><ul id="members"></ul>
+<form id="invite"><label>受邀账号 <input name="account" required></label><button>邀请成员</button></form></section>
+<section id="repository"><h2>GitLab 仓库</h2><p id="connectionState"></p>
+<form id="link" hidden><label>仓库路径 <input name="repository" placeholder="group/project" required></label><button>关联仓库</button></form>
+<p id="hook" hidden></p><form id="connect" hidden><label>个人只读令牌 <input name="token" type="password" autocomplete="off" required></label><button>连接我的 GitLab</button></form>
+<button id="sync" hidden>立即同步</button></section><h2>个人问答</h2><section id="conversation"></section>
+<form id="ask"><label>你的问题 <input name="question" required maxlength="500"></label>
+<label>查询日期 <input type="date" name="asOf"></label><button>发送问题</button></form></section></main></body></html>

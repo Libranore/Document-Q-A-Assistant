@@ -1,0 +1,92 @@
+[
+  {
+    "project": "gitlab-org/cli",
+    "mr": "3346",
+    "path": "AGENTS.md",
+    "versions": [
+      {
+        "commit": "24b4cd7028a4027f25213b691508d37e508fba58",
+        "blob": "18b486d964abcdf69059057a23c60b1ab2f2880c"
+      },
+      {
+        "commit": "08314c288df5ef157a2202864e4690458b7c6f73",
+        "blob": "304c5ce489e42704166b4481d3741331b3938ede"
+      }
+    ],
+    "systemNotes": [
+      {
+        "id": "gid://gitlab/Note/3407257874",
+        "at": "2026-06-01T18:14:24Z",
+        "actor": "phikai",
+        "event": "added 1 commit"
+      },
+      {
+        "id": "gid://gitlab/Note/3409281389",
+        "at": "2026-06-02T06:12:16Z",
+        "actor": "timofurrer",
+        "event": "approved this merge request"
+      },
+      {
+        "id": "gid://gitlab/Note/3411129453",
+        "at": "2026-06-02T13:23:14Z",
+        "actor": "phikai",
+        "event": "added 23 commits"
+      },
+      {
+        "id": "gid://gitlab/Note/3411139909",
+        "at": "2026-06-02T13:25:22Z",
+        "actor": "phikai",
+        "event": "added 1 commit"
+      },
+      {
+        "id": "gid://gitlab/Note/3411159990",
+        "at": "2026-06-02T13:28:48Z",
+        "actor": "timofurrer",
+        "event": "approved this merge request"
+      }
+    ],
+    "historicalRules": "unknown"
+  },
+  {
+    "project": "gitlab-org/cli",
+    "mr": "4563",
+    "path": "docs/source/repo/list.md",
+    "versions": [
+      {
+        "commit": "65e7de97832349a9e39a91c79ca53bf4fea410bb",
+        "blob": "4b58406afa86da1167f03e26b84747d5b49359ae"
+      },
+      {
+        "commit": "60ad1f9fd38ad5c4960d137f18c3644858b17344",
+        "blob": "4b58406afa86da1167f03e26b84747d5b49359ae"
+      }
+    ],
+    "systemNotes": [
+      {
+        "id": "gid://gitlab/Note/4322114828",
+        "at": "2026-11-25T14:00:10Z",
+        "actor": "GitLabDuo",
+        "event": "approved this merge request"
+      },
+      {
+        "id": "gid://gitlab/Note/4325962474",
+        "at": "2026-11-25T20:27:53Z",
+        "actor": "kjamoralin",
+        "event": "approved this merge request"
+      },
+      {
+        "id": "gid://gitlab/Note/4344631552",
+        "at": "2026-11-28T04:55:47Z",
+        "actor": "jhahimanshu653",
+        "event": "added 1 commit"
+      },
+      {
+        "id": "gid://gitlab/Note/4352789786",
+        "at": "2026-11-30T07:32:19Z",
+        "actor": "timofurrer",
+        "event": "approved this merge request"
+      }
+    ],
+    "historicalRules": "unknown"
+  }
+]

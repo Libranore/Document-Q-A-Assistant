@@ -2,13 +2,8 @@ package local.workspace.delivery;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -54,26 +49,11 @@ class ReplayStore {
     private final TransactionTemplate tx;
     private final ObjectMapper json;
 
-    ReplayStore(@Value("${delivery.jdbc-url}") String url, @Value("${delivery.db-user:}") String username,
-                @Value("${delivery.db-password:}") String password, ObjectMapper json) {
-        var data = new DriverManagerDataSource(url, username, password);
+    ReplayStore(DeliveryDatabase database, ObjectMapper json) {
+        this.db = database.db;
+        this.tx = database.tx;
         this.json = json;
-        db = new JdbcTemplate(data);
-        tx = new TransactionTemplate(new DataSourceTransactionManager(data));
-        tx.executeWithoutResult(status -> {
-            if (url.startsWith("jdbc:postgresql:")) db.execute("select pg_advisory_xact_lock(763488021)");
-            loadSql(data, "schema.sql");
-            if (db.queryForObject("select count(*) from replay_installation", Integer.class) == 0)
-                loadSql(data, "payment-replay.sql");
-        });
     }
-
-    private void loadSql(DriverManagerDataSource data, String file) {
-        var script = new ResourceDatabasePopulator(new ClassPathResource("delivery/" + file));
-        script.setSqlScriptEncoding("UTF-8");
-        script.execute(data);
-    }
-
     private static final String VISIBLE = """
         select e.* from replay_evidence e join replay_grant g on g.scope=e.scope where g.member_id=?
         """;

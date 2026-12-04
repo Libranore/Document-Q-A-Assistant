@@ -14,3 +14,31 @@ create table if not exists replay_turn (
   conversation_id varchar(36) not null references replay_conversation(id),
   position integer not null, payload text not null, primary key(conversation_id, position)
 );
+create table if not exists delivery_account (
+  account varchar(64) primary key, salt varchar(50) not null, password_hash varchar(80) not null
+);
+create table if not exists delivery_project (
+  id varchar(36) primary key, name varchar(120) not null, creator varchar(64) not null references delivery_account,
+  repository varchar(540), hook_secret varchar(80)
+);
+create table if not exists delivery_member (
+  project varchar(36) references delivery_project, account varchar(64) references delivery_account,
+  accepted boolean not null, primary key(project,account)
+);
+create table if not exists delivery_chat (
+  id varchar(36) primary key, project varchar(36) not null references delivery_project,
+  account varchar(64) not null references delivery_account, question varchar(500) not null,
+  cutoff varchar(40) not null, payload text not null
+);
+create table if not exists delivery_connection (
+  project varchar(36), account varchar(64), credential text not null, last_success varchar(40), healthy boolean not null,
+  primary key(project,account), foreign key(project,account) references delivery_member(project,account) on delete cascade
+);
+create table if not exists delivery_history (
+  project varchar(36), account varchar(64), versions text not null, reviews text not null,
+  primary key(project,account), foreign key(project,account) references delivery_connection(project,account) on delete cascade
+);
+create table if not exists delivery_hook (
+  project varchar(36) references delivery_project, event_key varchar(80), payload text not null,
+  primary key(project,event_key)
+);
