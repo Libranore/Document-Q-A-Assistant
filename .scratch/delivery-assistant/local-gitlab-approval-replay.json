@@ -1,0 +1,551 @@
+{
+  "edition": "GitLab CE",
+  "version": "19.6.2",
+  "repository": "lab-author/approval-lab",
+  "author": "lab-author",
+  "reviewer": "lab-reviewer",
+  "assistantTokenScope": "read_api",
+  "initialSync": {
+    "at": "2026-12-04T14:40:11.214980Z",
+    "priorApproval": "2026-12-04T14:40:09.919Z"
+  },
+  "redelivery": {
+    "original": 9,
+    "action": "approved",
+    "result": {
+      "delivery": 10,
+      "http": "200",
+      "createdAt": "2026-12-04T14:41:07.341Z",
+      "action": "approved",
+      "at": "2026-12-04T14:40:23.579Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    "matchingFacts": 1
+  },
+  "reconciliation": {
+    "missingNoteId": 10,
+    "observedAt": "2026-12-04T14:41:09.610597900Z",
+    "before": "2026-12-04T14:40:56.075643Z",
+    "matchingFacts": 1
+  },
+  "permissions": {
+    "lastSuccessBefore": "2026-12-04T14:42:59.139829800Z",
+    "lastSuccessAfter": "2026-12-04T14:42:59.139829800Z",
+    "sourceHTTP": 404,
+    "visibleCitations": 0,
+    "restoredAt": "2026-12-04T14:43:01.526542300Z"
+  },
+  "location": "本机 VMware / Ubuntu 24.04 / 回环地址及 SSH 隧道",
+  "mr": 1,
+  "stages": [
+    {
+      "asOf": "2026-12-04T14:40:09.919Z",
+      "sha": "6f2be14033e111d272c5e8b822efc3ddebdd44a2",
+      "blob": "68fd954f0ba894ed14948671b91ad63b8e8afcf8",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 3 次。",
+      "summary": {
+        "approved": true
+      },
+      "rules": 404,
+      "stage": "approved3",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        }
+      ],
+      "answer": "正式环境支付失败后最多重试 3 次。 — 个人批准，缺少当时的审批规则，无法确认整体获批",
+      "citations": [
+        {
+          "sha": "6f2be14033e111d272c5e8b822efc3ddebdd44a2",
+          "actions": [
+            "approval"
+          ],
+          "actors": [
+            "lab-reviewer"
+          ]
+        }
+      ]
+    },
+    {
+      "asOf": "2026-12-04T14:40:16.301Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+      "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 5 次。",
+      "summary": {
+        "approved": false
+      },
+      "rules": 404,
+      "stage": "pending5",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 6,
+          "time": "2026-12-04T14:40:13.927Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        }
+      ],
+      "answer": "正式环境支付失败后最多重试 3 次。 — 个人批准，缺少当时的审批规则，无法确认整体获批\n正式环境支付失败后最多重试 5 次。 — 整体批准已撤回\n修订的批准已撤回，尚无依据确认旧版已恢复生效。",
+      "citations": [
+        {
+          "sha": "6f2be14033e111d272c5e8b822efc3ddebdd44a2",
+          "actions": [
+            "approval"
+          ],
+          "actors": [
+            "lab-reviewer"
+          ]
+        },
+        {
+          "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+          "actions": [
+            "unapproval",
+            "unapproved"
+          ],
+          "actors": [
+            "lab-reviewer",
+            "lab-reviewer"
+          ]
+        }
+      ]
+    },
+    {
+      "asOf": "2026-12-04T14:40:19.870Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+      "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 5 次。",
+      "summary": {
+        "approved": true
+      },
+      "rules": 404,
+      "stage": "approved5",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 6,
+          "time": "2026-12-04T14:40:13.927Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 7,
+          "time": "2026-12-04T14:40:16.419Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        }
+      ],
+      "answer": "正式环境支付失败后最多重试 3 次。 — 个人批准，缺少当时的审批规则，无法确认整体获批\n正式环境支付失败后最多重试 5 次。 — 已获批\n最新获批修订：正式环境支付失败后最多重试 5 次。",
+      "citations": [
+        {
+          "sha": "6f2be14033e111d272c5e8b822efc3ddebdd44a2",
+          "actions": [
+            "approval"
+          ],
+          "actors": [
+            "lab-reviewer"
+          ]
+        },
+        {
+          "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+          "actions": [
+            "unapproval",
+            "unapproved",
+            "approval",
+            "approved"
+          ],
+          "actors": [
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer"
+          ]
+        }
+      ]
+    },
+    {
+      "asOf": "2026-12-04T14:40:23.451Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+      "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 5 次。",
+      "summary": {
+        "approved": false
+      },
+      "rules": 404,
+      "stage": "withdrawn5",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 6,
+          "time": "2026-12-04T14:40:13.927Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 7,
+          "time": "2026-12-04T14:40:16.419Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 8,
+          "time": "2026-12-04T14:40:19.921Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        }
+      ],
+      "answer": "正式环境支付失败后最多重试 3 次。 — 个人批准，缺少当时的审批规则，无法确认整体获批\n正式环境支付失败后最多重试 5 次。 — 整体批准已撤回\n修订的批准已撤回，尚无依据确认旧版已恢复生效。",
+      "citations": [
+        {
+          "sha": "6f2be14033e111d272c5e8b822efc3ddebdd44a2",
+          "actions": [
+            "approval"
+          ],
+          "actors": [
+            "lab-reviewer"
+          ]
+        },
+        {
+          "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+          "actions": [
+            "unapproval",
+            "unapproved",
+            "approval",
+            "approved",
+            "unapproval",
+            "unapproved"
+          ],
+          "actors": [
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer"
+          ]
+        }
+      ]
+    },
+    {
+      "asOf": "2026-12-04T14:40:27.544Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+      "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 5 次。",
+      "summary": {
+        "approved": true
+      },
+      "rules": 404,
+      "stage": "reapproved5",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 6,
+          "time": "2026-12-04T14:40:13.927Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 7,
+          "time": "2026-12-04T14:40:16.419Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 8,
+          "time": "2026-12-04T14:40:19.921Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 9,
+          "time": "2026-12-04T14:40:23.545Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        }
+      ],
+      "answer": "正式环境支付失败后最多重试 3 次。 — 个人批准，缺少当时的审批规则，无法确认整体获批\n正式环境支付失败后最多重试 5 次。 — 已获批\n最新获批修订：正式环境支付失败后最多重试 5 次。",
+      "citations": [
+        {
+          "sha": "6f2be14033e111d272c5e8b822efc3ddebdd44a2",
+          "actions": [
+            "approval"
+          ],
+          "actors": [
+            "lab-reviewer"
+          ]
+        },
+        {
+          "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+          "actions": [
+            "unapproval",
+            "unapproved",
+            "approval",
+            "approved",
+            "unapproval",
+            "unapproved",
+            "approval",
+            "approved"
+          ],
+          "actors": [
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer",
+            "lab-reviewer"
+          ]
+        }
+      ]
+    },
+    {
+      "asOf": "2026-12-04T14:41:08.403Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+      "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 5 次。",
+      "summary": {
+        "approved": false
+      },
+      "rules": 404,
+      "stage": "missedWithdrawal",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 6,
+          "time": "2026-12-04T14:40:13.927Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 7,
+          "time": "2026-12-04T14:40:16.419Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 8,
+          "time": "2026-12-04T14:40:19.921Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 9,
+          "time": "2026-12-04T14:40:23.545Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 10,
+          "time": "2026-12-04T14:41:07.862Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        }
+      ]
+    },
+    {
+      "asOf": "2026-12-04T14:41:16.292Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5",
+      "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+      "text": "# 支付重试\n正式环境支付失败后最多重试 5 次。",
+      "summary": {
+        "approved": true
+      },
+      "rules": 404,
+      "stage": "restored5",
+      "personalApprovalNotes": [
+        {
+          "id": 4,
+          "time": "2026-12-04T14:40:08.442Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 6,
+          "time": "2026-12-04T14:40:13.927Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 7,
+          "time": "2026-12-04T14:40:16.419Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 8,
+          "time": "2026-12-04T14:40:19.921Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 9,
+          "time": "2026-12-04T14:40:23.545Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        },
+        {
+          "id": 10,
+          "time": "2026-12-04T14:41:07.862Z",
+          "actor": "lab-reviewer",
+          "body": "unapproved this merge request"
+        },
+        {
+          "id": 11,
+          "time": "2026-12-04T14:41:12.908Z",
+          "actor": "lab-reviewer",
+          "body": "approved this merge request"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    {
+      "delivery": 13,
+      "http": "200",
+      "createdAt": "2026-12-04T14:41:55.857Z",
+      "action": "update",
+      "at": "2026-12-04T14:41:55.686Z",
+      "sha": "623388754c1bb130116f71c0415e4f60e17d2a5f"
+    },
+    {
+      "delivery": 12,
+      "http": "200",
+      "createdAt": "2026-12-04T14:41:13.154Z",
+      "action": "approved",
+      "at": "2026-12-04T14:41:12.890Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 11,
+      "http": "200",
+      "createdAt": "2026-12-04T14:41:12.972Z",
+      "action": "update",
+      "at": "2026-12-04T14:41:12.820Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 10,
+      "http": "200",
+      "createdAt": "2026-12-04T14:41:07.341Z",
+      "action": "approved",
+      "at": "2026-12-04T14:40:23.579Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 9,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:23.813Z",
+      "action": "approved",
+      "at": "2026-12-04T14:40:23.579Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 8,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:23.680Z",
+      "action": "update",
+      "at": "2026-12-04T14:40:23.478Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 7,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:20.103Z",
+      "action": "unapproved",
+      "at": "2026-12-04T14:40:19.940Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 6,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:20.039Z",
+      "action": "update",
+      "at": "2026-12-04T14:40:19.893Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 5,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:16.665Z",
+      "action": "approved",
+      "at": "2026-12-04T14:40:16.444Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 4,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:16.542Z",
+      "action": "update",
+      "at": "2026-12-04T14:40:16.347Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 3,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:14.117Z",
+      "action": "unapproved",
+      "at": "2026-12-04T14:40:13.953Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 2,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:14.004Z",
+      "action": "update",
+      "at": "2026-12-04T14:40:13.897Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    },
+    {
+      "delivery": 1,
+      "http": "200",
+      "createdAt": "2026-12-04T14:40:13.366Z",
+      "action": "update",
+      "at": "2026-12-04T14:40:12.174Z",
+      "sha": "a061344e1cb9fd5bbc790f4dcacd75c2518a73c5"
+    }
+  ],
+  "codeOnly": {
+    "sha": "623388754c1bb130116f71c0415e4f60e17d2a5f",
+    "blob": "dea75de24302c47e728ba158eac0da7ca7974d62",
+    "codeAnswer": "最新可查提交 623388754c1bb130116f71c0415e4f60e17d2a5f。尚未找到对这一提交的个人审阅记录。",
+    "specAnswer": "正式环境支付失败后最多重试 3 次。 — 个人批准，缺少当时的审批规则，无法确认整体获批\n正式环境支付失败后最多重试 5 次。 — 已获批\n最新获批修订：正式环境支付失败后最多重试 5 次。"
+  },
+  "browser": {
+    "checked": [
+      "approved3",
+      "pending5",
+      "approved5",
+      "withdrawn5",
+      "reapproved5"
+    ],
+    "codeQuestion": "最新提交的代码被人审阅过吗？\n\n最新可查提交 623388754c1bb130116f71c0415e4f60e17d2a5f。尚未找到对这一提交的个人审阅记录。\n\nSpec.md · 62338875 原文及批准记录\n"
+  }
+}
