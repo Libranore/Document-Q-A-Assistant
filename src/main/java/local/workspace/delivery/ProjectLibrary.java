@@ -1,0 +1,138 @@
+package local.workspace.delivery;
+
+import jakarta.servlet.http.HttpServletRequest;
+import java.time.*;
+import java.util.*;
+import local.workspace.Manuals;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import static local.workspace.delivery.ApprovalHistory.*;
+import static org.springframework.http.HttpStatus.*;
+
+@RestController
+@ConditionalOnProperty(name="delivery.jdbc-url")
+@RequestMapping("/api/projects/{id}")
+class ProjectLibrary {
+    record Folder(String name) {}
+    record Upload(String filename,String text,String folder) {}
+    record Share(UUID manual,int version,String folder) {}
+    record Entry(String id,String filename,String folder,int version,boolean sharedPersonal) {}
+    final DeliveryDatabase data;
+    private final PrivateProjects projects;
+    private final Manuals personal;
+
+    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal) {
+        this.data=data; this.projects=projects; this.personal=personal;
+    }
+    private void member(String id,HttpServletRequest request) { projects.require(id,Accounts.current(request)); }
+    @GetMapping("/folders")
+    List<String> folders(@PathVariable String id,HttpServletRequest request) {
+        member(id,request);
+        return data.db.queryForList("select name from delivery_folder where project=? order by name",String.class,id);
+    }
+    @PostMapping("/folders")
+    Folder createFolder(@PathVariable String id,@RequestBody Folder input,HttpServletRequest request) {
+        member(id,request);
+        if(input.name==null || input.name.isBlank() || input.name.length()>120) throw new ResponseStatusException(BAD_REQUEST);
+        try { data.db.update("insert into delivery_folder values(?,?)",id,input.name.strip()); }
+        catch(DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
+        return new Folder(input.name.strip());
+    }
+    private String folder(String id,String folder) {
+        if(folder==null || folder.isBlank()) return null;
+        if(!data.db.queryForList("select name from delivery_folder where project=? and name=?",String.class,id,folder).contains(folder))
+            throw new ResponseStatusException(NOT_FOUND);
+        return folder;
+    }
+    @GetMapping("/documents")
+    List<Entry> list(@PathVariable String id,HttpServletRequest request) {
+        member(id,request);
+        return data.db.query("""
+            select d.id,d.filename,d.folder,max(v.number),d.personal_id from delivery_document d
+            join delivery_document_version v on v.document=d.id where project=?
+            group by d.id,d.filename,d.folder,d.personal_id order by d.folder,d.filename,d.id
+            """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null),id);
+    }
+    @PutMapping("/documents/{doc}/folder")
+    Map<String,String> move(@PathVariable String id,@PathVariable String doc,@RequestBody Folder dest,HttpServletRequest request) {
+        member(id,request);
+        if(data.db.update("update delivery_document set folder=? where project=? and id=?",folder(id,dest.name),id,doc)==0)
+            throw new ResponseStatusException(NOT_FOUND);
+        return Map.of("id",doc);
+    }
+    @PostMapping({"/documents","/documents/{doc}/versions"})
+    Entry upload(@PathVariable String id,@PathVariable(required=false) String doc,@RequestBody Upload input,HttpServletRequest request) {
+        member(id,request);
+        if(input.filename==null || input.filename.length()>255 || !input.filename.toLowerCase(Locale.ROOT).matches(".+\\.(md|markdown)")
+            || input.text==null || input.text.isBlank() || input.text.length()>5*1024*1024) throw new ResponseStatusException(BAD_REQUEST);
+        return data.tx.execute(tx->{
+            String key=doc;
+            if(key==null) {
+                key=UUID.randomUUID().toString();
+                data.db.update("insert into delivery_document(id,project,filename,folder) values(?,?,?,?)",key,id,input.filename,folder(id,input.folder));
+            } else if(data.db.queryForList("select id from delivery_document where project=? and id=? and personal_id is null for update",String.class,id,key).isEmpty())
+                throw new ResponseStatusException(NOT_FOUND);
+            int number=data.db.queryForObject("select coalesce(max(number),0)+1 from delivery_document_version where document=?",Integer.class,key);
+            return publish(key,input.filename,number,input.text,id);
+        });
+    }
+    private Entry publish(String key,String filename,int number,String body,String project) {
+        data.db.update("insert into delivery_document_version values(?,?,?,?,current_timestamp)",key,number,filename,body);
+        return data.db.queryForObject("select filename,folder,personal_id from delivery_document where project=? and id=?",
+            (r,i)->new Entry(key,r.getString(1),r.getString(2),number,r.getString(3)!=null),project,key);
+    }
+    @PostMapping("/shares")
+    Entry share(@PathVariable String id,@RequestBody Share input,HttpServletRequest request) {
+        member(id,request);
+        if(input.manual==null) throw new ResponseStatusException(BAD_REQUEST);
+        var manual=personal.get(input.manual);
+        var version=manual.versions().stream().filter(v->v.number()==input.version).findFirst()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+        var body=personal.versionText(input.manual,input.version).text();
+        return data.tx.execute(tx->{
+            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
+            var keys=data.db.queryForList("select id from delivery_document where personal_id=? and project=?",String.class,input.manual.toString(),id);
+            String key=keys.isEmpty()?UUID.randomUUID().toString():keys.get(0);
+            if(keys.isEmpty()) data.db.update("insert into delivery_document values(?,?,?,?,?)",key,id,folder(id,input.folder),manual.filename(),input.manual.toString());
+            var existing=data.db.queryForList("select number from delivery_document_version where document=? and number=?",Integer.class,key,input.version);
+            if(!existing.isEmpty()) return new Entry(key,manual.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true);
+            return publish(key,version.filename(),input.version,body,id);
+        });
+    }
+    List<Document> readable(String project,Instant at,Reference pinned) {
+        String query="""
+            select d.id,v.filename,v.number,v.body,v.published from delivery_document d
+            join delivery_document_version v on v.document=d.id where d.project=? and v.published<=?
+            """;
+        var args=new ArrayList<Object>(List.of(project,java.sql.Timestamp.from(at)));
+        if(pinned!=null) {query+=" and d.id=? and v.number=?";args.add(pinned.blob());args.add(pinned.mr());}
+        else {query+=" and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and w.published<=?)";args.add(java.sql.Timestamp.from(at));}
+        return data.db.query(query,(r,i)->{
+            var ref=new Reference("shared",r.getInt(3),"v"+r.getInt(3),r.getString(2),r.getString(1),r.getTimestamp(5).toInstant());
+            return new Document(ref,r.getString(4),List.of(),"/api/projects/"+project+"/documents/"+ref.blob()+"/versions/"+ref.mr(),"");
+        },args.toArray());
+    }
+    List<Document> personal(String account,Instant at,Reference pinned) {
+        String condition=pinned==null?
+            " and v.version_number=(select max(w.version_number) from manual_version w where w.project_id=p.id and w.status='READY' and w.received_at<=?)":
+            " and p.id=? and v.version_number=?";
+        var args=new ArrayList<Object>(List.of(account,java.sql.Timestamp.from(at)));
+        if(pinned==null) args.add(java.sql.Timestamp.from(at));
+        else {args.add(UUID.fromString(pinned.blob()));args.add(pinned.mr());}
+        return data.db.query("""
+            select p.id,v.filename,v.version_number,v.source_text,v.received_at from project_manual p
+            join manual_version v on v.project_id=p.id where p.owner=? and v.status='READY' and v.received_at<=?
+            """+condition,(r,i)->{
+                var ref=new Reference("personal",r.getInt(3),"v"+r.getInt(3),r.getString(2),r.getString(1),r.getTimestamp(5).toInstant());
+                return new Document(ref,r.getString(4),List.of(),"/?manual="+ref.blob(), "");
+            },args.toArray());
+    }
+    @GetMapping("/documents/{doc}/versions/{number}")
+    Document version(@PathVariable String id,@PathVariable String doc,@PathVariable int number,HttpServletRequest request) {
+        member(id,request);
+        return readable(id,Instant.now(),new Reference("shared",number,"","",doc,null)).stream().findFirst()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+    }
+}

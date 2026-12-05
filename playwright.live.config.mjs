@@ -9,8 +9,8 @@ export default defineConfig({
   outputDir:'./test-results/live',
   reporter:[['list'],['json',{outputFile:'test-results/live-results.json'}]],
   use:{baseURL:'http://127.0.0.1:18091',launchOptions:{executablePath:process.env.CHROME_PATH},screenshot:'only-on-failure'},
-  webServer:{command:`java -jar "${jar}"`,url:'http://127.0.0.1:18091/api/manuals',timeout:30000,
+  webServer:{command:`java -jar "${jar}"`,url:'http://127.0.0.1:18091/projects.html',timeout:30000,
     env:{SERVER_PORT:'18091',SPRING_DATASOURCE_URL:'jdbc:h2:mem:manual-live',LOGGING_FILE_NAME:'target/manual-live.log',
-      DELIVERY_JDBC_URL:'jdbc:h2:mem:decision-live;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
+      DELIVERY_LEGACY_URL:'jdbc:h2:mem:empty-source', DELIVERY_JDBC_URL:'jdbc:h2:mem:decision-live;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
       DELIVERY_REVIEWER_PASSWORD:'live-replay-test'}},
 });

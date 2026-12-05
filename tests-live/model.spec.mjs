@@ -1,5 +1,9 @@
 import {test,expect} from '@playwright/test';
 
+test.beforeEach(async ({page})=>{
+  expect((await page.request.post('/api/accounts',{data:{account:'live-'+crypto.randomUUID(),password:'live-test-password'}})).ok()).toBe(true);
+});
+
 async function upload(page,name,text) {
   await page.goto('/');
   await page.getByLabel('选择 Markdown 手册').setInputFiles({name,mimeType:'text/markdown',buffer:Buffer.from(text)});

@@ -50,6 +50,7 @@ class RepositorySync {
             if(!repo.equals(old)) {
                 data.db.update("delete from delivery_connection where project=?",id);
                 data.db.update("delete from delivery_hook where project=?",id);
+                data.db.update("delete from delivery_business where project=?",id);
                 data.db.update("delete from delivery_dirty_mr where project=?",id);
                 data.db.update("update delivery_project set repository=?,hook_secret=? where id=?",repo,UUID.randomUUID().toString(),id);
             }
@@ -60,7 +61,7 @@ class RepositorySync {
         String account=Accounts.current(request); projects.require(id,account);
         return status(id,account);
     }
-    private Connection status(String id,String account) {
+    Connection status(String id,String account) {
         return data.db.queryForObject("""
             select p.repository,c.healthy,c.last_success from delivery_project p left join delivery_connection c
             on p.id=c.project and c.account=? where p.id=?
@@ -84,6 +85,15 @@ class RepositorySync {
         });
         reconcile(id,account);
         return status(id,account);
+    }
+    @DeleteMapping("/connection")
+    Connection disconnect(@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request); projects.require(id,account);
+        data.db.update("delete from delivery_connection where project=? and account=?",id,account);
+        return status(id,account);
+    }
+    void unavailable(String id,String account,Access access) {
+        data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,access.generation);
     }
     Access access(String id,String account) {
         projects.require(id,account);

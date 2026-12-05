@@ -1,0 +1,1 @@
+org.springframework.boot.env.EnvironmentPostProcessor=local.workspace.delivery.WorkspaceStorage

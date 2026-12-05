@@ -5,11 +5,17 @@ import java.time.Instant;
 import java.util.*;
 
 class GitLabTimeline {
-    record Version(int mr,Instant at,String sha,String path,String blob) {}
+    record Version(int mr,Instant at,String sha,String path,String blob,List<String> modules) {}
     record Review(int mr,Instant at,String sha,String action,String actor,String note,String rules) {}
     record History(List<Version> versions,List<Review> reviews) {}
     private final GitLab git;
     GitLabTimeline(GitLab git) { this.git=git; }
+    static String notice(String body) {
+        if(body.matches("(?s).*(不要暂缓|不用暂停|是否|建议|如果|[？?]).*")) return "";
+        if(body.matches("(?s).*(暂缓开发|暂停开发|暂停实施|暂缓实施).*")) return "hold";
+        if(body.matches("(?s).*(通知恢复开发|可以恢复开发|现恢复开发|已恢复开发|恢复实施).*") && !body.matches("(?s).*(尚未|暂不|不能|是否|建议|如果|？|\\?).*")) return "resume";
+        return "";
+    }
     History load(String repository,String token,Integer changedMr) {
         var versions=new ArrayList<Version>();
         var reviews=new ArrayList<Review>();
@@ -21,26 +27,27 @@ class GitLabTimeline {
             var revisions=git.list(token,mr+"/versions").stream()
                 .sorted(Comparator.comparing(v->Instant.parse(v.required("created_at").asText()))).toList();
             var paths=new LinkedHashSet<String>();
+            var modules=new LinkedHashSet<String>();
             for (var v:revisions) {
                 var detail=git.get(token,mr+"/versions/"+v.required("id").asLong());
                 String sha=v.required("head_commit_sha").asText();
                 Instant at=Instant.parse(v.required("created_at").asText());
                 for (var diff:detail.path("diffs")) {
                     String path=diff.path("new_path").asText();
+                    if(path.contains("/") && !path.toLowerCase(Locale.ROOT).matches(".+\\.m(arkdown|d)$")) modules.add(path.split("/")[0]);
                     if(path.toLowerCase(Locale.ROOT).matches(".+\\.m(arkdown|d)$")) paths.add(path);
                 }
                 for(String path:paths) {
                     JsonNode file=git.optional(token,GitLab.file(repository,path,sha));
-                    if(!file.isNull()) versions.add(new Version(iid,at,sha,path,file.required("blob_id").asText()));
+                    if(!file.isNull()) versions.add(new Version(iid,at,sha,path,file.required("blob_id").asText(),List.copyOf(modules)));
                 }
             }
             for (var n:git.list(token,mr+"/notes?sort=asc&order_by=created_at")) {
-                if(!n.path("system").asBoolean()) continue;
-                String action=switch(n.path("body").asText()) {
+                String action=n.path("system").asBoolean()?switch(n.path("body").asText()) {
                     case "approved this merge request" -> "approval";
                     case "unapproved this merge request" -> "unapproval";
                     default -> "";
-                };
+                }:notice(n.path("body").asText());
                 if(action.isEmpty()) continue;
                 Instant at=Instant.parse(n.required("created_at").asText());
                 var prior=revisions.stream().filter(v->!Instant.parse(v.get("created_at").asText()).isAfter(at)).toList();

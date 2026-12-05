@@ -286,7 +286,7 @@ test('工作区重启后，按作答版本恢复各轮普通引用与冲突双�
   const baseURL = 'http://127.0.0.1:18083';
   const dir = testInfo.outputPath('workspace');
   await mkdir(dir, { recursive: true });
-  const jar = resolve('target/manual-workspace-0.1.0.jar');
+  const jar = resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar');
   // Run the JVM itself so stopping it also works when PATH contains a Windows launcher.
   const settings = spawnSync('java', ['-XshowSettings:properties', '-version'], { encoding: 'utf8' });
   const javaHome = settings.stderr.match(/^\s*java\.home = (.+)$/m)[1].trim();

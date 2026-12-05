@@ -34,16 +34,18 @@ public class Manuals {
 
     private final JdbcClient db;
     private final Conversations conversations;
+    private final PersonalScope scope;
 
-    Manuals(JdbcClient db, Conversations conversations) {
+    Manuals(JdbcClient db, Conversations conversations, PersonalScope scope) {
         this.conversations = conversations;
+        this.scope = scope;
         this.db = db;
     }
 
     @Transactional
     public Manual receive(String filename, String source) {
         var id = UUID.randomUUID();
-        db.sql("insert into project_manual(id, filename) values(?,?)").params(id, filename).update();
+        db.sql("insert into project_manual(id, filename,owner) values(?,?,?)").params(id, filename,scope.owner()).update();
         insertVersion(id, 1, filename, source);
         return get(id);
     }
@@ -59,7 +61,7 @@ public class Manuals {
     }
 
     private void lockProject(UUID id) {
-        db.sql("select id from project_manual where id=? for update").param(id).query(UUID.class)
+        db.sql("select id from project_manual where id=? and owner=? for update").params(id,scope.owner()).query(UUID.class)
                 .optional().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
@@ -71,13 +73,13 @@ public class Manuals {
     }
 
     public List<Manual> list() {
-        return histories(db.sql(HISTORY + HISTORY_ORDER));
+        return histories(db.sql(HISTORY + " where p.owner=?" + HISTORY_ORDER).param(scope.owner()));
     }
 
     // Hold the project locks until the turn's scope event is committed. Cleanup uses the same lock.
     public List<Manual> questionScope(List<UUID> requested) {
-        var lock = requested == null ? db.sql("select id from project_manual order by id for update")
-                : db.sql("select id from project_manual where id in (:ids) order by id for update").param("ids", requested);
+        var lock = requested == null ? db.sql("select id from project_manual where owner=:owner order by id for update").param("owner",scope.owner())
+                : db.sql("select id from project_manual where owner=:owner and id in (:ids) order by id for update").param("owner",scope.owner()).param("ids", requested);
         var ids = lock.query(UUID.class).list();
         if (requested != null && !ids.containsAll(requested)) throw new ResponseStatusException(NOT_FOUND);
         if (ids.isEmpty()) return List.of();
@@ -89,7 +91,7 @@ public class Manuals {
     }
 
     public Manual get(UUID id) {
-        return histories(db.sql(HISTORY + " where p.id=?" + HISTORY_ORDER).param(id)).stream()
+        return histories(db.sql(HISTORY + " where p.id=? and p.owner=?" + HISTORY_ORDER).params(id,scope.owner())).stream()
                 .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
@@ -173,8 +175,8 @@ public class Manuals {
     private Version version(UUID id, int number) {
         return db.sql("""
                 select id, version_number as number, filename, status, archived from manual_version
-                where project_id=? and version_number=?
-                """).params(id, number).query(Version.class).optional()
+                where project_id=? and version_number=? and project_id in (select id from project_manual where owner=?)
+                """).params(id, number,scope.owner()).query(Version.class).optional()
                 .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
     }
 
@@ -186,7 +188,7 @@ public class Manuals {
         }
         return db.sql("""
                 select body from passage
-                where version_id=? and locate(lower(?), lower(body)) > 0 order by position
+                where version_id=? and position(lower(?) in lower(body)) > 0 order by position
                 """).params(ready.id(), query.strip()).query(String.class).list();
     }
 

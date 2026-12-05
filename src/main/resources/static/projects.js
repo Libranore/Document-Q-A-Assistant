@@ -24,7 +24,7 @@ function button(label,action) {
 }
 function go(project,conversation) {
   const query=new URLSearchParams({project});
-  if (conversation) query.set('conversation',conversation);
+  if (conversation) {query.set('conversation',conversation);for(const [k,v] of Object.entries(queryScope())) if(v) query.set(k,v);}
   location.assign('/projects.html?'+query);
 }
 function form(id,action) {
@@ -55,7 +55,7 @@ async function home() {
 }
 function showChat(chat) {
   const article=node('article','');
-  article.append(node('h3',chat.question),node('p',chat.answer));
+  article.append(node('h3',chat.question),node('p',chat.scope),node('p',chat.answer));
   $('conversation').replaceChildren(article);
   for(const citation of chat.citations || []) {
     const a=node('a',citation.path+' · '+citation.sha.slice(0,8)+' 原文及批准记录');
@@ -68,7 +68,7 @@ async function start() {
   try { account=(await api('/api/account-session')).account; }
   catch(error) { if(error.status!==401) throw error; $('auth').hidden=false; return; }
   $('identity').textContent=account; $('session').hidden=false;
-  if(!id) { await home(); return; }
+  if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
   const project=await api(path);
   if(params.has('evidence')) {
     const source=path+'/conversations/'+encodeURIComponent(params.get('conversation'))+'/evidence/'+encodeURIComponent(params.get('evidence'));
@@ -83,7 +83,7 @@ async function start() {
   }
   if(params.has('conversation')) showChat(await api(path+'/conversations/'+encodeURIComponent(params.get('conversation'))));
   $('title').textContent=project.name; $('project').hidden=false;
-  await connection(); $('link').hidden=project.creator!==account;
+  await connection(); await library(); await businessList(project.creator===account); $('link').hidden=project.creator!==account;
   if(project.creator===account) { await members(); $('owner').hidden=false; }
 }
 form('auth',async(data,submitter)=>{
@@ -92,15 +92,15 @@ form('auth',async(data,submitter)=>{
 handle($('logout'),'click',async()=>{await api('/api/account-session','DELETE');location.assign('/projects.html');});
 form('create',async data=>go((await api('/api/projects','POST',data)).id));
 form('invite',async data=>{await api(path+'/members','POST',data);$('invite').reset();await members();});
-form('ask',async data=>{const chat=await api(path+'/questions','POST',data);go(id,chat.id);});
+form('ask',async data=>{const chat=await api(path+'/questions','POST',{...data,scope:queryScope()});go(id,chat.id);});
 window.addEventListener('pageshow',e=>{if(e.persisted) location.reload(); else start().catch(fail);});
 
 function renderDoc(doc) {
   const block=node('article',''), file=node('a',doc.ref.path+' · '+doc.ref.sha);
   file.href=doc.fileUrl;
-  block.append(file,node('blockquote',doc.text));
+  block.append(file); if(doc.heading) block.append(node('p',doc.heading)); block.append(node('blockquote',doc.text));
   const labels={approved:'整体获批',unapproved:'整体批准已撤回',approval:'个人批准',unapproval:'个人撤回',
-    rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
+    hold:'暂缓通知',resume:'恢复通知',rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
   for(const r of doc.reviews) {
     const a=node('a',r.at+' · '+(r.actor || 'GitLab')+' · '+labels[r.action]+' '+r.rules);
     a.href=doc.mrUrl+(r.note?'#note_'+r.note:''); block.append(node('br',''),a);
@@ -111,8 +111,8 @@ function renderDoc(doc) {
 async function connection() {
   const state=await api(path+'/connection');
   $('connectionState').textContent=(state.repository || '尚未关联仓库')+' · '+(state.connected?'已连接':'未连接或同步失败')+
-    ' · 上次成功同步 '+(state.lastSuccess || '暂无');
-  $('connect').hidden=!state.repository; $('sync').hidden=!state.repository;
+    ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
+  $('disconnect').hidden=!state.lastSuccess && !state.connected; $('connect').hidden=!state.repository; $('sync').hidden=!state.repository;
 }
 form('link',async data=>{
   const linked=await api(path+'/repository','POST',data);
@@ -122,3 +122,77 @@ form('link',async data=>{
 });
 form('connect',async data=>{await api(path+'/connection','POST',data);$('connect').reset();await connection();});
 handle($('sync'),'click',async()=>{await api(path+'/sync','POST',{});await connection();});
+
+function option(value,label) { return Object.assign(node('option',label),{value}); }
+function queryScope() {
+  return {branch:$('branch').value.trim(),mr:Number($('mr').value)||null,issue:Number($('issue').value)||null,business:$('business').value};
+}
+async function library() {
+  const [folders,docs,manuals]=await Promise.all([api(path+'/folders'),api(path+'/documents'),api('/api/manuals')]);
+  const folderOptions=()=>[option('','项目根目录'),...folders.map(f=>option(f,f))];
+  $('uploadFolder').replaceChildren(...folderOptions());
+  $('personalVersions').replaceChildren(...manuals.flatMap(m=>m.versions.filter(v=>v.status==='READY')
+    .map(v=>option(m.id+'/'+v.number,m.filename+' · v'+v.number))));
+  $('share').hidden=!$('personalVersions').options.length;
+  $('documents').replaceChildren(...docs.map(doc=>{
+    const li=node('li',doc.filename+' · v'+doc.version+' '), dest=node('select','');
+    dest.setAttribute('aria-label',doc.filename+' 所在文件夹'); dest.append(...folderOptions());dest.value=doc.folder||'';
+    handle(dest,'change',()=>api(path+'/documents/'+doc.id+'/folder','PUT',{name:dest.value}));
+    li.append(dest,button('查看文档',async()=>preview(await api(path+'/documents/'+doc.id+'/versions/'+doc.version))));
+    if(!doc.sharedPersonal) {
+      const file=document.createElement('input');file.type='file';file.accept='.md,.markdown';file.hidden=true;
+      handle(file,'change',async()=>{await uploadFile(file.files[0],path+'/documents/'+doc.id+'/versions');await library();});
+      li.append(file,button('上传新版',()=>file.click()));
+    }
+    return li;
+  }));
+}
+async function uploadFile(file,url,folder) {
+  if(file.size>5*1024*1024) throw Object.assign(new Error(),{status:400});
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+  return api(url,'POST',{filename:file.name,text,folder});
+}
+function preview(doc) {
+  $('preview').replaceChildren(renderDoc(doc)); $('preview').scrollIntoView({block:'nearest'});
+}
+form('folderForm',async data=>{await api(path+'/folders','POST',data);$('folderForm').reset();await library();});
+form('upload',async data=>{await uploadFile(data.file,path+'/documents',data.folder);$('upload').reset();await library();});
+form('share',async data=>{
+  const [manual,version]=data.version.split('/'); await api(path+'/shares','POST',{manual,version:Number(version),folder:$('uploadFolder').value});
+  await library();
+});
+handle($('disconnect'),'click',async()=>{await api(path+'/connection','DELETE');location.reload();});
+async function businessList(owner) {
+  const rows=await api(path+'/businesses');
+  $('business').replaceChildren(option('','全部业务'),...Array.from(new Set(rows.filter(b=>!b.excluded).map(b=>b.name)),name=>option(name,name)));
+  for(const field of ['branch','mr','issue','business']) $(field).value=params.get(field)||'';
+  await browse();
+  if(!owner) return;
+  $('businessEdits').replaceChildren(...rows.map(b=>{
+    const row=node('div','模块 '+b.module+' '),name=node('input',''),exclude=node('input','');
+    name.value=b.name;name.setAttribute('aria-label',b.module+' 业务名称');
+    exclude.type='checkbox';exclude.checked=b.excluded;const label=node('label','排除公共目录');label.append(exclude);
+    row.append(name,label,button('保存 '+b.module,async()=>{await api(path+'/businesses','PUT',{module:b.module,name:name.value,excluded:exclude.checked});await businessList(owner);}));
+    return row;
+  }));
+}
+async function browse() {
+  const value=$('business').value;
+  $('decisions').replaceChildren();
+  if(!value) return;
+  const docs=await api(path+'/decisions?business='+encodeURIComponent(value));
+  $('decisions').replaceChildren(...docs.map(view=>{
+    const li=node('li',view.status+' · '+view.business+' ');li.append(button(view.document.ref.path,()=>preview(view.document)));return li;
+  }));
+}
+handle($('business'),'change',browse);
+form('search',async data=>{
+  const query=new URLSearchParams({q:data.q});
+  for(const [key,value] of Object.entries(queryScope())) if(value) query.set(key,value);
+  const found=await api(path+'/search?'+query);
+  $('searchState').textContent=found.scope+' · 命中 '+found.matched+' / '+found.readable+' 份资料版本';
+  $('matches').replaceChildren(...found.hits.map(hit=>{
+    const li=node('li',hit.business+' · '+hit.passage+' ');
+    li.append(button(hit.path+' · '+hit.version,async()=>preview((await api(hit.href)).document)));return li;
+  }));
+});

@@ -1,4 +1,5 @@
 // Synthetic GitLab REST responses for the shared API/browser acceptance scenario.
+import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
@@ -18,6 +19,7 @@ createServer((req,res)=>{
   const token=req.headers['private-token'];
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(!token || denied.has(token)) return send({},403);
+  if(teamCase(req,url,token,send)) return;
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');
   if(p==='') return send({id:21,path_with_namespace:'team/pay'});
   if(p==='/merge_requests') return send([{iid:1}]);

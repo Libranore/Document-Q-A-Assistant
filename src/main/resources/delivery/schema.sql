@@ -47,3 +47,21 @@ create table if not exists delivery_dirty_mr (
   project varchar(36) references delivery_project, mr integer not null, revision varchar(36) not null,
   primary key(project,mr)
 );
+
+create table if not exists delivery_folder (
+    project varchar(36) references delivery_project, name varchar(120), primary key(project,name)
+);
+create table if not exists delivery_document (
+    id varchar(36) primary key, project varchar(36) not null references delivery_project,
+    folder varchar(120), filename varchar(255) not null, personal_id varchar(36),
+    unique(project,personal_id), foreign key(project,folder) references delivery_folder(project,name)
+);
+create table if not exists delivery_document_version (
+    document varchar(36) references delivery_document, number integer not null, filename varchar(255) not null,
+    body text not null, published timestamp with time zone not null, primary key(document,number)
+);
+
+create table if not exists delivery_business (
+ project varchar(36) references delivery_project, module varchar(255), name varchar(120) not null, excluded boolean not null,
+ primary key(project,module)
+);

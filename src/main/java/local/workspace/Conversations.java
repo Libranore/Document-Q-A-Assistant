@@ -19,7 +19,8 @@ class Conversations {
     private final JdbcClient db;
     private final ObjectMapper json;
 
-    Conversations(JdbcClient db, ObjectMapper json) { this.db = db; this.json = json; }
+    private final PersonalScope scope;
+    Conversations(JdbcClient db, ObjectMapper json, PersonalScope scope) { this.db = db; this.json = json; this.scope=scope; }
 
     @EventListener(ApplicationReadyEvent.class)
     @Transactional
@@ -29,8 +30,11 @@ class Conversations {
     }
 
     List<Turn> history(UUID conversation) {
-        return db.sql("select id,question,events,status from conversation_turn where conversation_id=? order by turn_order")
-                .param(conversation).query((rs, row) -> {
+        String owner=scope.owner();
+        var owners=db.sql("select owner from conversation where id=?").param(conversation).query(String.class).list();
+        if(!owners.isEmpty() && !owners.get(0).equals(owner)) throw new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+        return db.sql("select id,question,events,status from conversation_turn where conversation_id=? and conversation_id in (select id from conversation where owner=?) order by turn_order")
+                .params(conversation,owner).query((rs, row) -> {
                     try {
                         List<JsonNode> events = json.readValue(rs.getString("events"), json.getTypeFactory().constructCollectionType(List.class, JsonNode.class));
                         return new Turn(rs.getObject("id", UUID.class), rs.getString("question"), events, rs.getString("status"));
@@ -41,7 +45,7 @@ class Conversations {
     boolean protectsVersion(UUID manualId, int number) {
         // Only inspect turns mentioning this manual. Versionless events were written against v1.
         String id = manualId.toString();
-        return db.sql("select events,status from conversation_turn where locate(?, events)>0").param(id)
+        return db.sql("select events,status from conversation_turn where position(? in events)>0").param(id)
                 .query(rs -> {
                     while (rs.next()) {
                         try {
@@ -64,8 +68,10 @@ class Conversations {
 
     @Transactional
     public UUID begin(UUID conversation, String question, String initialEvents) {
-        db.sql("merge into conversation(id) key(id) values(?)").param(conversation).update();
-        if (db.sql("update conversation set busy=true where id=? and busy=false").param(conversation).update() != 1)
+        if(scope.multiUser()) {
+            db.sql("insert into conversation(id,owner) values(?,?) on conflict do nothing").params(conversation,scope.owner()).update();
+        } else db.sql("merge into conversation(id) key(id) values(?)").param(conversation).update();
+        if (db.sql("update conversation set busy=true where id=? and busy=false and owner=?").params(conversation,scope.owner()).update() != 1)
             throw new ResponseStatusException(CONFLICT, "会话中仍有问题正在回答");
         UUID turn = UUID.randomUUID();
         db.sql("insert into conversation_turn(id,conversation_id,question,events,status) values(?,?,?,?,'RUNNING')")

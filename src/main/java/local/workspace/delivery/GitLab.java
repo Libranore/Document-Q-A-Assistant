@@ -47,10 +47,15 @@ class GitLab {
         } catch (IOException e) { throw new ResponseStatusException(BAD_GATEWAY); }
     }
     List<JsonNode> list(String token,String endpoint) {
+        return pages(token,endpoint,false);
+    }
+    List<JsonNode> optionalList(String token,String endpoint) {return pages(token,endpoint,true);}
+    private List<JsonNode> pages(String token,String endpoint,boolean optional) {
         var rows=new ArrayList<JsonNode>();
         int page=1;
         while(true) {
-            var response=read(token,endpoint+(endpoint.contains("?")?"&":"?")+"per_page=100&page="+page,false);
+            var response=read(token,endpoint+(endpoint.contains("?")?"&":"?")+"per_page=100&page="+page,optional);
+            if(response.body.isNull()) return List.of();
             if (!response.body.isArray()) throw new ResponseStatusException(BAD_GATEWAY);
             response.body.forEach(rows::add);
             if (response.next.isEmpty() && response.body.size()<100) return rows;

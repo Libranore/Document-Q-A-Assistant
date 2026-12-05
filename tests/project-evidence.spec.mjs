@@ -1,0 +1,129 @@
+import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+async function post(client, url, data) {
+  const response = await client.post(url, { data });
+  expect(response.status(), await response.text()).toBe(200);
+  return response.json();
+}
+const account = () => ({ account: 'team'+randomUUID().slice(0,8), password: 'member-password' });
+test('共享文档可离线查询并定位，文件名不能证明团队批准', async ({ page }) => {
+  await post(page.request, '/api/accounts', account());
+  const project = await post(page.request, '/api/projects', {name:'发布资料'});
+  const root = '/api/projects/'+project.id;
+  await post(page.request, root+'/folders', {name:'发布'});
+  await post(page.request, root+'/documents', {filename:'最终方案.md',folder:'发布',text:'发布窗口在每周四下午。'});
+  const chat = await post(page.request,root+'/questions',{question:'发布窗口写了什么？'});
+  expect(chat.answer).toContain('每周四下午');
+  expect((await (await page.request.get(chat.citations[0].href)).json()).document.text).toContain('每周四下午');
+  const review = await post(page.request,root+'/questions',{question:'发布窗口获批了吗？'});
+  expect(review.answer).toContain('缺少');
+  await page.goto('/projects.html?project='+project.id);
+  await page.getByLabel('你的问题').fill('发布窗口写了什么？');
+  await page.getByRole('button',{name:'发送问题'}).click();
+  await expect(page.getByRole('article')).toContainText('每周四下午');
+  await page.getByRole('link',{name:/最终方案/}).click();
+  await expect(page.getByRole('blockquote')).toContainText('每周四下午');
+});
+
+async function invite(client,guest,root,user) {
+  await post(guest,'/api/accounts',user);
+  await post(client,root+'/members',{account:user.account});await post(guest,root+'/accept',{});
+}
+test('按版本主动分享，个人更新和旧引用各有固定原文',async({page,browser,baseURL})=>{
+  const viewer=await browser.newContext({baseURL});
+  try {
+    await post(page.request,'/api/accounts',account());
+    const project=await post(page.request,'/api/projects',{name:'个人分享'});
+    const root='/api/projects/'+project.id;await invite(page.request,viewer.request,root,account());
+    async function upload(url,text) {
+      const r=await page.request.post(url,{multipart:{file:{name:'账务.md',mimeType:'text/markdown',buffer:Buffer.from(text)}}});
+      expect(r.status()).toBe(201); const m=await r.json();
+      await expect.poll(async()=>(await (await page.request.get('/api/manuals/'+m.id)).json()).latestAvailableVersion?.number).toBe(m.versions[0].number);
+      return m.id;
+    }
+    const manual=await upload('/api/manuals','账务窗口在周一。'),versions='/api/manuals/'+manual+'/versions';
+    await upload(versions,'账务窗口在周二。');
+    await page.goto('/projects.html?project='+project.id);
+    await page.getByLabel('个人手册版本').selectOption(manual+'/2');
+    await page.getByRole('button',{name:'分享此版本'}).click();
+    await expect(page.locator('#documents')).toContainText('v2');
+    await upload(versions,'账务窗口在周三。');
+    expect((await viewer.request.get('/api/manuals/'+manual+'/versions/3/source/0')).status()).toBe(404);
+    const old=await post(viewer.request,root+'/questions',{question:'账务窗口写了什么？'});
+    expect(old.answer).toContain('周二');
+    const src=(await (await viewer.request.get(root+'/search?q=账务窗口')).json()).hits[0].href;
+    await post(page.request,root+'/shares',{manual,version:3});
+    expect((await post(viewer.request,root+'/questions',{question:'账务窗口写了什么？'})).answer).toContain('周三');
+    for(const href of [src,old.citations[0].href]) expect((await (await viewer.request.get(href)).json()).document.text).toContain('周二');
+  } finally {await viewer.close();}
+});
+test('同一组正式与沙箱依据经过检索、业务、分支、时点、断连与重连',async({page,browser,baseURL},info)=>{
+  test.setTimeout(150000);
+  const limited=await browser.newContext({baseURL});
+  try {
+    await post(page.request,'/api/accounts',account());
+    const project=await post(page.request,'/api/projects',{name:'跨模块决定'}),root='/api/projects/'+project.id;
+    await invite(page.request,limited.request,root,account());
+    const link=await post(page.request,root+'/repository',{repository:'team/collab'});
+    const token='full-'+randomUUID(),limitedToken='limited-'+randomUUID();
+    await post(page.request,root+'/connection',{token});await post(limited.request,root+'/connection',{token:limitedToken});
+    for(const [iid,day] of [[1,'02'],[2,'02'],[3,'11'],[4,'19']]) {
+      const event={object_kind:'merge_request',project:{path_with_namespace:'team/collab'},user:{username:'lead'},
+        object_attributes:{iid,action:'approved',actioned_at:'2026-03-'+day+'T08:00:00Z',last_commit:{id:String(iid).repeat(40)}}};
+      expect((await page.request.post(root+'/gitlab-events',{data:event,headers:{'X-Gitlab-Token':link.hookSecret}})).ok()).toBe(true);
+    }
+    const ask=(question,asOf,scope)=>post(page.request,root+'/questions',{question,asOf,scope});
+    const q='正式环境扣款失败能再试几次？';
+    const old=await ask(q,'2026-03-04',{branch:'maintenance'});
+    expect(old.answer).toMatch(/3 次.*已获批/s);expect(old.answer).toContain('暂缓开发');expect(old.answer).toContain('发布后生效');
+    const evidence=await Promise.all(old.citations.map(async c=>(await (await page.request.get(c.href)).json()).document));
+    expect(evidence.some(d=>d.fileUrl.endsWith('#note_71'))).toBe(true);
+    expect(evidence.some(d=>d.text==='下周一发布后生效。')).toBe(true);
+    expect((await ask('现在能否开始开发？','2026-03-04',{mr:1})).answer).toContain('暂缓开发');
+    expect((await ask(q,'2026-03-07',{issue:41})).answer).toContain('现恢复开发');
+    expect((await ask(q,'2026-03-12',{mr:3})).answer).toContain('7 次');
+    expect((await ask(q,'2026-03-12')).answer).toContain('无法确定替代关系');
+    expect((await ask(q,'2026-03-20',{branch:'maintenance'})).answer).toContain('替代旧决定');
+    expect((await ask('正式环境支付线上实际重试几次？','2026-03-04')).answer).toContain('部署或运行证据');
+    const refusal=await post(limited.request,root+'/questions',{question:q});expect(refusal.answer).toContain('无法确认正式环境');
+    expect(refusal.citations).toEqual([]);
+    const edit=await page.request.put(root+'/businesses',{data:{module:'payments',name:'支付',excluded:false}});expect(edit.ok()).toBe(true);
+    await page.request.put(root+'/businesses',{data:{module:'common',name:'common',excluded:true}});
+    for(const business of ['支付','orders']) {
+      const decisions=await (await page.request.get(root+'/decisions',{params:{business}})).json();
+      expect(decisions.some(d=>d.document.ref.path==='rules/production.md' && d.status==='已获批')).toBe(true);
+    }
+    const issueSearch=await (await page.request.get(root+'/search',{params:{q:'财务核对暗号'}})).json();
+    const restricted=issueSearch.hits.find(h=>h.path.startsWith('#41')).href;
+    expect((await limited.request.get(restricted)).status()).toBe(404);
+    const secret=await ask('财务核对暗号写了什么？');
+    expect(secret.answer).toContain('银杏');
+    const denied=await (await limited.request.get(root+'/search',{params:{q:'财务核对暗号'}})).text();expect(denied).not.toContain('银杏');
+    await page.goto('/projects.html?project='+project.id+'&branch=maintenance');
+    await page.getByLabel('小业务',{exact:true}).selectOption('支付');
+    await page.locator('#decisions').getByRole('button',{name:'rules/production.md'}).first().click();
+    await expect(page.locator('#preview')).toContainText('正式环境');
+    await page.getByLabel('小业务',{exact:true}).selectOption('');
+    await page.getByLabel('检索词').fill('正式环境扣款重发');
+    await page.getByRole('button',{name:'搜索资料'}).click();
+    await page.locator('#matches').getByRole('button',{name:/production.md/}).first().click();
+    await expect(page.locator('#preview')).toContainText('3 次');
+    await page.getByLabel('你的问题').fill(q);await page.getByLabel('查询日期').fill('2026-03-04');
+    await page.getByRole('button',{name:'发送问题'}).click();
+    await expect(page.getByRole('article')).toContainText('暂缓开发');
+    await page.getByRole('link',{name:/production.md/}).first().click();await expect(page.getByRole('blockquote')).toContainText('3 次');
+    const guest=await limited.newPage();await guest.goto('/projects.html?project='+project.id);
+    await guest.getByLabel('你的问题').fill(q);await guest.getByRole('button',{name:'发送问题'}).click();
+    await expect(guest.getByRole('article')).toContainText('无法确认正式环境');
+    await page.request.delete(root+'/connection');
+    expect((await page.request.get(restricted)).status()).toBe(404);
+    const reopen=()=>page.request.get(root+'/conversations/'+secret.id).then(r=>r.json());
+    expect((await reopen()).answer).not.toContain('银杏');
+    await post(page.request,root+'/connection',{token});expect((await reopen()).answer).toContain('银杏');
+    await post(page.request,root+'/index/rebuild',{});
+    const again=await (await page.request.get(root+'/search',{params:{q:'财务核对暗号'}})).json();
+    expect(again.hits.some(h=>h.href===restricted)).toBe(true);
+    await info.attach('检索回放',{body:JSON.stringify({config:again.config,expected:['#41'],hits:again.hits.map(h=>h.path),missing:['#41'].filter(key=>!again.hits.some(h=>h.path.startsWith(key)))}),contentType:'application/json'});
+  } finally {await limited.close();}
+});

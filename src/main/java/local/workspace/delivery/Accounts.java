@@ -13,14 +13,15 @@ import static org.springframework.http.HttpStatus.*;
 
 @RestController
 @ConditionalOnProperty(name="delivery.jdbc-url")
-class Accounts {
+public class Accounts {
     private final DeliveryDatabase data;
     private static final SecureRandom RANDOM = new SecureRandom();
-    Accounts(DeliveryDatabase data) { this.data = data; }
+    private final LegacyImport migration;
+    Accounts(DeliveryDatabase data,LegacyImport migration) { this.data = data; this.migration=migration; }
     record Credentials(String account, String password) {}
     record Identity(String account) {}
 
-    static String current(HttpServletRequest request) {
+    public static String current(HttpServletRequest request) {
         var session = request.getSession(false);
         if (session == null || !(session.getAttribute("account") instanceof String account))
             throw new ResponseStatusException(UNAUTHORIZED);
@@ -43,8 +44,12 @@ class Accounts {
             input.password.length() < 8 || input.password.length() > 256) throw new ResponseStatusException(BAD_REQUEST);
         byte[] salt = new byte[16]; RANDOM.nextBytes(salt);
         var encode = Base64.getEncoder();
-        try { data.db.update("insert into delivery_account values (?,?,?)", input.account, encode.encodeToString(salt),
-            encode.encodeToString(hash(input.password, salt))); }
+        String encoded=encode.encodeToString(hash(input.password, salt));
+        try { data.tx.executeWithoutResult(tx->{
+            data.db.update("insert into delivery_account values (?,?,?)", input.account, encode.encodeToString(salt),
+            encoded);
+            migration.claim(input.account);
+        }); }
         catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
         return enter(input.account, request);
     }

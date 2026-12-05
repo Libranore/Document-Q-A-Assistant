@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>私有项目 · 研发交付助手</title><link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="/delivery.css">
 <script type="module" src="/projects.js"></script></head><body>
-<header><div class="bar"><strong>研发交付助手</strong><nav><a href="/">文档管理</a> · <a href="/projects.html">我的项目</a></nav></div></header>
+<header><div class="bar"><strong>研发交付助手</strong><nav><a href="/">文档管理</a> · <a href="/projects.html">我的项目</a> · <a href="/delivery.html">项目决定查证</a></nav></div></header>
 <main><h1 id="title">我的项目</h1><p role="alert" id="error"></p>
 <form id="auth" hidden><label>账号 <input name="account" required maxlength="64" autocomplete="username"></label>
 <label>密码 <input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
@@ -14,6 +14,16 @@
 <section id="repository"><h2>GitLab 仓库</h2><p id="connectionState"></p>
 <form id="link" hidden><label>仓库路径 <input name="repository" placeholder="group/project" required></label><button>关联仓库</button></form>
 <p id="hook" hidden></p><form id="connect" hidden><label>个人只读令牌 <input name="token" type="password" autocomplete="off" required></label><button>连接我的 GitLab</button></form>
-<button id="sync" hidden>立即同步</button></section><h2>个人问答</h2><section id="conversation"></section>
+<button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>
+<section><h2>项目资料</h2><form id="folderForm"><label>新文件夹 <input name="name" required maxlength="120"></label><button>创建文件夹</button></form>
+<form id="upload"><label>存放文件夹 <select name="folder" id="uploadFolder"></select></label>
+<label>项目 Markdown <input name="file" type="file" accept=".md,.markdown" required></label><button>上传共享文档</button></form>
+<form id="share"><label>个人手册版本 <select id="personalVersions" name="version"></select></label><button>分享此版本</button></form>
+<ul id="documents"></ul></section>
+<section><h2>查找依据</h2><label>分支 <input id="branch"></label> <label>合并请求编号 <input id="mr" type="number" min="1"></label>
+<label>票据编号 <input id="issue" type="number" min="1"></label> <label>小业务 <select id="business"></select></label>
+<div id="businessEdits"></div><ul id="decisions"></ul>
+<form id="search"><label>检索词 <input name="q" required maxlength="500"></label><button>搜索资料</button></form>
+<p id="searchState"></p><ul id="matches"></ul><section id="preview"></section></section><h2>个人问答</h2><section id="conversation"></section>
 <form id="ask"><label>你的问题 <input name="question" required maxlength="500"></label>
 <label>查询日期 <input type="date" name="asOf"></label><button>发送问题</button></form></section></main></body></html>

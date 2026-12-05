@@ -53,7 +53,9 @@ class DecisionInquiry {
         return builder;
     }
     record Plan(String topic,String scope,String intent) {}
-    record Investigation(Plan plan,ApprovalHistory.Answer answer) {}
+    record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope) {
+        Investigation(Plan plan,ApprovalHistory.Answer answer) {this(plan,answer,ProjectEvidence.Scope.ALL);}
+    }
     Investigation investigate(String question,java.util.function.Function<Plan,ApprovalHistory.Answer> readEvidence) {
         Process process=null;
         try {

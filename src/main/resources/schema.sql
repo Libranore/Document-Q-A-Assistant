@@ -41,3 +41,6 @@ create table if not exists conversation_turn (
     events clob not null,
     status varchar not null
 );
+
+alter table project_manual add column if not exists owner varchar(64) default '' not null;
+alter table conversation add column if not exists owner varchar(64) default '' not null;

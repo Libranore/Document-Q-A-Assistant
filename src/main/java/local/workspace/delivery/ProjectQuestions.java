@@ -15,18 +15,20 @@ import static local.workspace.delivery.ApprovalHistory.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectQuestions {
-    record Question(String question,String asOf) {}
+    record Question(String question,String asOf,ProjectEvidence.Scope scope) {}
     record Citation(String path,String sha,String href) {}
-    record Chat(String id,String question,String answer,List<Citation> citations) {}
+    record Chat(String id,String question,String answer,List<Citation> citations,String scope) {}
     record Evidence(Document document,List<Document> history) {}
     private final PrivateProjects projects;
     private final DeliveryDatabase data;
     private final ApprovalHistory history;
+    private final ProjectEvidence evidence;
+    private final EvidenceSearch search;
     private final RepositorySync sync;
     private final DecisionInquiry inquiry;
     private static final DecisionInquiry.Plan DEFAULT_PLAN=new DecisionInquiry.Plan("","","decision");
-    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,DecisionInquiry inquiry) {
-        this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.inquiry=inquiry;
+    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,DecisionInquiry inquiry,ProjectEvidence evidence,EvidenceSearch search) {
+        this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.inquiry=inquiry; this.evidence=evidence; this.search=search;
     }
     private static Instant cutoff(Question input) {
         String value=input.asOf;
@@ -53,21 +55,90 @@ class ProjectQuestions {
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
         String key=UUID.randomUUID().toString();
         Instant at=cutoff(input);
-        DecisionInquiry.Investigation result;
-        if(sync.access(id,account)==null) {
-            result=new DecisionInquiry.Investigation(DEFAULT_PLAN,new Answer("目前没有可核实的项目依据。",List.of()));
-        } else {
-            result=inquiry.investigate(input.question,plan->{
-                try { return history.answer(input.question,plan,history.documents(id,account,at,null)); }
-                catch(ResponseStatusException e) {
-                    if(e.getStatusCode()==NOT_FOUND) throw e;
-                    return new Answer("GitLab 资料目前无法读取，本次仅查本地资料。",List.of());
-                }
-            });
-        }
+        var scope=input.scope==null?ProjectEvidence.Scope.ALL:input.scope;
+        var sources=evidence.sources(id,account,at,null);
+        var docs=evidence.scoped(id,sources,scope);
+        var plan=new DecisionInquiry.Plan("",EvidenceSearch.environment(input.question),"decision");
+        var result=sources.online()?inquiry.investigate(input.question,p->history.answer(input.question,p,search.rank(input.question,p,docs))):
+            new DecisionInquiry.Investigation(plan,history.answer(input.question,plan,search.rank(input.question,plan,docs)));
+        var saved=new DecisionInquiry.Investigation(result.plan(),result.answer(),scope);
         projects.require(id,account);
-        data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,at.toString(),sync.encode(result));
-        return new Chat(key,input.question,result.answer().text(),citations(id,key,result.answer().citations()));
+        data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,at.toString(),sync.encode(saved));
+        return conversation(id,key,request);
+    }
+    record Match(String path,String version,String passage,String href,double score,String business) {}
+    record Results(String config,String scope,int readable,int matched,List<Match> hits) {}
+    private static String identity(Reference ref) {
+        return EvidenceSearch.digest(ref.repository()+"|"+ref.mr()+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
+    }
+    @GetMapping("/search")
+    Results find(@PathVariable String id,@RequestParam String q,@RequestParam(required=false) String branch,
+                 @RequestParam(required=false) Integer mr,@RequestParam(required=false) Integer issue,
+                 @RequestParam(required=false) String business,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(q.isBlank() || q.length()>500) throw new ResponseStatusException(BAD_REQUEST);
+        var scope=new ProjectEvidence.Scope(branch,mr,issue,business);
+        var sources=evidence.sources(id,account,Instant.now(),null);
+        var docs=evidence.scoped(id,sources,scope);
+        var hits=search.rank(q,new DecisionInquiry.Plan("",EvidenceSearch.environment(q),"decision"),docs);
+        var matches=hits.stream().map(hit->{
+            var doc=hit.document();var ref=doc.ref();
+            String href="/api/projects/"+id+"/evidence/"+identity(ref)+"?start="+ref.start()+"&end="+ref.end();
+            if(ProjectEvidence.local(ref)) href+="&origin="+ref.repository()+"&document="+ref.blob()+"&version="+ref.mr();
+            return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc));
+        }).toList();
+        return new Results(EvidenceSearch.CONFIG,scope.label()+" · "+sources.visibility(),docs.size(),hits.size(),matches);
+    }
+    private static String businessLabel(Document doc) {
+        if(!doc.context().modules().isEmpty()) return String.join("、",doc.context().modules());
+        return doc.text().matches("(?s).*(项目通用|全项目|所有模块).*")?"项目通用":"适用范围未明";
+    }
+    @GetMapping("/evidence/{digest}")
+    Evidence direct(@PathVariable String id,@PathVariable String digest,@RequestParam int start,@RequestParam int end,@RequestParam(required=false) String origin,
+                    @RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        Reference pinned=null;
+        if(origin!=null) {
+            if(!Set.of("shared","personal").contains(origin) || document==null || version==null) throw new ResponseStatusException(BAD_REQUEST);
+            pinned=new Reference(origin,version,"","",document.toString(),null);
+        }
+        var docs=evidence.sources(id,account,Instant.now(),pinned).documents();
+        var doc=docs.stream().filter(d->identity(d.ref()).equals(digest)).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+        return new Evidence(slice(doc,doc.ref().range(start,end)),List.of());
+    }
+    @PostMapping("/index/rebuild")
+    Map<String,Object> rebuild(@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.owner(id,account);
+        var docs=evidence.sources(id,account,Instant.now(),null).documents();
+        search.rebuild(docs);
+        return Map.of("config",EvidenceSearch.CONFIG,"versions",docs.size());
+    }
+    @GetMapping("/businesses")
+    List<ProjectEvidence.Business> businesses(@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var visible=evidence.businesses(id,account,evidence.sources(id,account,Instant.now(),null));
+        return projects.require(id,account).creator().equals(account)?visible:visible.stream().filter(b->!b.excluded()).toList();
+    }
+    record Decision(Document document,String status,String business) {}
+    @GetMapping("/decisions")
+    List<Decision> decisions(@PathVariable String id,@RequestParam(required=false) String business,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var sources=evidence.sources(id,account,Instant.now(),null);
+        var result=new ArrayList<Decision>();
+        for(var doc:evidence.scoped(id,sources,new ProjectEvidence.Scope("",null,null,business))) {
+            var approval=ApprovalHistory.documentStatus(doc.reviews());
+            for(var range:doc.context().ranges()) {
+                if(!doc.context().accepts(range.start())) continue;
+                var passage=slice(doc,doc.ref().range(range.start(),range.end()));
+                result.add(new Decision(passage,approval==null?"待确认":ApprovalHistory.label(approval),businessLabel(passage)));
+            }
+        }
+        return result;
+    }
+    @PutMapping("/businesses")
+    ProjectEvidence.Business edit(@PathVariable String id,@RequestBody ProjectEvidence.Business business,HttpServletRequest request) {
+        evidence.edit(id,Accounts.current(request),business); return business;
     }
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
     private DecisionInquiry.Investigation decode(String payload) {
@@ -85,28 +156,51 @@ class ProjectQuestions {
     @GetMapping("/conversations/{key}") Chat conversation(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
         String account=Accounts.current(request);
         var saved=saved(id,key,account);
-        if(!saved.result.answer().citations().isEmpty()) {
-            try {
-                var docs=history.documents(id,account,saved.cutoff,null);
-                var originalRefs=saved.result.answer().citations();
-                var pinned=docs.stream().filter(d->originalRefs.contains(d.ref())).toList();
-                var checked=history.answer(saved.question,saved.result.plan(),pinned);
-                if(!saved.result.answer().equals(checked)) {
-                    var remaining=new ArrayList<Citation>();
-                    var original=citations(id,key,saved.result.answer().citations());
-                    for(var ref:checked.citations()) {
-                        int index=saved.result.answer().citations().indexOf(ref);
-                        if(index<0) return restricted(key,saved);
-                        remaining.add(original.get(index));
-                    }
-                    if(remaining.isEmpty()) return restricted(key,saved);
-                    return new Chat(key,saved.question,checked.text()+"\n部分原依据目前无法核实。",remaining);
-                }
-            } catch(ResponseStatusException e) {return restricted(key,saved);}
+        var original=saved.result.answer();
+        var scope=saved.result.scope()==null?ProjectEvidence.Scope.ALL:saved.result.scope();
+        var sources=evidence.sources(id,account,saved.cutoff,null);
+        var readable=new ArrayList<Document>();
+        var remaining=new ArrayList<Citation>();
+        var links=citations(id,key,original.citations());
+        for(int i=0;i<original.citations().size();i++) {
+            var ref=original.citations().get(i);
+            var version=lookup(id,account,saved.cutoff,sources,ref);
+            if(version.isPresent()) {
+                if(!readable.contains(version.get())) readable.add(version.get());
+                remaining.add(links.get(i));
+            }
         }
-        return new Chat(key,saved.question,saved.result.answer().text(),citations(id,key,saved.result.answer().citations()));
+        String text=original.text();
+        if(!original.citations().isEmpty()) {
+            var checked=history.answer(saved.question,saved.result.plan(),search.rank(saved.question,saved.result.plan(),evidence.scoped(id,new ProjectEvidence.Sources(readable,sources.online()),scope)));
+            if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
+            else {
+                text=checked.text();
+                if(remaining.size()!=original.citations().size()) text+="\n这部分资料目前无权查看。";
+                remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
+            }
+        }
+        return new Chat(key,saved.question,text,remaining,scope.label()+" · "+sources.visibility());
     }
-    private Chat restricted(String key,Saved saved) {return new Chat(key,saved.question,"这部分资料目前无权查看或依据已更新。",List.of());}
+    private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
+        var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();
+        return docs.stream().filter(d->ref.sameVersion(d.ref()) && (ref.note()==null || d.reviews().stream().anyMatch(r->r.note().equals(ref.note())))).findFirst();
+    }
+    private static Document slice(Document doc,Reference ref) {
+        if(ref.note()!=null) {
+            var event=doc.reviews().stream().filter(r->r.note().equals(ref.note())).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+            return new Document(ref,event.rules(),List.of(event),doc.mrUrl()+"#note_"+event.note(),doc.mrUrl(),doc.context());
+        }
+        if(ref.start()==null || ref.end()==null) return doc;
+        if(ref.start()<0 || ref.end()<=ref.start() || ref.end()>doc.text().length()) throw new ResponseStatusException(NOT_FOUND);
+        var headings=new TreeMap<Integer,String>();
+        doc.text().substring(0,ref.start()).lines().map(String::strip).filter(line->line.startsWith("#")).forEach(line->{
+            int level=0;while(level<line.length() && line.charAt(level)=='#') level++;
+            headings.tailMap(level).clear();headings.put(level,line.substring(level).strip());
+        });
+        return new Document(ref,doc.text().substring(ref.start(),ref.end()),doc.reviews(),doc.fileUrl(),doc.mrUrl(),
+            doc.context().passage(ref.start()),String.join(" / ",headings.values()));
+    }
     @GetMapping("/conversations/{key}/evidence/{index}")
     Evidence evidence(@PathVariable String id,@PathVariable String key,@PathVariable int index,@RequestParam(defaultValue="false") boolean expand,HttpServletRequest request) {
         String account=Accounts.current(request);
@@ -114,8 +208,10 @@ class ProjectQuestions {
         var refs=saved.result.answer().citations();
         if(index<0 || index>=refs.size()) throw new ResponseStatusException(NOT_FOUND);
         var ref=refs.get(index);
-        var docs=history.documents(id,account,saved.cutoff,ref.path());
-        var document=docs.stream().filter(d->d.ref().equals(ref)).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
-        return new Evidence(document,expand?history.documents(id,account,Instant.now(),ref.path()):List.of());
+        var docs=evidence.sources(id,account,saved.cutoff,ref).documents();
+        var doc=docs.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+        var versions=expand && !ProjectEvidence.local(ref) && !ProjectEvidence.ticket(ref)?
+            history.documents(id,account,Instant.now(),ref.path()):List.<Document>of();
+        return new Evidence(slice(doc,ref),versions);
     }
 }

@@ -72,6 +72,9 @@ function actions(manual, inList) {
 
 async function request(url, options, onEvent) {
   const response = await fetch(url, { cache: 'no-store', ...options });
+  if(response.status===401) {
+    location.replace('/projects.html?return='+encodeURIComponent(location.pathname+location.search+location.hash));
+  }
   if (!response.ok) {
     const error = new Error({
       400: '请使用 UTF-8 编码的 Markdown 文件，或检查输入内容。',
