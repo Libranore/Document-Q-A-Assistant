@@ -21,6 +21,7 @@ create table if not exists delivery_project (
   id varchar(36) primary key, name varchar(120) not null, creator varchar(64) not null references delivery_account,
   repository varchar(540), hook_secret varchar(80)
 );
+alter table delivery_project add column if not exists index_revision bigint default 0 not null;
 create table if not exists delivery_member (
   project varchar(36) references delivery_project, account varchar(64) references delivery_account,
   accepted boolean not null, primary key(project,account)
@@ -75,3 +76,14 @@ create table if not exists delivery_issue_version (
  primary key(project,account,repository,iid,object_id,revision,occurred)
 );
 create table if not exists delivery_schema_step (name varchar(80) primary key);
+
+create table if not exists delivery_inquiry (
+ chat varchar(36) primary key references delivery_chat, phase varchar(16) not null, time_scope varchar(40) not null,
+ status varchar(16) not null, reason varchar(100) not null, lease varchar(36),
+ due bigint not null default 0, retry_count integer not null default 0, wait_ms bigint not null default 0, waiting_since bigint not null default 0
+);
+
+create table if not exists delivery_inquiry_event (
+ chat varchar(36) references delivery_inquiry, event_id varchar(64), description varchar(40) not null,
+ primary key(chat,event_id)
+);

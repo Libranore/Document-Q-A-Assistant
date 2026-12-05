@@ -84,9 +84,6 @@ class EvidenceSearch {
         }
         return dot/Math.sqrt(Math.max(1,length*qLength));
     }
-    List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs) {
-        return rank(question,plan,docs,false,false);
-    }
     List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs,ProjectEvidence.Scope scope) {
         boolean contextual=scope.issue()!=null || scope.mr()!=null || (scope.branch()!=null && !scope.branch().isBlank())
             || (scope.business()!=null && !scope.business().isBlank());

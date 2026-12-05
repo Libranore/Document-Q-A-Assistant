@@ -1,0 +1,193 @@
+import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { resolve } from 'node:path';
+import { startRedis } from './redis-server.mjs';
+
+async function post(client, url, data) {
+  const response = await client.post(url, {data});
+  expect(response.status(), await response.text()).toBe(200);
+  return response.json();
+}
+
+function startApp(port,redisPort,overrides={}) {
+  const env={...process.env,SERVER_PORT:String(port),DELIVERY_JDBC_URL:process.env.DELIVERY_RUNTIME_TEST_JDBC_URL || 'jdbc:h2:mem:runtime;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
+    DELIVERY_DB_USER:process.env.DELIVERY_TEST_DB_USER || '',DELIVERY_DB_PASSWORD:process.env.DELIVERY_TEST_DB_PASSWORD || '',
+    DELIVERY_TOKEN_KEY:Buffer.alloc(32,28).toString('base64'),DELIVERY_GITLAB_URL:'http://127.0.0.1:18173',
+    DELIVERY_LEGACY_URL:'jdbc:h2:mem:empty-source',DELIVERY_REDIS_URL:'redis://127.0.0.1:'+redisPort,
+    DELIVERY_MODEL_WINDOW_MS:'20000',DELIVERY_MODEL_LIMIT:'5',MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
+    MANUAL_MODEL_KEY:'test-only',MANUAL_MODEL_NAME:'test-model',...overrides};
+  const javaHome=spawnSync('java',['-XshowSettings:properties','-version'],{encoding:'utf8'}).stderr.match(/^\s*java\.home = (.+)$/m)[1].trim();
+  return spawn(resolve(javaHome,'bin',process.platform==='win32'?'java.exe':'java'),['-jar',resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar')],{env,stdio:'ignore',windowsHide:true});
+}
+async function stop(child) {
+  if(child.exitCode===null && child.signalCode===null){const end=once(child,'exit');child.kill();await end;}
+}
+
+test('项目问答中断后能找到原问题和已核实原文，继续沿用同一会话', async ({page}) => {
+  const client = page.request;
+  const key = randomUUID().slice(0,8);
+  await post(client, '/api/accounts', {account:'resume'+key,password:'private-test-password'});
+  const {id} = await post(client, '/api/projects', {name:'值班组'});
+  const root = '/api/projects/'+id;
+  await post(client, root+'/documents', {filename:'排班.md',text:'值班安排在周六。'});
+  await post(client, root+'/repository', {repository:'team/collab'});
+  await post(client, root+'/connection', {token:'full-'+key});
+  const question = '值班安排写了什么？'+key;
+  const fault='http://127.0.0.1:18082/history-outage';
+  await client.put(fault,{data:{question}});
+  try {
+    const paused=await post(client, root+'/questions',{question});
+    expect(paused.run.status).toBe('paused');
+    expect(paused.answer).toContain('周六');
+    expect(paused.citations[0].sha).toBe('v1');
+    await page.goto('/projects.html?project='+id);
+    await page.getByRole('link',{name:question}).click();
+    await expect(page.getByRole('article')).toContainText('模型');
+    await expect(page.getByRole('article')).toContainText('周六');
+    await client.delete(fault,{data:{question}});
+    await page.getByRole('button',{name:'继续',exact:true}).click();
+    await expect(page.getByRole('button',{name:'继续',exact:true})).toHaveCount(0);
+    const url=root+'/conversations/'+paused.id;
+    const done=await post(client,url+'/resume',{});
+    expect(done.id).toBe(paused.id);
+    expect(done.run.status).toBe('complete');
+    expect(done.answer).toContain('周六');
+    expect(done.citations).toEqual(paused.citations);
+  } finally {await client.delete(fault,{data:{question}});}
+});
+
+test('模型重试消耗共享额度，等待后自动完成；Redis 故障时保留已查原文',async({browser},info)=>{
+  test.setTimeout(120000);
+  const redisPort=18176;
+  const member=await browser.newContext({baseURL:'http://127.0.0.1:18175'});
+  const client=member.request, page=await member.newPage();
+  const app=startApp(18175,redisPort);
+  let redis=startRedis(redisPort);
+  try {
+    await expect.poll(async()=>(await client.get('/projects.html').catch(()=>null))?.status(),{timeout:20000}).toBe(200);
+    const key=randomUUID().slice(0,8);
+    await post(client,'/api/accounts',{account:'quota'+key,password:'private-test-password'});
+    const {id}=await post(client,'/api/projects',{name:'额度窗口'}),root='/api/projects/'+id;
+    await post(client,root+'/documents',{filename:'排班.md',text:'值班安排在周六。'});
+    await post(client,root+'/repository',{repository:'team/collab'});
+    await post(client,root+'/connection',{token:'full-'+key});
+    const question='值班安排写了什么？'+key;
+    const ask=q=>post(client,root+'/questions',{question:q});
+    const fault='http://127.0.0.1:18082/history-outage';
+    await client.put(fault,{data:{question}});
+    const [failed,first]=await Promise.all([ask(question),ask(question+'一')]);
+    expect(failed.run).toMatchObject({status:'paused',calls:2});
+    expect(first.run).toMatchObject({status:'complete',calls:1});
+    await client.delete(fault,{data:{question}});
+    await Promise.all([ask(question+'二'),ask(question+'三')]);
+    const sixth=await ask(question+'四');
+    expect(sixth.run).toMatchObject({status:'waiting',calls:0});
+    await page.goto('/projects.html?project='+id+'&conversation='+sixth.id);
+    await expect(page.getByRole('article')).toContainText('等待');
+    await expect.poll(async()=>(await (await client.get(root+'/conversations/'+sixth.id)).json()).run.status,{timeout:35000}).toBe('complete');
+    const done=await (await client.get(root+'/conversations/'+sixth.id)).json();
+    expect(done.run.calls).toBe(1);expect(done.run.waitMs).toBeGreaterThan(0);
+    await expect(page.getByRole('article')).not.toContainText('等待共享模型额度');
+    await stop(redis);
+    const paused=await ask(question);
+    expect(paused.run).toMatchObject({status:'paused',calls:0});
+    expect(paused.run.reason).toContain('Redis');expect(paused.answer).toContain('周六');
+    const fallback=await (await client.get(root+'/search',{params:{q:'值班安排'}})).json();
+    expect(fallback.hits[0].passage).toContain('周六');
+    expect(fallback.metrics).toMatchObject({hit:false,searches:1});
+    redis=startRedis(redisPort);
+    await page.goto('/projects.html?project='+id+'&conversation='+paused.id);
+    await page.getByRole('button',{name:'继续',exact:true}).click();
+    await expect(page.getByRole('button',{name:'继续',exact:true})).toHaveCount(0);
+    expect((await (await client.get(root+'/conversations/'+paused.id)).json()).run.status).toBe('complete');
+    await info.attach('共享额度',{body:JSON.stringify([failed.run,first.run,sixth.run,done.run,paused.run]),contentType:'application/json'});
+  } finally {await stop(redis);await stop(app);await member.close();}
+});
+
+test('相同检索逐次比较关闭和开启缓存的检索次数、耗时与版本引用',async({page},info)=>{
+  const client=page.request,id=randomUUID().slice(0,8);
+  await post(client,'/api/accounts',{account:'cache'+id,password:'private-test-password'});
+  const project=await post(client,'/api/projects',{name:'检索回放'}),root='/api/projects/'+project.id;
+  await post(client,root+'/documents',{filename:'排班.md',text:'值班安排在周六。'});
+  const question='值班安排写了什么？';
+  const search=async(cache)=> {
+    const response=await client.get(root+'/search',{params:{q:question,cache}});
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const plain=[await search(false),await search(false)],cached=[await search(true),await search(true)];
+  for(const found of [...plain,...cached]) expect(found.hits).toEqual(plain[0].hits);
+  expect(plain.map(r=>r.metrics.searches)).toEqual([1,1]);
+  expect(cached.map(r=>r.metrics.searches)).toEqual([1,0]);
+  expect(cached.map(r=>r.metrics.hit)).toEqual([false,true]);
+  const api=await post(client,root+'/questions',{question});
+  await page.goto('/projects.html?project='+project.id);
+  await page.getByLabel('你的问题').fill(question);
+  await page.getByRole('button',{name:'发送问题'}).click();
+  await expect(page.getByRole('article')).toContainText(api.answer);
+  await page.getByRole('link',{name:/排班.md/}).click();
+  await expect(page.getByRole('blockquote')).toHaveText(api.citations[0].quote);
+  await post(client,root+'/index/rebuild',{});
+  expect((await search(true)).metrics.hit).toBe(false);
+  const summary=rows=>({searches:rows.reduce((n,r)=>n+r.metrics.searches,0),
+    hitRate:rows.filter(r=>r.metrics.hit).length/rows.length,micros:rows.map(r=>r.metrics.micros)});
+  await info.attach('重复检索对照',{body:JSON.stringify({off:summary(plain),on:summary(cached)}),contentType:'application/json'});
+});
+
+test('服务重启后从检查点重领，预算暂停与重复继续保留唯一事件和引用',async({browser},info)=>{
+  test.setTimeout(75000);
+  const key=randomUUID().slice(0,8), question='财务核对暗号写了什么？'+key;
+  const credentials={account:'restart'+key,password:'private-test-password'};
+  const member=await browser.newContext({baseURL:'http://127.0.0.1:18175'});
+  const client=member.request,page=await member.newPage();
+  const file=info.outputPath('checkpoint').replaceAll('\\','/');
+  const db=process.env.DELIVERY_RUNTIME_TEST_JDBC_URL || 'jdbc:h2:file:'+file+';MODE=PostgreSQL;WRITE_DELAY=0';
+  const settings={MANUAL_MODEL_KEY:'restart-only',DELIVERY_INQUIRY_LEASE_MS:'3000',DELIVERY_JDBC_URL:db};
+  const ready=()=>expect.poll(async()=>(await client.get('/projects.html').catch(()=>null))?.status(),{timeout:20000}).toBe(200);
+  let app=startApp(18175,18174,settings);
+  const hold='http://127.0.0.1:18082/hold-history';
+  try {
+    await ready();
+    await post(client,'/api/accounts',credentials);
+    const {id}=await post(client,'/api/projects',{name:'重启演练'}),root='/api/projects/'+id;
+    await post(client,root+'/repository',{repository:'team/collab'});
+    await post(client,root+'/connection',{token:'full-'+key});
+    await client.put(hold,{data:{question}});
+    const pending=client.post(root+'/questions',{data:{question}}).catch(()=>null);
+    let url;
+    await expect.poll(async()=>{
+      const entries=await (await client.get(root+'/conversations')).json();
+      if(!entries.length) return;
+      url=root+'/conversations/'+entries[0].id;
+      const chat=await (await client.get(url)).json();
+      return chat.run.calls===1 && chat.answer.includes('银杏');
+    }).toBe(true);
+    await stop(app);await pending;
+    await client.delete(hold,{data:{question}});
+    app=startApp(18175,18174,{...settings,DELIVERY_INQUIRY_STEP_BUDGET:'1'});
+    await ready();await post(client,'/api/account-session',credentials);
+    const paused=await (await client.get(url)).json();
+    expect(paused.run).toMatchObject({status:'paused',completed:['已检索可读原文']});
+    expect(paused.run.reason).toContain('租约');
+    await page.goto('/projects.html?project='+id);
+    await page.getByRole('link',{name:question}).click();
+    await expect(page.getByRole('article')).toContainText('银杏');
+    // A different access scope applies before the next evidence read.
+    await client.delete(root+'/connection');
+    expect((await client.get(paused.citations[0].href)).status()).toBe(404);
+    await page.getByRole('button',{name:'继续',exact:true}).click();
+    await expect(page.getByRole('article')).toContainText('预算');
+    await expect(page.getByRole('article')).not.toContainText('银杏');
+    const both=await Promise.all([post(client,url+'/resume',{}),post(client,url+'/resume',{})]);
+    expect(both.every(c=>c.id===paused.id)).toBe(true);
+    const done=await (await client.get(url)).json();
+    expect(done.run.status).toBe('complete');
+    expect(done.run.completed).toEqual(['已检索可读原文','已核对问题范围','已核验回答及引用']);
+    expect(done.citations).toEqual([]);
+    expect(done.run.calls).toBe(1);
+  } finally {
+    await client.delete(hold,{data:{question}});await stop(app);await member.close();
+  }
+});

@@ -21,9 +21,16 @@ class DecisionInquiry {
     private final ObjectMapper json;
     private final String python;
     private final String script;
+    private final Map<String,String> quota;
 
     DecisionInquiry(ReplayStore store, ObjectMapper json, @Value("${delivery.python:python}") String python,
-                    @Value("${delivery.agent:agent/decision.py}") String script) {
+                    @Value("${delivery.agent:agent/decision.py}") String script,
+                    @Value("${delivery.redis-url:redis://127.0.0.1:6379/0}") String redis,
+                    @Value("${delivery.model-limit:60}") int limit,
+                    @Value("${delivery.model-window-ms:60000}") int window) {
+        if(limit<1 || window<1) throw new IllegalArgumentException("Model quota and window must be positive");
+        this.quota=Map.of("DELIVERY_REDIS_URL",redis,"DELIVERY_MODEL_LIMIT",Integer.toString(limit),
+            "DELIVERY_MODEL_WINDOW_MS",Integer.toString(window));
         this.store = store;
         this.json = json;
         this.python = python;
@@ -49,6 +56,7 @@ class DecisionInquiry {
         builder.environment().keySet().removeIf(k -> !Set.of("PATH","SYSTEMROOT","WINDIR","TEMP","TMP",
             "HOME","USERPROFILE","LOCALAPPDATA","APPDATA","SSL_CERT_FILE","HTTPS_PROXY","HTTP_PROXY","NO_PROXY",
             "MANUAL_MODEL_URL","MANUAL_MODEL_KEY","MANUAL_MODEL_NAME").contains(k.toUpperCase(Locale.ROOT)));
+        builder.environment().putAll(quota);
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         return builder;
     }
@@ -56,17 +64,37 @@ class DecisionInquiry {
     record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope) {
         Investigation(Plan plan,ApprovalHistory.Answer answer) {this(plan,answer,ProjectEvidence.Scope.ALL);}
     }
-    Investigation investigate(String question,java.util.function.Function<Plan,ApprovalHistory.Answer> readEvidence) {
+    static class WorkerStop extends RuntimeException {
+        final long delay;
+        final int retries;
+        WorkerStop(String reason,long delay,int retries) {super(reason);this.delay=delay;this.retries=retries;}
+    }
+    Investigation investigate(String question,int retries,java.util.function.IntConsumer charge,java.util.function.Function<Plan,ApprovalHistory.Answer> readEvidence) {
         Process process=null;
         try {
             process=workerBuilder().start();
             var active=process;
             CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
             try(var writer=process.outputWriter(StandardCharsets.UTF_8); var reader=process.inputReader(StandardCharsets.UTF_8)) {
-                send(writer,Map.of("question",question,"projectHistory",true));
-                var line=reader.readLine();
-                if(line!=null) {
+                send(writer,Map.of("question",question,"projectHistory",true,"modelRetries",retries));
+                String line;
+                while((line=reader.readLine())!=null) {
                     var call=json.readTree(line);
+                    if("model-call".equals(call.path("event").asText())) {
+                        charge.accept(call.required("attempt").asInt());
+                        send(writer,Map.of("accepted",true));
+                        continue;
+                    }
+                    if(call.has("failure")) {
+                        String reason=switch(call.path("failure").asText()) {
+                            case "quota-wait" -> "等待共享模型额度";
+                            case "quota-unavailable" -> "Redis 暂时不可用，无法取得共享模型额度";
+                            case "model-timeout" -> "模型调用超时";
+                            default -> "模型暂时不可用";
+                        };
+                        throw new WorkerStop(reason,call.path("failure").asText().equals("quota-wait")?
+                            Math.max(1,call.path("retryAfterMs").asLong()):0,call.path("retries").asInt());
+                    }
                     var result=call.path("plan");
                     if(call.path("tool").asText().equals("approval-history") && result.hasNonNull("topic") &&
                         Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
@@ -77,11 +105,12 @@ class DecisionInquiry {
                         var completed=reader.readLine();
                         if(completed!=null && result.equals(json.readTree(completed).path("result"))) return new Investigation(plan,answer);
                     }
+                    break;
                 }
             }
         } catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
         finally {if(process!=null && process.isAlive()) process.destroyForcibly();}
-        throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"问答模型暂时不可用");
+        throw new WorkerStop("工作进程中断",0,0);
     }
     Turn ask(String member, Snapshot snapshot, String question, Turn previous) {
         var trace = new Trace();
@@ -102,9 +131,13 @@ class DecisionInquiry {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     JsonNode message = json.readTree(line);
+                    if ("model-call".equals(message.path("event").asText())) {
+                        send(writer,Map.of("accepted",true));
+                        continue;
+                    }
                     if (message.has("failure")) {
                         String reason = message.path("failure").asText();
-                        if (!Set.of("model-timeout","model-unavailable","model-configuration","model-response").contains(reason))
+                        if (!Set.of("model-timeout","model-unavailable","model-configuration","model-response","quota-unavailable").contains(reason))
                             reason = "interrupted";
                         return interrupted(question, snapshot, trace, reason);
                     }

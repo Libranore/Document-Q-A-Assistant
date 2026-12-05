@@ -31,6 +31,18 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 - 项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。当前检索结合关键词、业务别名与 256 维散列向量的余弦相似度。返回的检索配置、版本、命中数及原文位置可用于回放比较。
 - 自动化验收使用两个独立应用端口覆盖单人与多人模式。可将 `DELIVERY_TEST_JDBC_URL` 指向专用 PostgreSQL，另用 `MIGRATION_TEST_JDBC_URL` 指向一个空的迁移测试库，数据库账号均沿用 `DELIVERY_TEST_DB_USER` 和 `DELIVERY_TEST_DB_PASSWORD`。运行 `npm test` 即可复验。
 
+## 中断恢复、共享模型额度与检索缓存
+
+项目页「个人问答」列出本人待继续的问题。打开后可查看已核验原文、待查事项和中断原因。点击「继续」会按本人当前权限恢复同一会话。API 可用 `GET /conversations` 找回未完成的问题，再用 `POST /conversations/{id}/resume` 恢复。回答中的 `run` 包含状态、已完成步骤、待查事项、模型调用次数和累计额度等待毫秒数。
+
+启动多人服务前，准备 Redis，并令所有 Worker 与 Java 指向同一个 `DELIVERY_REDIS_URL`（默认 `redis://127.0.0.1:6379/0`）。同一模型接口和凭据共享 `DELIVERY_MODEL_LIMIT` 次额度，窗口为 `DELIVERY_MODEL_WINDOW_MS` 毫秒，默认每 60 秒 60 次。每次模型重试单独申请额度。窗口已满的项目问答会自动等待并继续。Redis 连续三次不可用时，模型步骤暂停，项目检索仍可使用 PostgreSQL。
+
+`DELIVERY_INQUIRY_STEP_BUDGET` 设置每次执行允许完成的步骤数，默认 3。`DELIVERY_INQUIRY_LEASE_MS` 默认 90000 毫秒，服务失联且租约过期后可重领。检查点和引用持久化在项目数据库中。
+
+相同检索可复用 90 秒内的候选位置。检索响应的 `metrics` 报告本次是否命中、执行混合检索的次数及该阶段耗时（微秒）。用 `GET /search?q=...&cache=false` 对照同一工作负载，或用 `DELIVERY_SEARCH_CACHE=false` 关闭整个实例的检索缓存。
+
+回归测试需要可执行的 `redis-server`，可以用 `REDIS_SERVER` 指定绝对路径。Playwright 会启动独立的临时 Redis。运行 `npx playwright test tests/inquiry-runtime.spec.mjs` 验证中断、续查、额度和缓存。设置 `DELIVERY_RUNTIME_TEST_JDBC_URL` 可让故障演练服务使用独立的 PostgreSQL 测试库，账号与其他 PostgreSQL 用例相同。
+
 ## 支付项目决定查证（02、03）
 
 从首页进入「项目决定查证」。这里使用人工编写的 GitLab 历史回放样本。评审成员可读取正式环境和沙箱，沙箱成员只能读取沙箱。每次提问都由 Python 的 LangGraph 工作流调用对话模型识别所问的决定、环境和是否需要补查理由。Java 根据登录会话限定工具可读范围，按文档版本核验原文、审批规则和批准人数，保存回答、引用和运行记录。

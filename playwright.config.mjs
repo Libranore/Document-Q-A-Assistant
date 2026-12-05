@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 const port = 18081;
 const teamPort = 18085;
-const teamTests = /(?:private-projects|project-evidence|legacy-import|delivery)\.spec\.mjs$/;
+const teamTests = /(?:inquiry-runtime|private-projects|project-evidence|legacy-import|delivery)\.spec\.mjs$/;
 const jar = process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar';
 export default defineConfig({
   testDir: './tests',
@@ -12,6 +12,8 @@ export default defineConfig({
     launchOptions: { executablePath: process.env.CHROME_PATH },
   },
   webServer: [{
+    command:'node tests/redis-server.mjs 18174', port:18174,
+  }, {
     command: 'node tests/gitlab-server.mjs',
     url: 'http://127.0.0.1:18173/health',
   }, {
@@ -33,6 +35,8 @@ export default defineConfig({
     command: 'java -jar "'+jar+'"',url:'http://127.0.0.1:'+teamPort+'/projects.html',timeout:30000,
     env: {
       SERVER_PORT:String(teamPort),
+      DELIVERY_MODEL_LIMIT:'1000',
+      DELIVERY_REDIS_URL:'redis://127.0.0.1:18174/0',
       DELIVERY_GITLAB_URL: 'http://127.0.0.1:18173',
       DELIVERY_SYNC_PERIOD_MS: '3000',
       DELIVERY_TOKEN_KEY: Buffer.alloc(32, 47).toString('base64'),

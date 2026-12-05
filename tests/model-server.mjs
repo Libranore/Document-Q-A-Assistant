@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
 
+const historyOutages = new Set();
+const heldQuestions = new Map();
 let releaseVersionAnswer;
 createServer(async (request, response) => {
   if (request.url === '/health') return response.end('OK');
@@ -10,8 +12,23 @@ createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
+  if (request.url === '/hold-history') {
+    if(request.method==='PUT') heldQuestions.set(payload.question,[]);
+    else {
+      for(const release of heldQuestions.get(payload.question) || []) release();
+      heldQuestions.delete(payload.question);
+    }
+    return response.end();
+  }
+  if (request.url === '/history-outage') {
+    if (request.method === 'PUT') historyOutages.add(payload.question);
+    else historyOutages.delete(payload.question);
+    return response.end();
+  }
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
   if (input.task === 'project-history') {
+    if(heldQuestions.has(input.question)) await new Promise(resolve=>heldQuestions.get(input.question).push(resolve));
+    if (historyOutages.has(input.question)) return response.writeHead(503).end();
     const plan={topic:input.question,scope:/沙箱/.test(input.question)?'沙箱':/正式|生产/.test(input.question)?'正式环境':'',
       intent:/最新代码|新增代码|最新提交/.test(input.question)?'code':'decision'};
     response.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content:JSON.stringify(plan)}}]}));

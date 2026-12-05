@@ -66,7 +66,30 @@ function showChat(chat) {
     const paragraph=citation.quote && paragraphs.find(p=>p.textContent.includes(citation.quote));
     (paragraph || article).append(node('br',''),a);
   }
+  if(chat.run && (chat.run.calls || chat.run.waitMs || chat.run.status==='waiting'))
+    article.append(node('p','模型调用 '+chat.run.calls+' 次 · 等待 '+(chat.run.waitMs/1000).toFixed(1)+' 秒'));
+  if(chat.run && chat.run.status!=='complete') {
+    if(['running','waiting'].includes(chat.run.status)) setTimeout(async()=>{
+      if(article.isConnected) {
+        try {showChat(await api(path+'/conversations/'+chat.id));await unfinished();} catch(error) {fail(error);}
+      }
+    },1500);
+    if(chat.run.completed.length) article.append(node('p',chat.run.completed.join(' · ')));
+    article.append(node('p',[chat.run.reason,'待查事项：'+chat.run.pending].filter(Boolean).join(' · ')));
+    if(chat.run.status==='paused') article.append(button('继续',async()=>{
+      showChat(await api(path+'/conversations/'+chat.id+'/resume','POST',{}));
+      await unfinished();
+    }));
+  }
   return article;
+}
+async function unfinished() {
+  const entries=await api(path+'/conversations');
+  $('unfinished').replaceChildren(...entries.map(entry=>{
+    const link=node('a',entry.question);
+    link.href='/projects.html?'+new URLSearchParams({project:id,conversation:entry.id});
+    const item=node('li','');item.append(link);return item;
+  }));
 }
 async function start() {
   try { account=(await api('/api/account-session')).account; }
@@ -87,7 +110,7 @@ async function start() {
   }
   if(params.has('conversation')) showChat(await api(path+'/conversations/'+encodeURIComponent(params.get('conversation'))));
   $('title').textContent=project.name; $('project').hidden=false;
-  await connection(); await library(); await businessList(project.creator===account); $('link').hidden=project.creator!==account;
+  await unfinished(); await connection(); await library(); await businessList(project.creator===account); $('link').hidden=project.creator!==account;
   if(project.creator===account) { await members(); $('owner').hidden=false; }
 }
 form('auth',async(data,submitter)=>{

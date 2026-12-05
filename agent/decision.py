@@ -1,5 +1,9 @@
 """One bounded decision inquiry. Evidence is accessible only through Java's run-bound pipe."""
+import hashlib
 import json
+import time
+
+import redis
 import os
 import sys
 from urllib.error import HTTPError, URLError
@@ -36,7 +40,49 @@ class Inquiry(TypedDict, total=False):
     sources: list[str]
 
 
-def model_plan(instruction, task, state):
+class QuotaWait(Exception):
+    def __init__(self, delay_ms):
+        self.delay_ms = delay_ms
+        self.retries = 0
+
+
+class QuotaUnavailable(Exception):
+    pass
+
+
+# Grant and expiry are one Redis operation, including the first call in a window.
+RESERVE = """
+local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+if used >= tonumber(ARGV[1]) then return redis.call('PTTL', KEYS[1]) end
+if redis.call('INCR', KEYS[1]) == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return -1
+"""
+
+
+def reserve():
+    limit = int(os.environ.get("DELIVERY_MODEL_LIMIT", "60"))
+    window = int(os.environ.get("DELIVERY_MODEL_WINDOW_MS", "60000"))
+    if limit < 1 or window < 1:
+        raise QuotaUnavailable()
+    provider = os.environ["MANUAL_MODEL_URL"] + "\0" + os.environ["MANUAL_MODEL_KEY"]
+    key = "delivery:model:" + hashlib.sha256(provider.encode()).hexdigest()
+    url = os.environ.get("DELIVERY_REDIS_URL", "redis://127.0.0.1:6379/0")
+    for attempt in range(3):
+        try:
+            with redis.Redis.from_url(url, socket_connect_timeout=.3, socket_timeout=.3) as client:
+                delay = client.eval(RESERVE, 1, key, limit, window)
+            if delay >= 0:
+                raise QuotaWait(max(1, delay))
+            if delay != -1:
+                raise QuotaUnavailable()
+            return
+        except redis.RedisError:
+            if attempt == 2:
+                raise QuotaUnavailable()
+            time.sleep(.1 * (attempt + 1))
+
+
+def model_plan(instruction, task, state, retries=0):
     payload = dict(model=os.environ["MANUAL_MODEL_NAME"], messages=[
         dict(role="system", content=instruction),
         dict(role="user", content=json.dumps(dict(task=task, **state), ensure_ascii=False)),
@@ -44,8 +90,27 @@ def model_plan(instruction, task, state):
     request = Request(os.environ["MANUAL_MODEL_URL"], json.dumps(payload).encode(), headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["MANUAL_MODEL_KEY"]
     })
-    with urlopen(request, timeout=20) as response:
-        message = json.load(response)["choices"][0]["message"]["content"].strip()
+    for attempt in range(retries, 2):
+        while True:
+            try:
+                reserve()
+                break
+            except QuotaWait as wait:
+                if task == "project-history":
+                    wait.retries = attempt
+                    raise
+                time.sleep(wait.delay_ms / 1000)
+        send({"event": "model-call", "attempt": attempt})
+        if receive() != {"accepted": True}:
+            raise ValueError("expired inquiry")
+        try:
+            with urlopen(request, timeout=20) as response:
+                message = json.load(response)["choices"][0]["message"]["content"].strip()
+            break
+        except HTTPError as error:
+            if attempt or error.code not in (429, 502, 503, 504):
+                raise
+
     if message.startswith("```") and message.endswith("```"):
         message = message.split("\n", 1)[1][:-3]
     return json.loads(message)
@@ -93,13 +158,14 @@ def investigate_reason(state: Inquiry):
 def main():
     initial = receive()
     if initial.pop("projectHistory", False):
+        retries = initial.pop("modelRetries", 0)
         def choose(state):
             instruction = (
                 '只输出形如 {"topic":"支付失败重试次数","scope":"正式环境","intent":"decision"} 的 JSON 对象。'
                 "topic 必须是字符串。为研发项目文档历史查询提取检索词，"
                 "不得添加用户没有提到的具体做法或次数。scope 为明确指定的环境（正式环境、沙箱或空字符串），"
                 "intent 为 code（所问提交或代码是否被审阅）或 decision（文档是否获批）。")
-            result = model_plan(instruction, "project-history", state)
+            result = model_plan(instruction, "project-history", state, retries)
             if result.get("intent") not in ("code", "decision") or result.get("scope") not in ("", "正式环境", "沙箱"):
                 raise ValueError("invalid history plan")
             if not isinstance(result.get("topic"), str):
@@ -137,6 +203,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except QuotaWait as wait:
+        send({"failure": "quota-wait", "retryAfterMs": wait.delay_ms, "retries": wait.retries})
+    except QuotaUnavailable:
+        send({"failure": "quota-unavailable"})
     except TimeoutError:
         send({"failure": "model-timeout"})
     except HTTPError:
