@@ -65,3 +65,12 @@ create table if not exists delivery_business (
  project varchar(36) references delivery_project, module varchar(255), name varchar(120) not null, excluded boolean not null,
  primary key(project,module)
 );
+
+create table if not exists delivery_personal_citation (
+ chat varchar(36) references delivery_chat, version_id uuid references manual_version, primary key(chat,version_id)
+);
+create table if not exists delivery_issue_version (
+ project varchar(36) references delivery_project, account varchar(64) references delivery_account, repository varchar(540),
+ iid integer, object_id varchar(80), revision varchar(64), occurred timestamp with time zone not null, title text not null, body text not null,
+ primary key(project,account,repository,iid,object_id,revision,occurred)
+);

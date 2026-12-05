@@ -10,14 +10,17 @@ export const cases=[
    text:'# 正式环境\n\n本修订替代 maintenance 分支原 3 次规则，支付失败后最多重试 4 次。',modules:['payments']},
 ];
 const note=(id,day,body)=>({id,created_at:day+'T09:00:00Z',body,system:false,author:{username:'lead'}});
-const notes=[note(71,'2026-03-03','暂缓开发，等待发布排期。'),note(72,'2026-03-06','现恢复开发。')];
+const edits=new Map();
+const notes=[note(71,'2026-03-03','暂缓开发，等待发布排期。'),note(72,'2026-03-06','此前要求暂缓开发，现恢复开发。')];
 export function teamCase(req,url,token,send) {
+  if(url.pathname==='/edit-issue' && req.method==='POST') {edits.set(url.searchParams.get('token'),new Date().toISOString());send({});return true;}
   const root='/api/v4/projects/team/collab';
   const path=decodeURIComponent(url.pathname);
   if(!path.startsWith(root)) return false;
   const p=path.slice(root.length), limited=token.startsWith('limited');
   const visible=cases.filter(c=>!limited || c.iid===2);
   const issue={iid:41,title:'扣款异常处理',description:'财务核对暗号为银杏。',updated_at:'2026-03-01T01:00:00Z'};
+  if(edits.has(token)) {issue.description='财务核对暗号为白杨。';issue.updated_at=edits.get(token);}
   if(p==='') send({path_with_namespace:'team/collab'});
   else if(p==='/issues') send(limited?[]:[issue]);
   else if(p==='/issues/41') send(limited?{}:issue,limited?404:200);

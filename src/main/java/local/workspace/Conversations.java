@@ -44,6 +44,10 @@ class Conversations {
 
     boolean protectsVersion(UUID manualId, int number) {
         // Only inspect turns mentioning this manual. Versionless events were written against v1.
+        if(scope.multiUser() && db.sql("""
+            select count(*) from delivery_personal_citation c join manual_version v on c.version_id=v.id
+            where v.project_id=? and v.version_number=?
+            """).params(manualId,number).query(Integer.class).single()>0) return true;
         String id = manualId.toString();
         return db.sql("select events,status from conversation_turn where position(? in events)>0").param(id)
                 .query(rs -> {

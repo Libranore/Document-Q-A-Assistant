@@ -3,6 +3,7 @@ package local.workspace.delivery;
 import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.*;
+import local.workspace.ManualMarkdown;
 import java.util.*;
 import java.util.regex.Pattern;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -59,11 +60,21 @@ class ProjectQuestions {
         var sources=evidence.sources(id,account,at,null);
         var docs=evidence.scoped(id,sources,scope);
         var plan=new DecisionInquiry.Plan("",EvidenceSearch.environment(input.question),"decision");
-        var result=sources.online()?inquiry.investigate(input.question,p->history.answer(input.question,p,search.rank(input.question,p,docs))):
-            new DecisionInquiry.Investigation(plan,history.answer(input.question,plan,search.rank(input.question,plan,docs)));
+        var result=sources.online()?inquiry.investigate(input.question,p->history.answer(input.question,p,search.rank(input.question,p,docs,scope),at)):
+            new DecisionInquiry.Investigation(plan,history.answer(input.question,plan,search.rank(input.question,plan,docs,scope),at));
         var saved=new DecisionInquiry.Investigation(result.plan(),result.answer(),scope);
         projects.require(id,account);
-        data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,at.toString(),sync.encode(saved));
+        data.tx.executeWithoutResult(tx->{
+            data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,at.toString(),sync.encode(saved));
+            for(var ref:result.answer().citations().stream().filter(r->r.kind()==SourceKind.PERSONAL).distinct()
+                    .sorted(Comparator.comparing(Reference::blob)).toList()) {
+                UUID manual=UUID.fromString(ref.blob());
+                data.db.queryForObject("select id from project_manual where id=? and owner=? for update",UUID.class,manual,account);
+                var versions=data.db.queryForList("select id from manual_version where project_id=? and version_number=?",UUID.class,manual,ref.sourceNumber());
+                if(versions.isEmpty()) throw new ResponseStatusException(CONFLICT);
+                data.db.update("insert into delivery_personal_citation values(?,?) on conflict do nothing",key,versions.get(0));
+            }
+        });
         return conversation(id,key,request);
     }
     record Match(String path,String version,String passage,String href,double score,String business) {}
@@ -84,7 +95,8 @@ class ProjectQuestions {
         var matches=hits.stream().map(hit->{
             var doc=hit.document();var ref=doc.ref();
             String href="/api/projects/"+id+"/evidence/"+identity(ref)+"?start="+ref.start()+"&end="+ref.end();
-            if(ProjectEvidence.local(ref)) href+="&origin="+ref.repository()+"&document="+ref.blob()+"&version="+ref.mr();
+            if(ProjectEvidence.local(ref)) href+="&origin="+ref.repository()+"&document="+ref.blob()+"&version="+ref.sourceNumber();
+            if(ProjectEvidence.ticket(ref)) href+="&origin=issue&version="+ref.sourceNumber()+"&revision="+ref.sha();
             return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc));
         }).toList();
         return new Results(EvidenceSearch.CONFIG,scope.label()+" · "+sources.visibility(),docs.size(),hits.size(),matches);
@@ -95,12 +107,15 @@ class ProjectQuestions {
     }
     @GetMapping("/evidence/{digest}")
     Evidence direct(@PathVariable String id,@PathVariable String digest,@RequestParam int start,@RequestParam int end,@RequestParam(required=false) String origin,
-                    @RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,HttpServletRequest request) {
+                    @RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,@RequestParam(required=false) String revision,HttpServletRequest request) {
         String account=Accounts.current(request);
         Reference pinned=null;
-        if(origin!=null) {
+        if("issue".equals(origin)) {
+            if(version==null || version<=0 || revision==null || !revision.matches("[a-f0-9]{64}")) throw new ResponseStatusException(BAD_REQUEST);
+            pinned=Reference.issue("",version,revision,"",null);
+        } else if(origin!=null) {
             if(!Set.of("shared","personal").contains(origin) || document==null || version==null) throw new ResponseStatusException(BAD_REQUEST);
-            pinned=new Reference(origin,version,"","",document.toString(),null);
+            pinned=Reference.manual(origin.equals("personal")?SourceKind.PERSONAL:SourceKind.SHARED,document.toString(),version,"",null);
         }
         var docs=evidence.sources(id,account,Instant.now(),pinned).documents();
         var doc=docs.stream().filter(d->identity(d.ref()).equals(digest)).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
@@ -117,7 +132,7 @@ class ProjectQuestions {
     @GetMapping("/businesses")
     List<ProjectEvidence.Business> businesses(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
-        var visible=evidence.businesses(id,account,evidence.sources(id,account,Instant.now(),null));
+        var visible=evidence.businesses(id,evidence.sources(id,account,Instant.now(),null));
         return projects.require(id,account).creator().equals(account)?visible:visible.stream().filter(b->!b.excluded()).toList();
     }
     record Decision(Document document,String status,String business) {}
@@ -172,7 +187,9 @@ class ProjectQuestions {
         }
         String text=original.text();
         if(!original.citations().isEmpty()) {
-            var checked=history.answer(saved.question,saved.result.plan(),search.rank(saved.question,saved.result.plan(),evidence.scoped(id,new ProjectEvidence.Sources(readable,sources.online()),scope)));
+            var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
+            var hits=search.rank(saved.question,saved.result.plan(),evidence.scoped(id,stillVisible,scope),scope);
+            var checked=history.answer(saved.question,saved.result.plan(),hits,saved.cutoff);
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
                 text=checked.text();
@@ -193,13 +210,10 @@ class ProjectQuestions {
         }
         if(ref.start()==null || ref.end()==null) return doc;
         if(ref.start()<0 || ref.end()<=ref.start() || ref.end()>doc.text().length()) throw new ResponseStatusException(NOT_FOUND);
-        var headings=new TreeMap<Integer,String>();
-        doc.text().substring(0,ref.start()).lines().map(String::strip).filter(line->line.startsWith("#")).forEach(line->{
-            int level=0;while(level<line.length() && line.charAt(level)=='#') level++;
-            headings.tailMap(level).clear();headings.put(level,line.substring(level).strip());
-        });
+        String heading=ManualMarkdown.evidenceLines(doc.text()).stream().filter(line->line.start()<=ref.start() && line.end()>ref.start())
+            .map(ManualMarkdown.EvidenceLine::heading).findFirst().orElse("");
         return new Document(ref,doc.text().substring(ref.start(),ref.end()),doc.reviews(),doc.fileUrl(),doc.mrUrl(),
-            doc.context().passage(ref.start()),String.join(" / ",headings.values()));
+            doc.context().passage(ref.start()),heading);
     }
     @GetMapping("/conversations/{key}/evidence/{index}")
     Evidence evidence(@PathVariable String id,@PathVariable String key,@PathVariable int index,@RequestParam(defaultValue="false") boolean expand,HttpServletRequest request) {

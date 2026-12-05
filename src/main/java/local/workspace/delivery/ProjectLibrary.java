@@ -107,11 +107,11 @@ class ProjectLibrary {
             join delivery_document_version v on v.document=d.id where d.project=? and v.published<=?
             """;
         var args=new ArrayList<Object>(List.of(project,java.sql.Timestamp.from(at)));
-        if(pinned!=null) {query+=" and d.id=? and v.number=?";args.add(pinned.blob());args.add(pinned.mr());}
+        if(pinned!=null) {query+=" and d.id=? and v.number=?";args.add(pinned.blob());args.add(pinned.sourceNumber());}
         else {query+=" and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and w.published<=?)";args.add(java.sql.Timestamp.from(at));}
         return data.db.query(query,(r,i)->{
-            var ref=new Reference("shared",r.getInt(3),"v"+r.getInt(3),r.getString(2),r.getString(1),r.getTimestamp(5).toInstant());
-            return new Document(ref,r.getString(4),List.of(),"/api/projects/"+project+"/documents/"+ref.blob()+"/versions/"+ref.mr(),"");
+            var ref=Reference.manual(SourceKind.SHARED,r.getString(1),r.getInt(3),r.getString(2),r.getTimestamp(5).toInstant());
+            return new Document(ref,r.getString(4),List.of(),"/api/projects/"+project+"/documents/"+ref.blob()+"/versions/"+ref.sourceNumber(),"");
         },args.toArray());
     }
     List<Document> personal(String account,Instant at,Reference pinned) {
@@ -120,19 +120,19 @@ class ProjectLibrary {
             " and p.id=? and v.version_number=?";
         var args=new ArrayList<Object>(List.of(account,java.sql.Timestamp.from(at)));
         if(pinned==null) args.add(java.sql.Timestamp.from(at));
-        else {args.add(UUID.fromString(pinned.blob()));args.add(pinned.mr());}
+        else {args.add(UUID.fromString(pinned.blob()));args.add(pinned.sourceNumber());}
         return data.db.query("""
             select p.id,v.filename,v.version_number,v.source_text,v.received_at from project_manual p
             join manual_version v on v.project_id=p.id where p.owner=? and v.status='READY' and v.received_at<=?
             """+condition,(r,i)->{
-                var ref=new Reference("personal",r.getInt(3),"v"+r.getInt(3),r.getString(2),r.getString(1),r.getTimestamp(5).toInstant());
+                var ref=Reference.manual(SourceKind.PERSONAL,r.getString(1),r.getInt(3),r.getString(2),r.getTimestamp(5).toInstant());
                 return new Document(ref,r.getString(4),List.of(),"/?manual="+ref.blob(), "");
             },args.toArray());
     }
     @GetMapping("/documents/{doc}/versions/{number}")
     Document version(@PathVariable String id,@PathVariable String doc,@PathVariable int number,HttpServletRequest request) {
         member(id,request);
-        return readable(id,Instant.now(),new Reference("shared",number,"","",doc,null)).stream().findFirst()
+        return readable(id,Instant.now(),Reference.manual(SourceKind.SHARED,doc,number,"",null)).stream().findFirst()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
 }

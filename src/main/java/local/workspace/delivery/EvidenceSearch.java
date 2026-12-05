@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
 import java.util.regex.*;
+import local.workspace.ManualMarkdown;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import static local.workspace.delivery.ApprovalHistory.*;
@@ -19,7 +20,7 @@ class EvidenceSearch {
         List.of("订单","order"),List.of("发布","发版","release"),List.of("回调","通知回调","callback","webhook"),
         List.of("正式环境","生产环境","线上环境","production","prod"),List.of("沙箱","测试环境","sandbox"));
     private static final Pattern WORD=Pattern.compile("[a-z0-9]+|[\\p{IsHan}]+");
-    private static final Pattern LINE=Pattern.compile("[^\\r\\n]+");
+
     private final DeliveryDatabase data;
     EvidenceSearch(DeliveryDatabase data) {this.data=data;}
     record Hit(Document document,double score,List<Document> conditions) {}
@@ -77,48 +78,51 @@ class EvidenceSearch {
         return dot/Math.sqrt(Math.max(1,length*qLength));
     }
     List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs) {
-        return rank(question,plan,docs,false);
+        return rank(question,plan,docs,false,false);
+    }
+    List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs,ProjectEvidence.Scope scope) {
+        boolean contextual=scope.issue()!=null || scope.mr()!=null || (scope.branch()!=null && !scope.branch().isBlank())
+            || (scope.business()!=null && !scope.business().isBlank());
+        return rank(question,plan,docs,false,contextual);
     }
     void rebuild(List<Document> documents) {
-        rank("",new DecisionInquiry.Plan("","","decision"),documents,true);
+        rank("",new DecisionInquiry.Plan("","","decision"),documents,true,false);
     }
-    private List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs,boolean rebuild) {
+    private List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs,boolean rebuild,boolean contextual) {
         String query=question+" "+plan.topic();
         String scope=plan.scope().isBlank()?environment(question):plan.scope();
-        var terms=words(query);
+        String subject=normalize(question).replaceAll("正式环境|沙箱|现在|团队|当前|能否开始开发|能开始开发|可以开始开发|开发安排|何时生效|何时适用|批准了吗|获批了吗|写了什么|是否获批|实际|几次|多少次|最多|[？? ]","");
+        var subjectTerms=words(subject);
+        var terms=words(normalize(query));
         int[] queryVector=vector(query);
         var hits=new ArrayList<Hit>();
         for(var doc:docs) {
-            var lines=LINE.matcher(doc.text());
-            var headings=new TreeMap<Integer,String>();
             Hit best=null;
             var conditions=new HashMap<String,List<Document>>();
             String bestHeading="";
-            while(lines.find()) {
-                String line=lines.group().strip();
-                if(line.isBlank()) continue;
-                if(line.startsWith("#")) {
-                    int level=0;while(level<line.length() && line.charAt(level)=='#') level++;
-                    headings.tailMap(level).clear();headings.put(level,line);continue;
-                }
-                String heading=String.join(" ",headings.values());
-                if(!doc.context().accepts(lines.start())) continue;
+            for(var segment:ManualMarkdown.evidenceLines(doc.text())) {
+                String line=segment.text(),heading=segment.heading();
+                if(!doc.context().accepts(segment.start())) continue;
                 String env=environment(line);
                 if(env.isEmpty()) env=environment(heading+" "+doc.ref().path());
                 if(!scope.isEmpty() && !scope.equals(env)) continue;
                 String content=doc.ref().path()+" "+heading+" "+line;
-                double overlap=terms.stream().filter(content.toLowerCase(Locale.ROOT)::contains).count();
+                String normalized=normalize(content);
+                double overlap=terms.stream().filter(normalized::contains).count();
                 double score=overlap+4*cosine(content,queryVector,rebuild);
-                int start=lines.start()+lines.group().indexOf(line);
+                int start=segment.start();
                 int base=doc.ref().start()==null?0:doc.ref().start();
                 var ref=doc.ref().range(base+start,base+start+line.length());
                 var passage=new Document(ref,line,doc.reviews(),doc.fileUrl(),doc.mrUrl(),doc.context().passage(start));
                 if(line.matches(".*(生效|开始适用|发布后适用|上线后适用).*"))
                     conditions.computeIfAbsent(heading,k->new ArrayList<>()).add(passage);
+                boolean genericScope=subjectTerms.isEmpty() && contextual;
+                boolean relevant=subjectTerms.stream().anyMatch(normalized::contains);
+                if(!genericScope && !relevant && !plan.intent().equals("code")) continue;
                 var hit=new Hit(passage,score,List.of());
                 if(best==null || score>best.score) {best=hit;bestHeading=heading;}
             }
-            if(best!=null && (best.score>=0.9 || plan.intent().equals("code") || question.matches(".*(能否开始|能开始|可以开始|安排|何时生效|何时适用|批准了吗).*"))) hits.add(new Hit(best.document,best.score,conditions.getOrDefault(bestHeading,List.of())));
+            if(best!=null) hits.add(new Hit(best.document,best.score,conditions.getOrDefault(bestHeading,List.of())));
         }
         hits.sort(Comparator.comparingDouble(Hit::score).reversed().thenComparing(h->h.document.ref().path())
             .thenComparing(h->h.document.ref().at()));

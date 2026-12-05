@@ -11,7 +11,7 @@ import org.commonmark.parser.IncludeSourceSpans;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.text.TextContentRenderer;
 
-final class ManualMarkdown {
+public final class ManualMarkdown {
     static final Parser PARSER = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build();
     static final TextContentRenderer TEXT = TextContentRenderer.builder().build();
 
@@ -40,6 +40,23 @@ final class ManualMarkdown {
             }
         }
         return sections;
+    }
+
+    public record EvidenceLine(int start,int end,String text,String heading) {}
+
+    public static List<EvidenceLine> evidenceLines(String source) {
+        var sectionStarts=new TreeMap<Integer,String>();
+        for(var section:sections(source)) sectionStarts.put(section.start(),section.title());
+        var result=new ArrayList<EvidenceLine>();
+        var lines=Pattern.compile("[^\\r\\n]+").matcher(source);
+        while(lines.find()) {
+            String text=lines.group().strip();
+            if(text.isEmpty() || sectionStarts.containsKey(lines.start())) continue;
+            int start=lines.start()+lines.group().indexOf(text);
+            var section=sectionStarts.floorEntry(start);
+            result.add(new EvidenceLine(start,start+text.length(),text,section==null?"":section.getValue()));
+        }
+        return result;
     }
 
     static Stream<IndexedPassage> indexedPassages(String source) {

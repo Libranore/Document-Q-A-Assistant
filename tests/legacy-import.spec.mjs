@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -29,9 +29,11 @@ test('并发首次注册、失败重试和重启后，只有迁移获得者能�
     expect(await (await alice.request.get('/api/manuals')).json()).toHaveLength(2);
     await stop();
     const before=await digest();
-    await start({...target,DELIVERY_LEGACY_PASSWORD:'incorrect'});
+    await writeFile(resolve(dir,'interrupt.sql'),"alter table conversation_turn add constraint interrupt_import check (status <> 'COMPLETE');");
+    await writeFile(resolve(dir,'resume.sql'),'alter table conversation_turn drop constraint interrupt_import;');
+    await start({...target,SPRING_SQL_INIT_DATA_LOCATIONS:'file:./interrupt.sql'});
     expect((await alice.request.post('/api/accounts',credentials('alice'))).ok()).toBe(false);
-    await stop(); await start(target);
+    await stop(); await start({...target,SPRING_SQL_INIT_DATA_LOCATIONS:'file:./resume.sql'});
     const clients=[alice,bob],names=['alice','bob'];
     const registrations=await Promise.all(clients.map((c,i)=>c.request.post('/api/accounts',credentials(names[i]))));
     expect(registrations.map(r=>r.status())).toEqual([200,200]);

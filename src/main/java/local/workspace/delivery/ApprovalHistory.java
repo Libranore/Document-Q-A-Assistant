@@ -1,7 +1,8 @@
 package local.workspace.delivery;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.time.Instant;
+import java.time.*;
+import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 import java.util.regex.Pattern;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -12,12 +13,27 @@ import static local.workspace.delivery.RepositorySync.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ApprovalHistory {
-    record Reference(String repository,int mr,String sha,String path,String blob,Instant at,Integer start,Integer end,String note) {
-        Reference(String repository,int mr,String sha,String path,String blob,Instant at) {
-            this(repository,mr,sha,path,blob,at,null,null,null);
+    enum SourceKind { MERGE_REQUEST, ISSUE, SHARED, PERSONAL }
+    record Reference(String repository,int mr,String sha,String path,String blob,Instant at,Integer start,Integer end,String note,SourceKind kind,Integer sourceNumber) {
+        Reference {
+            // Conversations saved by previous releases used mr as a source-specific number.
+            if(kind==null) {
+                kind="shared".equals(repository)?SourceKind.SHARED:"personal".equals(repository)?SourceKind.PERSONAL:
+                    mr<0?SourceKind.ISSUE:SourceKind.MERGE_REQUEST;
+                if(kind!=SourceKind.MERGE_REQUEST) { sourceNumber=Math.abs(mr); mr=0; }
+            }
         }
-        Reference range(Integer start,Integer end) {return new Reference(repository,mr,sha,path,blob,at,start,end,note);}
-        Reference notice(String id) {return new Reference(repository,mr,sha,path,blob,at,null,null,id);}
+        static Reference manual(SourceKind kind,String id,int version,String filename,Instant at) {
+            return new Reference(kind==SourceKind.PERSONAL?"personal":"shared",0,"v"+version,filename,id,at,null,null,null,kind,version);
+        }
+        static Reference issue(String repo,int iid,String sha,String title,Instant at) {
+            return new Reference(repo,0,sha,title,"issue-"+iid,at,null,null,null,SourceKind.ISSUE,iid);
+        }
+        Reference(String repository,int mr,String sha,String path,String blob,Instant at) {
+            this(repository,mr,sha,path,blob,at,null,null,null,SourceKind.MERGE_REQUEST,null);
+        }
+        Reference range(Integer start,Integer end) {return new Reference(repository,mr,sha,path,blob,at,start,end,note,kind,sourceNumber);}
+        Reference notice(String id) {return new Reference(repository,mr,sha,path,blob,at,null,null,id,kind,sourceNumber);}
         boolean sameVersion(Reference other) {return notice(null).equals(other.notice(null));}
     }
     record BusinessRange(int start,int end,List<String> names) {}
@@ -101,7 +117,7 @@ class ApprovalHistory {
         return q.matches("(?s).*(写了什么|写的什么|说了什么|原文|文档内容|手册内容|如何操作).*") &&
             !q.matches("(?s).*(批准|获批|审批|暂缓|生效).*");
     }
-    Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits) {
+    Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
         String scope=plan.scope().isBlank()?EvidenceSearch.environment(question):plan.scope();
         if(hits.isEmpty()) return new Answer(scope.isBlank()?"目前没有可核实的项目依据。":"在当前可读资料中无法确认"+scope+"的获批要求。",List.of());
         boolean code=plan.intent().equals("code");
@@ -149,13 +165,15 @@ class ApprovalHistory {
             if(state!=null && approved(state)) {
                 approvedDocs.add(doc);
                 var hit=eligible.stream().filter(h->h.document().ref.equals(doc.ref)).findFirst().orElseThrow();
+                var firstApproval=events.stream().filter(ApprovalHistory::approved).findFirst().orElse(state);
                 for(var condition:hit.conditions()) {
                     if(!condition.ref.equals(doc.ref)) {
                         parts.add("该版本的生效条件："+condition.text);
                         refs.add(condition.ref);
                     }
+                    String timing=effectiveAt(condition.text,firstApproval.at(),cutoff);
+                    if(!timing.isEmpty()) parts.add(timing);
                 }
-                var firstApproval=events.stream().filter(ApprovalHistory::approved).findFirst().orElse(state);
                 for(var source:group) for(var event:source.reviews)
                     if((event.action().equals("hold") || event.action().equals("resume")) && !event.at().isBefore(firstApproval.at())) {
                         notices.add(event); noticeRefs.put(event,source.ref.notice(event.note()));
@@ -185,15 +203,40 @@ class ApprovalHistory {
             parts.add("缺少对应环境的部署或运行证据，无法确认线上实际行为。");
         return new Answer(String.join("\n",parts),List.copyOf(refs));
     }
+    private static String effectiveAt(String condition,Instant approval,Instant cutoff) {
+        var zone=ZoneId.of("Asia/Shanghai");
+        var asOf=cutoff.atZone(zone).toLocalDate();
+        LocalDate start=null;
+        var absolute=Pattern.compile("(\\d{4})[-年](\\d{1,2})[-月](\\d{1,2})").matcher(condition);
+        try {
+            if(absolute.find()) start=LocalDate.of(Integer.parseInt(absolute.group(1)),Integer.parseInt(absolute.group(2)),Integer.parseInt(absolute.group(3)));
+            else {
+                var weekday=Pattern.compile("下周([一二三四五六日天])").matcher(condition);
+                if(weekday.find()) start=approval.atZone(zone).toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                    .plusWeeks(1).plusDays("一二三四五六日".indexOf(weekday.group(1).replace("天","日")));
+            }
+        } catch(DateTimeException ignored) { /* Keep the quoted condition when its date cannot be resolved. */ }
+        if(start!=null && asOf.isBefore(start)) return "截至查询日，该版已批准，约定起始日 "+start+" 尚未到达。";
+        if(condition.matches(".*(?:发布|上线|部署|验收)(?:完成|成功)?后.*")) return "生效仍取决于原文所述事件，尚缺该事件完成的依据。";
+        return start!=null?"截至查询日，已到约定起始日 "+start+"。":"";
+    }
     private static boolean supersedes(Document latest,Document prior) {
         String rule=latest.text;
         if(!latest.ref.at.isAfter(prior.ref.at) || !rule.matches("(?s).*(取代|替代|代替|废止|由.{1,30}改为).*")
             || rule.matches("(?s).*(不替代|尚未替代|建议替代|拟替代|是否替代).*")) return false;
-        if(rule.contains(prior.ref.path) || rule.contains(prior.ref.sha)) return true;
         if(!Objects.equals(latest.context.branch,prior.context.branch)) return false;
-        if(latest.ref.path.equals(prior.ref.path)) return true;
+        var directive=Pattern.compile("(?:取代|替代|代替|废止)([^，。；;]+)|由([^，。；;]+?)改为").matcher(rule);
+        if(!directive.find()) return false;
+        String object=(directive.group(1)!=null?directive.group(1):directive.group(2)).replace(" ","");
+        if(object.contains(prior.ref.path) || object.contains(prior.ref.sha)) return true;
+        if(latest.ref.path.equals(prior.ref.path) && object.matches("(旧版|前版|原有|原版|之前的)(规定|决定|规则|方案)?")) return true;
         var value=Pattern.compile("[0-9]+\\s*(?:次|天|分钟|小时|秒|%)").matcher(prior.text);
-        return value.find() && rule.replace(" ","").contains(value.group().replace(" ",""));
+        if(!value.find()) return false;
+        String oldValue=value.group().replace(" ","");
+        // A number in a different clause (e.g. a login limit) cannot identify the payment decision.
+        String branch=Pattern.quote(latest.context.branch);
+        return object.matches("(?:"+branch+"分支)?(?:原(?:来的)?|旧版)?"+Pattern.quote(oldValue)+"(?:的)?(?:规则|规定|方案)?")
+            || object.contains(prior.text.replace(" ","").replace("。",""));
     }
     private static boolean approved(Review event) {
         return event.action().equals("approved") || event.action().equals("rules_met");

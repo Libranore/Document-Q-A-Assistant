@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
+@org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class DeliveryDatabase {
     final boolean postgres;

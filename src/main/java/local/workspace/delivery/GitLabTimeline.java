@@ -11,10 +11,14 @@ class GitLabTimeline {
     private final GitLab git;
     GitLabTimeline(GitLab git) { this.git=git; }
     static String notice(String body) {
-        if(body.matches("(?s).*(不要暂缓|不用暂停|是否|建议|如果|[？?]).*")) return "";
-        if(body.matches("(?s).*(暂缓开发|暂停开发|暂停实施|暂缓实施).*")) return "hold";
-        if(body.matches("(?s).*(通知恢复开发|可以恢复开发|现恢复开发|已恢复开发|恢复实施).*") && !body.matches("(?s).*(尚未|暂不|不能|是否|建议|如果|？|\\?).*")) return "resume";
-        return "";
+        String decision="";
+        for(String clause:body.split("[，。；,;\\n]")) {
+            if(clause.matches(".*(是否|建议|如果|此前|之前|尚未|暂不|不能|[？?]).*")) continue;
+            if(clause.matches(".*(不再暂缓开发|通知恢复开发|可以恢复开发|现恢复开发|已恢复开发|恢复实施).*")) decision="resume";
+            else if(clause.matches(".*(暂缓开发|暂停开发|暂停实施|暂缓实施).*") &&
+                !clause.matches(".*(不要暂缓|不用暂停).*")) decision="hold";
+        }
+        return decision;
     }
     History load(String repository,String token,Integer changedMr) {
         var versions=new ArrayList<Version>();
