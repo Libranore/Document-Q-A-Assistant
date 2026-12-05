@@ -124,8 +124,9 @@ class ApprovalHistory {
         var first=hits.get(0);
         if(contentQuestion(question)) return new Answer(first.document().text(),List.of(first.document().ref()));
         var eligible=hits.stream().filter(h->!ProjectEvidence.local(h.document().ref()) && !ProjectEvidence.ticket(h.document().ref())).toList();
+        if(!code) eligible=eligible.stream().filter(h->EvidenceSearch.coversRequirement(question,h.document())).toList();
         if(eligible.isEmpty() || first.score()>eligible.get(0).score()*1.8) {
-            return new Answer(first.document().text()+" — 缺少该版本及要求的正式审批依据。",List.of(first.document().ref()));
+            return new Answer("可核实的原文："+first.document().text()+" — 缺少覆盖所问要求及版本的正式审批依据。",List.of(first.document().ref()));
         }
         var paths=new LinkedHashSet<String>();
         double threshold=eligible.get(0).score()*0.80;

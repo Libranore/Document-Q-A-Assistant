@@ -17,7 +17,15 @@ import static local.workspace.delivery.ApprovalHistory.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectQuestions {
     record Question(String question,String asOf,ProjectEvidence.Scope scope) {}
-    record Citation(String path,String sha,String href) {}
+    record Citation(String path,String sha,String href,String quote,String label) {
+        Citation(String path,String sha,String href) {this(path,sha,href,"","原文及批准记录");}
+        Citation located(Document doc) {
+            String text=doc.text().strip();
+            String kind=doc.ref().note()!=null?"开发通知":ProjectEvidence.local(doc.ref())?"版本原文":
+                ProjectEvidence.ticket(doc.ref())?"票据原文":"原文及批准记录";
+            return new Citation(path,sha,href,text.substring(0,Math.min(160,text.length())),kind);
+        }
+    }
     record Chat(String id,String question,String answer,List<Citation> citations,String scope) {}
     record Evidence(Document document,List<Document> history) {}
     private final PrivateProjects projects;
@@ -80,7 +88,15 @@ class ProjectQuestions {
     record Match(String path,String version,String passage,String href,double score,String business) {}
     record Results(String config,String scope,int readable,int matched,List<Match> hits) {}
     private static String identity(Reference ref) {
-        return EvidenceSearch.digest(ref.repository()+"|"+ref.mr()+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
+        int number=switch(ref.kind()) {
+            case MERGE_REQUEST -> ref.mr();
+            case ISSUE -> -ref.sourceNumber();
+            case SHARED,PERSONAL -> ref.sourceNumber();
+        };
+        return identity(ref,number);
+    }
+    private static String identity(Reference ref,int number) {
+        return EvidenceSearch.digest(ref.repository()+"|"+number+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
     }
     @GetMapping("/search")
     Results find(@PathVariable String id,@RequestParam String q,@RequestParam(required=false) String branch,
@@ -118,7 +134,7 @@ class ProjectQuestions {
             pinned=Reference.manual(origin.equals("personal")?SourceKind.PERSONAL:SourceKind.SHARED,document.toString(),version,"",null);
         }
         var docs=evidence.sources(id,account,Instant.now(),pinned).documents();
-        var doc=docs.stream().filter(d->identity(d.ref()).equals(digest)).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+        var doc=docs.stream().filter(d->(identity(d.ref()).equals(digest) || identity(d.ref(),d.ref().mr()).equals(digest))).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         return new Evidence(slice(doc,doc.ref().range(start,end)),List.of());
     }
     @PostMapping("/index/rebuild")
@@ -197,7 +213,12 @@ class ProjectQuestions {
                 remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
             }
         }
-        return new Chat(key,saved.question,text,remaining,scope.label()+" · "+sources.visibility());
+        var located=remaining.stream().map(link->{
+            var ref=original.citations().get(links.indexOf(link));
+            var doc=readable.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow();
+            return link.located(slice(doc,ref));
+        }).toList();
+        return new Chat(key,saved.question,text,located,scope.label()+" · "+sources.visibility());
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();

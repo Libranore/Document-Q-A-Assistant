@@ -35,6 +35,13 @@ class EvidenceSearch {
         for(var group:ALIASES) for(String alias:group) value=value.replace(alias,group.get(0));
         return value;
     }
+    static boolean coversRequirement(String question,Document passage) {
+        String requested=normalize(question),quoted=normalize(passage.heading()+" "+passage.text());
+        for(String term:List.of("重试","释放","回调","自动","失败")) {
+            if(requested.contains(term) && !quoted.contains(term)) return false;
+        }
+        return true;
+    }
     private static Set<String> words(String text) {
         var tokens=new HashSet<String>();
         var matcher=WORD.matcher(text.toLowerCase(Locale.ROOT));
@@ -91,7 +98,7 @@ class EvidenceSearch {
     private List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs,boolean rebuild,boolean contextual) {
         String query=question+" "+plan.topic();
         String scope=plan.scope().isBlank()?environment(question):plan.scope();
-        String subject=normalize(question).replaceAll("正式环境|沙箱|现在|团队|当前|能否开始开发|能开始开发|可以开始开发|开发安排|何时生效|何时适用|批准了吗|获批了吗|写了什么|是否获批|实际|几次|多少次|最多|[？? ]","");
+        String subject=normalize(question).replaceAll("正式环境|沙箱|现在|团队|当前|定了|定为|能否开始开发|能开始开发|可以开始开发|开发安排|何时生效|何时适用|批准了吗|获批了吗|写了什么|是否获批|实际|几次|多少次|最多|[？? ]","");
         var subjectTerms=words(subject);
         var terms=words(normalize(query));
         int[] queryVector=vector(query);
@@ -113,10 +120,11 @@ class EvidenceSearch {
                 int start=segment.start();
                 int base=doc.ref().start()==null?0:doc.ref().start();
                 var ref=doc.ref().range(base+start,base+start+line.length());
-                var passage=new Document(ref,line,doc.reviews(),doc.fileUrl(),doc.mrUrl(),doc.context().passage(start));
+                var passage=new Document(ref,line,doc.reviews(),doc.fileUrl(),doc.mrUrl(),doc.context().passage(start),heading);
                 if(line.matches(".*(生效|开始适用|发布后适用|上线后适用).*"))
                     conditions.computeIfAbsent(heading,k->new ArrayList<>()).add(passage);
-                boolean genericScope=subjectTerms.isEmpty() && contextual;
+                boolean genericScope=subjectTerms.isEmpty() && (contextual ||
+                    question.matches(".*(?:几次|多少次).*") && line.matches(".*[0-9]+\\s*次.*"));
                 boolean relevant=subjectTerms.stream().anyMatch(normalized::contains);
                 if(!genericScope && !relevant && !plan.intent().equals("code")) continue;
                 var hit=new Hit(passage,score,List.of());

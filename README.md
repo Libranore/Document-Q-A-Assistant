@@ -26,9 +26,9 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 升级前先停止二版应用，备份 H2 文件。默认从原 `SPRING_DATASOURCE_URL`（缺省为 `jdbc:h2:file:./data/manuals`）读取。若移动过数据文件，首次注册前设置 `DELIVERY_LEGACY_URL`，并按需设置 `DELIVERY_LEGACY_USER` 和 `DELIVERY_LEGACY_PASSWORD`。首个成功注册的账号在同一事务内接收二版手册、所有版本、段落、会话和轮次。每类记录都核对数量，导入失败可修复后重新注册。迁移结果保存在 `workspace_import`。旧会话书签和原文偏移沿用，原 H2 文件可供回退。
 
 - 在「我的项目」接受邀请后即可建文件夹、上传 Markdown 或移动文档。选择「个人手册版本」可把该版分享到项目。项目中可以打开已分享版本，后续个人修订可再次主动分享。
-- 在「查找依据」或「个人问答」输入业务用语，可以限定分支、合并请求、票据或小业务。创建者可以校正模块名称或排除目录。搜索结果可预览命中段落；回答中的链接固定到版本与偏移。可核实的开发暂缓、恢复和生效条件各有出处。
+- 在「查找依据」或「个人问答」输入业务用语，可以限定分支、合并请求、票据或小业务。创建者可以校正模块名称或排除目录。搜索结果可预览命中段落；回答中的链接固定到版本与偏移。开发暂缓和恢复采用当前成员可读的 MR 作者或经办人通知，生效条件另引对应版本原文。
 - GitLab 断连后仍可查个人手册及共享资料。再次打开原问答、搜索结果或引用时，按本人当前权限重新读取证据。
-- 项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。返回的检索配置、版本、命中数及原文位置可用于回放比较。
+- 项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。当前检索结合关键词、业务别名与 256 维散列向量的余弦相似度。返回的检索配置、版本、命中数及原文位置可用于回放比较。
 - 自动化验收使用两个独立应用端口覆盖单人与多人模式。可将 `DELIVERY_TEST_JDBC_URL` 指向专用 PostgreSQL，另用 `MIGRATION_TEST_JDBC_URL` 指向一个空的迁移测试库，数据库账号均沿用 `DELIVERY_TEST_DB_USER` 和 `DELIVERY_TEST_DB_PASSWORD`。运行 `npm test` 即可复验。
 
 ## 支付项目决定查证（02、03）

@@ -74,3 +74,4 @@ create table if not exists delivery_issue_version (
  iid integer, object_id varchar(80), revision varchar(64), occurred timestamp with time zone not null, title text not null, body text not null,
  primary key(project,account,repository,iid,object_id,revision,occurred)
 );
+create table if not exists delivery_schema_step (name varchar(80) primary key);

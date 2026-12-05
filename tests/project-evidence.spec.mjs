@@ -95,6 +95,8 @@ test('同一组正式与沙箱依据经过检索、业务、分支、时点、�
     expect((await ask(q,'2026-03-20',{branch:'maintenance'})).answer).toContain('替代旧决定');
     expect((await ask('正式环境支付线上实际重试几次？','2026-03-04')).answer).toContain('部署或运行证据');
     expect((await ask('头像裁剪批准了吗？','2026-03-04')).citations).toEqual([]);
+    const partial=await ask('支付失败后自动重试批准了吗？','2026-03-04',{mr:1});
+    expect(partial.answer).toContain('缺少覆盖所问要求');expect(partial.answer).not.toContain('已获批');
     const refusal=await post(limited.request,root+'/questions',{question:q});expect(refusal.answer).toContain('无法确认正式环境');
     expect(refusal.citations).toEqual([]);
     const edit=await page.request.put(root+'/businesses',{data:{module:'payments',name:'支付',excluded:false}});expect(edit.ok()).toBe(true);
@@ -125,7 +127,7 @@ test('同一组正式与沙箱依据经过检索、业务、分支、时点、�
     const guest=await limited.newPage();await guest.goto('/projects.html?project='+project.id);
     await guest.getByLabel('你的问题').fill(q);await guest.getByRole('button',{name:'发送问题'}).click();
     await expect(guest.getByRole('article')).toContainText('无法确认正式环境');
-    await page.request.post('http://127.0.0.1:18173/edit-issue?token='+token);
+    expect((await page.request.post('http://127.0.0.1:18173/edit-issue?token='+token,{headers:{'PRIVATE-TOKEN':token}})).ok()).toBe(true);
     expect((await ask('财务核对暗号写了什么？')).answer).toContain('白杨');
     expect((await (await page.request.get(restricted)).json()).document.text).toContain('银杏');
     await page.request.delete(root+'/connection');

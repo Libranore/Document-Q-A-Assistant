@@ -55,12 +55,16 @@ async function home() {
 }
 function showChat(chat) {
   const article=node('article','');
-  article.append(node('h3',chat.question),node('p',chat.scope),node('p',chat.answer));
+  article.append(node('h3',chat.question),node('p',chat.scope));
+  const paragraphs=chat.answer.split('\n').map(line=>node('p',line));
+  article.append(...paragraphs);
   $('conversation').replaceChildren(article);
   for(const citation of chat.citations || []) {
-    const a=node('a',citation.path+' · '+citation.sha.slice(0,8)+' 原文及批准记录');
+    const a=node('a',citation.path+' · '+citation.sha.slice(0,8)+' '+citation.label);
     const query=new URLSearchParams({project:id,conversation:chat.id,evidence:citation.href.split('/').at(-1)});
-    a.href='/projects.html?'+query; article.append(a,node('br',''));
+    a.href='/projects.html?'+query;
+    const paragraph=citation.quote && paragraphs.find(p=>p.textContent.includes(citation.quote));
+    (paragraph || article).append(node('br',''),a);
   }
   return article;
 }
