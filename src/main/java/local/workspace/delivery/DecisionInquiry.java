@@ -51,7 +51,7 @@ class DecisionInquiry {
     }
 
     private ProcessBuilder workerBuilder() {
-        var builder = new ProcessBuilder(python, "-X", "utf8", script);
+        var builder = new ProcessBuilder(python, "-B", "-X", "utf8", script);
         // The worker receives model credentials and its private run pipe, never project or database credentials.
         builder.environment().keySet().removeIf(k -> !Set.of("PATH","SYSTEMROOT","WINDIR","TEMP","TMP",
             "HOME","USERPROFILE","LOCALAPPDATA","APPDATA","SSL_CERT_FILE","HTTPS_PROXY","HTTP_PROXY","NO_PROXY",
@@ -59,6 +59,40 @@ class DecisionInquiry {
         builder.environment().putAll(quota);
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         return builder;
+    }
+    record Judgement(Map<String,TaskInvestigation.Finding> findings,Map<String,String> acceptance) {}
+    Judgement investigateDelivery(List<String> requirements,List<TaskInvestigation.Change> changes,
+                                  List<String> scenarios,List<TaskInvestigation.TestResult> tests) {
+        Process process=null;
+        try {
+            process=workerBuilder().start();
+            var active=process;
+            CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
+            try(var writer=process.outputWriter(StandardCharsets.UTF_8);var reader=process.inputReader(StandardCharsets.UTF_8)) {
+                send(writer,Map.of("deliveryTask",true,"requirements",requirements,"changes",changes,"scenarios",scenarios,"tests",tests));
+                String line;
+                while((line=reader.readLine())!=null) {
+                    var message=json.readTree(line);
+                    if("model-call".equals(message.path("event").asText())) send(writer,Map.of("accepted",true));
+                    if(message.path("findings").isObject()) {
+                        var results=new HashMap<String,TaskInvestigation.Finding>();
+                        for(String scenario:requirements) {
+                            var finding=message.path("findings").path(scenario);
+                            if(finding.isObject()) results.put(scenario,new TaskInvestigation.Finding(finding.path("status").asText(),
+                                finding.path("path").asText(),finding.path("quote").asText()));
+                        }
+                        var acceptance=new HashMap<String,String>();
+                        for(String scenario:scenarios) {
+                            String value=message.path("acceptance").path(scenario).asText();
+                            if(Set.of("结果矛盾","失败","通过","待测试").contains(value)) acceptance.put(scenario,value);
+                        }
+                        return new Judgement(results,acceptance);
+                    }
+                }
+            }
+        } catch(IOException ignored) { /* An unavailable investigation cannot verify code. */ }
+        finally {if(process!=null) process.destroyForcibly();}
+        return new Judgement(Map.of(),Map.of());
     }
     record Plan(String topic,String scope,String intent) {}
     record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope) {

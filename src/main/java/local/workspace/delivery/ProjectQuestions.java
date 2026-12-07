@@ -26,7 +26,11 @@ class ProjectQuestions {
             return new Citation(path,sha,href,text.substring(0,Math.min(160,text.length())),kind);
         }
     }
-    record Chat(String id,String question,String answer,List<Citation> citations,String scope,InquiryRuns.Progress run) {}
+    record Chat(String id,String question,String answer,List<Citation> citations,String scope,InquiryRuns.Progress run,List<DeliveryTasks.Citation> deliverySources) {
+        Chat(String id,String question,String answer,List<Citation> citations,String scope,InquiryRuns.Progress run) {
+            this(id,question,answer,citations,scope,run,List.of());
+        }
+    }
     record Evidence(Document document,List<Document> history) {}
     private final PrivateProjects projects;
     private final DeliveryDatabase data;
@@ -36,7 +40,9 @@ class ProjectQuestions {
     private final RepositorySync sync;
     private final InquiryRuns runs;
     private static final DecisionInquiry.Plan DEFAULT_PLAN=new DecisionInquiry.Plan("","","decision");
-    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search) {
+    private final DeliveryTasks tasks;
+    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks) {
+        this.tasks=tasks;
         this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.runs=runs; this.evidence=evidence; this.search=search;
     }
     private static Instant cutoff(Question input) {
@@ -63,6 +69,16 @@ class ProjectQuestions {
         projects.require(id,account);
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
         var scope=input.scope==null?ProjectEvidence.Scope.ALL:input.scope;
+        if((input.asOf==null || input.asOf.isBlank()) && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
+            !input.question.matches("(?s).*\\d{4}[-年].*")) {
+            var refs=tasks.lookup(id,account,scope);
+            if(!refs.isEmpty()) {
+                String key=UUID.randomUUID().toString();
+                data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
+                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope)));
+                return conversation(id,key,request);
+            }
+        }
         String key=runs.create(id,account,input.question,cutoff(input),scope,input.asOf==null || input.asOf.isBlank());
         runs.advance(id,key,account);
         return conversation(id,key,request);
@@ -184,6 +200,15 @@ class ProjectQuestions {
     private record View(Saved saved,InquiryRuns.Progress run) {}
     @GetMapping("/conversations/{key}") Chat conversation(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
         String account=Accounts.current(request);
+        projects.require(id,account);
+        var payload=data.db.query("select question,payload from delivery_chat where project=? and account=? and id=?",
+            (r,i)->List.of(r.getString(1),r.getString(2)),id,account,key).stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+        var tree=sync.decode(payload.get(1),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+        if(tree.has("deliveryTasks")) {
+            var refs=sync.decode(tree.get("deliveryTasks").toString(),new TypeReference<List<DeliveryTasks.AnswerRef>>(){});
+            var answer=tasks.answer(id,account,refs);
+            return new Chat(key,payload.get(0),answer.text(),List.of(),"交付任务",runs.progress(key),answer.sources());
+        }
         var view=data.tx.execute(tx->{
             projects.require(id,account);
             data.db.queryForList("select chat from delivery_inquiry where chat=? and exists(select 1 from delivery_chat where id=chat and project=? and account=?) for update",String.class,key,id,account);

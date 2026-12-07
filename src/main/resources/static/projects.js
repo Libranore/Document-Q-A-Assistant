@@ -66,6 +66,9 @@ function showChat(chat) {
     const paragraph=citation.quote && paragraphs.find(p=>p.textContent.includes(citation.quote));
     (paragraph || article).append(node('br',''),a);
   }
+  for(const source of chat.deliverySources || []) {
+    const link=node('a',source.quote);link.href=source.url;article.append(node('br',''),link);
+  }
   if(chat.run && (chat.run.calls || chat.run.waitMs || chat.run.status==='waiting'))
     article.append(node('p','模型调用 '+chat.run.calls+' 次 · 等待 '+(chat.run.waitMs/1000).toFixed(1)+' 秒'));
   if(chat.run && chat.run.status!=='complete') {
@@ -110,7 +113,7 @@ async function start() {
   }
   if(params.has('conversation')) showChat(await api(path+'/conversations/'+encodeURIComponent(params.get('conversation'))));
   $('title').textContent=project.name; $('project').hidden=false;
-  await unfinished(); await connection(); await library(); await businessList(project.creator===account); $('link').hidden=project.creator!==account;
+  await tasks(); await unfinished(); await connection(); await library(); await businessList(project.creator===account); $('link').hidden=project.creator!==account;
   if(project.creator===account) { await members(); $('owner').hidden=false; }
 }
 form('auth',async(data,submitter)=>{
@@ -222,4 +225,52 @@ form('search',async data=>{
     const li=node('li',hit.business+' · '+hit.passage+' ');
     li.append(button(hit.path+' · '+hit.version,async()=>preview((await api(hit.href)).document)));return li;
   }));
+});
+
+async function tasks() {
+  const all=await api(path+'/tasks');
+  $('taskList').replaceChildren(...all.map(t=>{
+    const li=node('li',t.owner+' · '+(t.completed?'已完成':'进行中')+' ');
+    li.append(button('查看交付任务',()=>openTask(t.id)));return li;
+  }));
+}
+async function openTask(id) {
+  const panel=$('taskReport');
+  panel.replaceChildren();
+  const url=path+'/tasks/'+id;
+  const task=await api(url);
+  function sources(parent,list) {
+    for(const ref of list) {
+      const link=node('a',ref.quote);link.href=ref.url;parent.append(node('br',''),link);
+    }
+  }
+  panel.append(node('h3',(task.completed?'已完成':'进行中')+' · '+task.owner),node('p',task.versionStatus));
+  for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee));
+  if(!task.snapshots.length) panel.append(node('p','当前没有可读的交付依据。'));
+  for(const s of [...task.snapshots].reverse()) {
+    const block=node('details','');block.open=s===task.snapshots.at(-1);
+    block.append(node('summary','第 '+s.revision+' 次核对 · '+s.sha+' · '+s.environment));
+    block.append(node('p',s.release.length?'负责人已同意上线':'尚无可核实的上线决定'));
+    sources(block,s.release);
+    block.append(node('p',s.deployment.length?'已上线':'实际部署待确认'));sources(block,s.deployment);
+    for(const item of s.items) {
+      const row=node('article','');row.append(node('h4',item.scenario),
+        node('p',[item.approval,item.implementation,item.test,item.todo].filter(Boolean).join(' · ')));
+      sources(row,item.evidence);block.append(row);
+    }
+    panel.append(block);
+  }
+  if(!task.completed) panel.append(button('重新核对',()=>openTask(id)));
+  if(task.canComplete) panel.append(button('完成交付任务',async()=>{
+    await api(url+'/complete','POST',{});await tasks();await openTask(id);
+  }));
+  if(task.canTransfer) {
+    const select=node('select','');select.setAttribute('aria-label','接手成员');
+    for(const member of await api(path+'/members')) if(member.accepted) select.append(option(member.account,member.account));
+    panel.append(select,button('转交任务',async()=>{await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id);}));
+  }
+}
+form('newTask',async data=>{
+  const t=await api(path+'/tasks','POST',{...data,issue:Number(data.issue),mr:Number(data.mr),sha:data.sha.trim()||null});
+  await tasks();await openTask(t.id);
 });

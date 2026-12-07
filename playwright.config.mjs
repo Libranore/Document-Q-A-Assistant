@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 const port = 18081;
 const teamPort = 18085;
-const teamTests = /(?:inquiry-runtime|private-projects|project-evidence|legacy-import|delivery)\.spec\.mjs$/;
+const teamTests = /(?:inquiry-runtime|private-projects|project-evidence|legacy-import|delivery-tasks|delivery)\.spec\.mjs$/;
 const jar = process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar';
 export default defineConfig({
   testDir: './tests',

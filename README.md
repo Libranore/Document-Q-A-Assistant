@@ -108,3 +108,19 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 真实模型联调单独运行，不使用本机模型替身：先完成 `mvn package`，确保上述三个 `MANUAL_MODEL_*` 环境变量已配置，然后运行 `npx playwright test --config=playwright.live.config.mjs`。使用本机 Chrome 时仍可设置 `CHROME_PATH`；如果使用其他构建包，可用 `MANUAL_TEST_JAR` 指定 JAR 路径。
 
 联调在 18091 端口和独立内存数据库中使用人工编写的测试手册，覆盖单手册缺依据项、连续追问与刷新引用、多文档范围、同条件冲突及不同环境区分，并观察真实流式结果是否在结束前展示引用。测试不会修改工作区原有的手册和会话。结果保存在 `test-results/live-results.json`，包含本次问答事件和流式展示时间；密钥不写入测试文件或结果。
+
+### 在项目内核对实际交付
+
+项目成员在「交付任务」选择 GitLab 票据、代码 MR 和 GitLab 环境名。可填写 MR 的完整提交号，留空时从当前头提交开始。进行中的任务随 MR 新提交复核，完成操作会冻结版本。项目创建者可在负责人离开后转交任务。API 与网页使用同一成员会话，入口为 `/api/projects/{project}/tasks`，详情、完成和转交分别使用 `GET /{id}`、`POST /{id}/complete` 和 `POST /{id}/transfer`。
+
+票据可用 Markdown 清单逐行列要求，例如 `- [ ] 支付失败最多重试 5 次。`。单项票据也可直接使用描述。依赖写作 `（依赖：要求原文）`，多个依赖用顿号连接。核对会在代码 MR 或关联票据的 MR 中查找逐行对应的获批规格。实现调查引用目标 MR 修订中的新增代码。证据不足时显示「无法确定」。
+
+CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每行结果绑定场景原文和环境，可额外声明 SHA，系统会与 job、pipeline 和目标提交核对。重跑使用各自的 job ID。报告示例为
+
+```json
+[{"scenario":"支付失败最多重试 5 次。","environment":"production","result":"pass"}]
+```
+
+人工测试可在交付票据或同仓库关联票据留言。首行写「交付测试」，下一行写包含 `scenario`、`environment`、`result` 和完整 `sha` 的 JSON 对象。`result` 可取 `pass` 或 `fail`。受限票据的记录按阅读者的 GitLab 权限展示。若报告之间存在分歧，可在通过的构建结果中附加 `correction` 对象，使用 `report` 指定被纠正引用的 SHA-256 摘要，`reason` 说明原因，并在该构建的 `delivery-trace.json` 数组中提供同一提交、场景、环境及纠正记录。旧结果留在历史快照。
+
+项目问答中的「上线了吗」会展示可读任务的决定、部署和测试依据。负责人在票据中的「今晚先上线，明天补测。」可作为决定引用。实际部署以 GitLab 对应 SHA 和环境的成功记录为准。

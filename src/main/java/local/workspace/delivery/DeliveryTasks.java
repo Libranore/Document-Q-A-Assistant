@@ -1,0 +1,264 @@
+package local.workspace.delivery;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.servlet.http.HttpServletRequest;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import static org.springframework.http.HttpStatus.*;
+import static local.workspace.delivery.TaskInvestigation.*;
+
+@RestController
+@ConditionalOnProperty(name="delivery.jdbc-url")
+@RequestMapping("/api/projects/{project}/tasks")
+class DeliveryTasks {
+    record Create(int issue,int mr,String environment,String sha) {}
+    record Transfer(String account) {}
+    record Task(String id,Target target,String creator,String owner,boolean completed) {}
+    record Summary(String id,String creator,String owner,boolean completed) {}
+    record Event(String action,String actor,String assignee,String at) {}
+    record Citation(String url,String quote,String digest) {
+        Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\\n"+quote));}
+    }
+    record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence) {}
+    record Snapshot(int revision,String at,String sha,String environment,List<Row> items,List<Citation> release,
+                    List<Citation> deployment,boolean verified) {}
+    record View(String id,String creator,String owner,boolean completed,boolean canComplete,boolean canTransfer,
+                String versionStatus,List<Event> history,List<Snapshot> snapshots) {}
+    record Stored(int revision,String at,Report report) {}
+    private final DeliveryDatabase data;
+    private final RepositorySync sync;
+    private final PrivateProjects projects;
+    private final TaskInvestigation investigation;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation) {
+        this.data=data;this.sync=sync;this.projects=projects;this.investigation=investigation;
+    }
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${delivery.task-refresh-ms:120000}",initialDelayString="${delivery.task-refresh-ms:120000}")
+    void refreshOpenTasks() {
+        var open=data.db.query("select project,id from delivery_task where completed=false",(r,i)->List.of(r.getString(1),r.getString(2)));
+        for(var row:open) {
+            try {
+                data.tx.executeWithoutResult(tx->{
+                    var task=task(row.get(0),row.get(1));
+                    if(!task.completed && member(row.get(0),task.owner)) report(row.get(0),task,task.owner,true,false,null);
+                });
+            } catch(ResponseStatusException ex) {
+                // Preserve the last verified revision while the member or GitLab is unavailable.
+            }
+        }
+    }
+    record AnswerRef(String task,int revision,String versionStatus) {}
+    List<AnswerRef> lookup(String project,String account,ProjectEvidence.Scope scope) {
+        if((scope.branch()!=null && !scope.branch().isBlank()) || (scope.business()!=null && !scope.business().isBlank())) return List.of();
+        var result=new ArrayList<AnswerRef>();
+        var ids=data.db.queryForList("select id from delivery_task where project=? order by id",String.class,project);
+        for(String id:ids) data.tx.executeWithoutResult(tx->{
+            var task=task(project,id);
+            if(scope.issue()!=null && scope.issue()!=task.target.issue() || scope.mr()!=null && scope.mr()!=task.target.mr()) return;
+            var view=report(project,task,account,task.owner.equals(account),false,null);
+            if(!view.snapshots.isEmpty()) result.add(new AnswerRef(id,view.snapshots.get(view.snapshots.size()-1).revision,view.versionStatus));
+        });
+        return result;
+    }
+    record ReleaseAnswer(String text,List<Citation> sources) {}
+    ReleaseAnswer answer(String project,String account,List<AnswerRef> refs) {
+        var lines=new ArrayList<String>();
+        var sources=new LinkedHashSet<Citation>();
+        for(var ref:refs) data.tx.executeWithoutResult(tx->{
+            var view=report(project,task(project,ref.task),account,false,false,null);
+            for(var s:view.snapshots) if(s.revision==ref.revision) {
+                lines.add(s.environment+" · "+s.sha);
+                if(!ref.versionStatus.isEmpty()) lines.add(ref.versionStatus);
+                if(!s.release.isEmpty()) lines.add("负责人已同意上线");
+                lines.add(s.deployment.isEmpty()?"实际部署待确认":"已上线");
+                sources.addAll(s.release);sources.addAll(s.deployment);
+                for(var item:s.items) {
+                    lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
+                    sources.addAll(item.evidence);
+                }
+            }
+        });
+        return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources));
+    }
+    private Task task(String project,String id) {
+        return data.db.query("select * from delivery_task where project=? and id=? for update",(r,i)->
+            new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment")),
+                r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed")),project,id).stream()
+            .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+    }
+    private boolean member(String project,String account) {
+        return !data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
+            String.class,project,account).isEmpty();
+    }
+    private void event(String task,String action,String actor,String owner) {
+        int seq=data.db.queryForObject("select count(*) from delivery_task_event where task=?",Integer.class,task)+1;
+        data.db.update("insert into delivery_task_event values(?,?,?,?,?,?)",task,seq,action,actor,owner,Instant.now().toString());
+    }
+    @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
+        projects.require(project,Accounts.current(request));
+        return data.db.query("select id,creator,owner_account,completed from delivery_task where project=? order by id",
+            (r,i)->new Summary(r.getString(1),r.getString(2),r.getString(3),r.getBoolean(4)),project);
+    }
+    @PostMapping View create(@PathVariable String project,@RequestBody Create input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120)
+            throw new ResponseStatusException(BAD_REQUEST);
+        return data.tx.execute(tx->{
+            var access=sync.access(project,account);
+            if(access==null) throw new ResponseStatusException(CONFLICT,"请先连接 GitLab");
+            String id=UUID.randomUUID().toString();
+            data.db.update("""
+                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account)
+                values(?,?,?,?,?,?,?,?)
+                """,id,project,access.repository(),input.issue,input.mr,input.environment.strip(),account,account);
+            event(id,"创建",account,account);
+            return report(project,task(project,id),account,true,false,input.sha);
+        });
+    }
+    @GetMapping("/{id}") View detail(@PathVariable String project,@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return data.tx.execute(tx->{var task=task(project,id);return report(project,task,account,task.owner.equals(account),false,null);});
+    }
+    @PostMapping("/{id}/complete") View complete(@PathVariable String project,@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return data.tx.execute(tx->{
+            var task=task(project,id);
+            if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
+            if(task.completed) throw new ResponseStatusException(CONFLICT);
+            return report(project,task,account,true,true,null);
+        });
+    }
+    @PostMapping("/{id}/transfer") View transfer(@PathVariable String project,@PathVariable String id,@RequestBody Transfer input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.owner(project,account);
+        return data.tx.execute(tx->{
+            var task=task(project,id);
+            if(task.completed || member(project,task.owner)) throw new ResponseStatusException(CONFLICT);
+            if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
+            data.db.update("update delivery_task set owner_account=? where id=?",input.account,id);
+            event(id,"转交",account,input.account);
+            return report(project,task(project,id),account,false,false,null);
+        });
+    }
+    private View report(String project,Task task,String account,boolean refresh,boolean finish,String selected) {
+        var membership=projects.require(project,account);
+        if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
+        var t=task.target;
+        var access=sync.access(project,account);
+        var reader=new Reader(access!=null && access.repository().equals(t.repository())?access:null);
+        var issue=reader.read(issuePath(t));
+        var merge=reader.read(GitLab.mr(t.repository(),t.mr()));
+        boolean visible=issue!=null && issue.path("iid").asInt()==t.issue() && merge!=null && merge.path("iid").asInt()==t.mr();
+        var stored=new ArrayList<>(data.db.query("select revision,recorded,report from delivery_task_snapshot where task=? order by revision",
+            (r,i)->new Stored(r.getInt(1),r.getString(2),sync.decode(r.getString(3),new TypeReference<Report>(){})),task.id));
+        if(stored.isEmpty() && !visible) throw new ResponseStatusException(NOT_FOUND);
+        if(refresh && visible && !task.completed) {
+            var prev=stored.isEmpty()?null:stored.get(stored.size()-1).report;
+            String head=merge.path("sha").asText();
+            String observed=data.db.queryForObject("select observed_head from delivery_task where id=?",String.class,task.id);
+            if(selected==null && head.equals(observed) && prev!=null) selected=prev.sha();
+            var current=investigation.investigate(project,account,t,access,issue,merge,selected,prev);
+            data.db.update("update delivery_task set observed_head=?,target_sha=? where id=?",head,current.sha(),task.id);
+            if(!current.equals(prev)) {
+                var entry=new Stored(stored.size()+1,Instant.now().toString(),current);
+                data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
+                    task.id,entry.revision,entry.at,sync.encode(current));
+                stored.add(entry);
+            }
+        }
+        var snapshots=visible?stored.stream().map(s->project(s,t,reader)).toList():List.<Snapshot>of();
+        boolean verified=!snapshots.isEmpty() && snapshots.get(snapshots.size()-1).verified;
+        boolean canComplete=!task.completed && task.owner.equals(account) && verified;
+        if(finish) {
+            if(!canComplete) throw new ResponseStatusException(CONFLICT,"仍有未核实事项");
+            data.db.update("update delivery_task set completed=true where id=?",task.id);
+            event(task.id,"完成",account,account);
+        }
+        boolean completed=finish || task.completed;
+        String status="";
+        if(visible && completed && !stored.get(stored.size()-1).report.sha().equals(merge.path("sha").asText()))
+            status="当前版本待核对";
+        if(!status.isEmpty() && data.db.queryForObject("""
+            select count(*) from delivery_task where project=? and repository=? and ticket=? and mr=? and environment=?
+            and id<>? and target_sha=? and exists(select 1 from delivery_task_snapshot s where s.task=delivery_task.id)
+            """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),task.id,merge.path("sha").asText())>0)
+            status="新版已有核对任务";
+        var history=data.db.query("select action,actor,assignee,occurred from delivery_task_event where task=? order by seq",
+            (r,i)->new Event(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),task.id);
+        return new View(task.id,task.creator,task.owner,completed,canComplete && !finish,
+            !completed && membership.creator().equals(account) && !member(project,task.owner),status,history,snapshots);
+    }
+    private class Reader {
+        final RepositorySync.Access access;
+        final Map<String,Optional<JsonNode>> cache=new HashMap<>();
+        Reader(RepositorySync.Access access) {this.access=access;}
+        JsonNode read(String endpoint) {
+            if(access==null) return null;
+            return cache.computeIfAbsent(endpoint,key->{
+                try {
+                    var n=sync.git.optional(access.token(),key);
+                    return n==null || n.isNull()?Optional.empty():Optional.of(n);
+                } catch(ResponseStatusException e) {return Optional.empty();}
+            }).orElse(null);
+        }
+        boolean allows(Source source) {
+            if(source==null) return false;
+            var live=read(source.endpoint());
+            if(live==null) return false;
+            if(source.endpoint().matches(".*/notes/[0-9]+")) return source.quote().equals(live.path("body").asText().strip());
+            return true;
+        }
+        List<Citation> citations(List<Source> sources) {
+            return sources.stream().filter(this::allows).map(s->new Citation(s.url(),s.quote())).toList();
+        }
+    }
+    private Snapshot project(Stored stored,Target t,Reader reader) {
+        var report=stored.report;
+        var rows=new ArrayList<Row>();
+        boolean verified=!report.items().isEmpty();
+        for(var item:report.items()) {
+            if(!item.approvals().stream().allMatch(reader::allows)) {verified=false;continue;}
+            var citations=new ArrayList<>(reader.citations(item.approvals()));
+            String implementation="无法确定";
+            if(reader.allows(item.implementation())) {
+                implementation=item.code();
+                citations.add(new Citation(item.implementation().url(),item.implementation().quote()));
+            }
+            var outcomes=new HashSet<String>();
+            boolean hiddenFailure=false;
+            var corrected=new HashSet<String>();
+            for(var test:report.tests()) {
+                if(test.scenario().equals(item.scenario()) && test.sha().equals(report.sha()) && test.environment().equals(t.environment()) &&
+                    test.outcome().equals("pass") && reader.allows(test.source()) && reader.allows(test.log())) {
+                    corrected.add(test.corrects());citations.add(new Citation(test.log().url(),test.log().quote()));
+                }
+            }
+            for(var test:report.tests()) {
+                if(!test.scenario().equals(item.scenario()) || !test.sha().equals(report.sha()) || !test.environment().equals(t.environment())) continue;
+                if(reader.allows(test.source())) {
+                    citations.add(new Citation(test.source().url(),test.source().quote()));
+                    if(!test.outcome().equals("fail") || !corrected.contains(EvidenceSearch.digest(test.source().url()+"\n"+test.source().quote())))
+                        outcomes.add(test.outcome());
+                } else if(test.outcome().equals("fail")) hiddenFailure=true;
+            }
+            String test=outcomes.size()>1?"结果矛盾":outcomes.contains("fail")?"失败":outcomes.contains("pass")?"通过":"待测试";
+            String todo=!item.gate().equals("已获批")?item.gate():switch(test) {
+                case "失败" -> "修复并复测";
+                case "结果矛盾" -> "查明差异并复测";
+                case "待测试" -> "补测";
+                default -> implementation.equals("符合")?"":"核实实现";
+            };
+            boolean acceptanceChecked=report.acceptance().containsKey(item.scenario());
+            if(todo.isEmpty() && !acceptanceChecked) todo="等待验收调查";
+            verified &= todo.isEmpty() && !hiddenFailure;
+            rows.add(new Row(item.scenario(),item.gate(),implementation,test,todo,citations));
+        }
+        return new Snapshot(stored.revision,stored.at,report.sha(),t.environment(),rows,reader.citations(report.releases()),
+            reader.citations(report.deployments()),verified);
+    }
+}

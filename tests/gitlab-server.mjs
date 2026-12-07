@@ -1,4 +1,5 @@
 // Synthetic GitLab REST responses for the shared API/browser acceptance scenario.
+import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
@@ -22,10 +23,13 @@ createServer(async(req,res)=>{
   if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
     await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
+  if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(!token || denied.has(token)) return send({},403);
+  if(deliveryCase(url,token,send)) return;
   if(teamCase(req,url,token,send)) return;
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');
   if(p==='') return send({id:21,path_with_namespace:'team/pay'});
+  if(p==='/issues/51') return send({iid:51,description:'- [ ] 正式环境支付失败后最多重试 5 次。'});
   if(p==='/merge_requests') return send([{iid:1}]);
   const mr='/merge_requests/1';
   if(p===mr) return send({iid:1,sha:code});

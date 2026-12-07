@@ -165,6 +165,10 @@ def investigate_reason(state: Inquiry):
 
 def main():
     initial = receive()
+    if initial.pop("deliveryTask", False):
+        from delivery import investigate
+        send(investigate(initial, model_plan))
+        return
     if initial.pop("projectHistory", False):
         send({"event": "claim"})
         initial = receive()

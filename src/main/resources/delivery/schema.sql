@@ -87,3 +87,19 @@ create table if not exists delivery_inquiry_event (
  chat varchar(36) references delivery_inquiry, event_id varchar(64), description varchar(40) not null,
  primary key(chat,event_id)
 );
+
+create table if not exists delivery_task (
+ id varchar(36) primary key, project varchar(36) not null references delivery_project,
+ repository varchar(540) not null, ticket integer not null, mr integer not null, environment varchar(120) not null,
+ creator varchar(64) not null, owner_account varchar(64) not null, completed boolean not null default false
+);
+alter table delivery_task add column if not exists observed_head varchar(64);
+alter table delivery_task add column if not exists target_sha varchar(64);
+create table if not exists delivery_task_snapshot (
+ task varchar(36) references delivery_task, revision integer, report text not null, recorded varchar(40) not null,
+ primary key(task,revision)
+);
+create table if not exists delivery_task_event (
+ task varchar(36) references delivery_task, seq integer, action varchar(16) not null, actor varchar(64) not null,
+ assignee varchar(64) not null, occurred varchar(40) not null, primary key(task,seq)
+);
