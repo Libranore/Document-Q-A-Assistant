@@ -161,7 +161,7 @@ test('服务重启后从检查点重领，预算暂停与重复继续保留唯�
   const client=member.request,page=await member.newPage();
   const file=info.outputPath('checkpoint').replaceAll('\\','/');
   const db=process.env.DELIVERY_RUNTIME_TEST_JDBC_URL || 'jdbc:h2:file:'+file+';MODE=PostgreSQL;WRITE_DELAY=0';
-  const settings={MANUAL_MODEL_KEY:'restart-only',DELIVERY_INQUIRY_LEASE_MS:'3000',DELIVERY_JDBC_URL:db};
+  const settings={MANUAL_MODEL_KEY:'restart-only',DELIVERY_INQUIRY_LEASE_MS:'1200',DELIVERY_JDBC_URL:db};
   const ready=()=>expect.poll(async()=>(await client.get('/projects.html').catch(()=>null))?.status(),{timeout:20000}).toBe(200);
   let app=startApp(18175,18174,settings);
   const hold='http://127.0.0.1:18082/hold-history';
@@ -171,6 +171,11 @@ test('服务重启后从检查点重领，预算暂停与重复继续保留唯�
     const {id}=await post(client,'/api/projects',{name:'重启演练'}),root='/api/projects/'+id;
     await post(client,root+'/repository',{repository:'team/collab'});
     await post(client,root+'/connection',{token:'full-'+key});
+    // The GitLab file read outlasts a lease while the worker continues to renew it.
+    await client.post('http://127.0.0.1:18173/delay-next-file?token=full-'+key);
+    const slow=await post(client,root+'/questions',{question});
+    expect(slow.run.status).toBe('complete');
+    expect(slow.answer).toContain('银杏');
     await client.put(hold,{data:{question}});
     const pending=client.post(root+'/questions',{data:{question}}).catch(()=>null);
     let url;

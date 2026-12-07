@@ -189,23 +189,23 @@ def main():
             if not isinstance(result.get("topic"), str):
                 raise ValueError("invalid topic")
             return {k: result[k] for k in ("topic", "scope", "intent")}
-        def step(state, phase):
+        def step(state, phase, following):
             selected = {k: state[k] for k in ("topic", "scope", "intent")}
             if phase == "plan":
                 selected = choose({"question": state["question"]})
-            send(dict(tool=phase, plan=selected))
+            send(dict(tool=phase, plan=selected, next=following))
             reply = receive()
             if not isinstance(reply.get("citations"), list):
                 raise ValueError("invalid evidence checkpoint")
-            return dict(**selected, sources=reply["citations"], phase=reply["next"], remaining=state["remaining"]-1)
+            return dict(**selected, sources=reply["citations"], phase="done" if reply.get("localAnswer") else following, remaining=state["remaining"]-1)
 
         def route(state):
             return END if state["phase"] == "done" or state["remaining"] <= 0 else state["phase"]
 
         graph = StateGraph(Inquiry)
-        graph.add_node("sources_step", lambda state: step(state, "sources"))
-        graph.add_node("plan_step", lambda state: step(state, "plan"))
-        graph.add_node("verify_step", lambda state: step(state, "verify"))
+        graph.add_node("sources_step", lambda state: step(state, "sources", "plan"))
+        graph.add_node("plan_step", lambda state: step(state, "plan", "verify"))
+        graph.add_node("verify_step", lambda state: step(state, "verify", "done"))
         routes = {"sources": "sources_step", "plan": "plan_step", "verify": "verify_step", END: END}
         for node in [START, "sources_step", "plan_step", "verify_step"]:
             graph.add_conditional_edges(node, route, routes)

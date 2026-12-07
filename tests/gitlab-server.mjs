@@ -9,14 +9,18 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
-createServer((req,res)=>{
+const slowReads=new Set();
+createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
   if(url.pathname==='/health') return send({});
   if(url.pathname==='/deny' && req.method==='POST') {denied.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
   const token=req.headers['private-token'];
+  if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
+    await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(!token || denied.has(token)) return send({},403);
   if(teamCase(req,url,token,send)) return;

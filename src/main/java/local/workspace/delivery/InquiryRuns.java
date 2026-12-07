@@ -84,10 +84,10 @@ class InquiryRuns {
                 String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
                     projects.require(project,account);
                     charge(key,token,n);
-                },(phase,selected)->{
+                },tool->{
                     var sources=evidence.sources(project,account,attempt.checkpoint.at,null);
-                    var answer=attempt.step(phase,selected,sources);
-                    return Map.of("next",attempt.phase,"citations",answer.citations().stream().map(Reference::sha).toList());
+                    var answer=attempt.step(tool,sources);
+                    return Map.of("localAnswer",tool.phase().equals("sources") && !sources.online(),"citations",answer.citations().stream().map(Reference::sha).toList());
                 });
                 if(stopped.isEmpty()) return;
                 if(!stopped.equals(attempt.phase)) throw new WorkerStop("工作进程回报与检查点不符",0,0);
@@ -95,7 +95,8 @@ class InquiryRuns {
                 if(attempt.claim().containsKey("skip")) return;
                 var sources=evidence.sources(project,account,attempt.checkpoint.at,null);
                 while(!attempt.phase.equals("done") && attempt.remaining>0)
-                    attempt.step(attempt.phase,attempt.checkpoint.result.plan(),sources);
+                    attempt.step(new ToolStep(attempt.phase,attempt.phase.equals("plan")?"verify":"done",
+                        attempt.checkpoint.result.plan()),sources);
             }
             if(!attempt.phase.equals("done")) pause(key,token,"本轮查证预算已用完");
         } catch(WorkerStop stop) {
@@ -137,7 +138,7 @@ class InquiryRuns {
     private class Attempt {
         final String project,account,key,token;
         Checkpoint checkpoint;
-        String phase;
+        volatile String phase;
         int remaining=budget;
         Attempt(String project,String account,String key,String token) {
             this.project=project;this.account=account;this.key=key;this.token=token;
@@ -156,20 +157,18 @@ class InquiryRuns {
             if(data.db.update("update delivery_inquiry set due=? where chat=? and lease=? and due>?",time+leaseMs,key,token,time)!=1)
                 throw new ResponseStatusException(CONFLICT,"查证租约已过期");
         }
-        Answer step(String requested,Plan plan,ProjectEvidence.Sources sources) {
-            if(!phase.equals(requested) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
+        Answer step(ToolStep tool,ProjectEvidence.Sources sources) {
+            Plan plan=tool.plan();
+            if(!phase.equals(tool.phase()) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             var scope=checkpoint.result.scope();
             var hits=search.rank(checkpoint.question,plan,evidence.scoped(project,sources,scope),
                 new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true).hits();
             boolean partial=phase.equals("sources") && sources.online();
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
                 history.answer(checkpoint.question,plan,hits,checkpoint.at);
-            phase=switch(phase) {
-                case "sources" -> partial?"plan":"done";
-                case "plan" -> "verify";
-                case "verify" -> "done";
-                default -> throw new IllegalStateException(phase);
-            };
+            Phase next=Phase.read(tool.next());
+            if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
+            phase=phase.equals("sources") && !sources.online()?"done":next.code();
             save(project,account,key,token,phase,new Investigation(plan,answer,scope));
             remaining--;
             return answer;

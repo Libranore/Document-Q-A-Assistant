@@ -69,8 +69,28 @@ class DecisionInquiry {
         final int retries;
         WorkerStop(String reason,long delay,int retries) {super(reason);this.delay=delay;this.retries=retries;}
     }
+    record ToolStep(String phase,String next,Plan plan) {}
+    // Keep reading lease renewals even while the caller is blocked on a GitLab tool.
+    private BlockingQueue<JsonNode> workerMessages(BufferedReader reader,Runnable renew,Process process) {
+        var messages=new LinkedBlockingQueue<JsonNode>();
+        var pump=new Thread(()->{
+            try {
+                String line;
+                while((line=reader.readLine())!=null) {
+                    var call=json.readTree(line);
+                    if("renew".equals(call.path("event").asText())) renew.run();
+                    else messages.put(call);
+                }
+            } catch(IOException | RuntimeException ex) {process.destroyForcibly();}
+            catch(InterruptedException ex) {Thread.currentThread().interrupt();}
+            finally {messages.add(json.nullNode());}
+        },"inquiry-worker-pipe");
+        pump.setDaemon(true);
+        pump.start();
+        return messages;
+    }
     String investigate(java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
-                       java.util.function.IntConsumer charge,java.util.function.BiFunction<String,Plan,Map<String,Object>> step) {
+                       java.util.function.IntConsumer charge,java.util.function.Function<ToolStep,Map<String,Object>> step) {
         Process process=null;
         try {
             process=workerBuilder().start();
@@ -84,41 +104,41 @@ class DecisionInquiry {
                 send(writer,initial);
                 if(initial.containsKey("skip")) return "";
 
-                String line;
-                while((line=reader.readLine())!=null) {
-                    var call=json.readTree(line);
-                    if("renew".equals(call.path("event").asText())) {
-                        renew.run();
-                        continue;
+                try {
+                    var messages=workerMessages(reader,renew,process);
+                    while(true) {
+                        var call=messages.take();
+                        if(call.isNull()) break;
+                        if("model-call".equals(call.path("event").asText())) {
+                            charge.accept(call.required("attempt").asInt());
+                            send(writer,Map.of("accepted",true));
+                            continue;
+                        }
+                        if(call.has("failure")) {
+                            String reason=switch(call.path("failure").asText()) {
+                                case "quota-wait" -> "等待共享模型额度";
+                                case "quota-unavailable" -> "Redis 暂时不可用，无法取得共享模型额度";
+                                case "model-timeout" -> "模型调用超时";
+                                default -> "模型暂时不可用";
+                            };
+                            throw new WorkerStop(reason,call.path("failure").asText().equals("quota-wait")?
+                                Math.max(1,call.path("retryAfterMs").asLong()):0,call.path("retries").asInt());
+                        }
+                        if(call.has("result")) return call.path("result").asText();
+                        var result=call.path("plan");
+                        if(Set.of("sources","plan","verify").contains(call.path("tool").asText()) && result.hasNonNull("topic") &&
+                            Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
+                            Set.of("decision","code").contains(result.path("intent").asText())) {
+                            var plan=json.treeToValue(result,Plan.class);
+                            send(writer,step.apply(new ToolStep(call.path("tool").asText(),call.path("next").asText(),plan)));
+                            continue;
+                        }
+                        break;
                     }
-                    if("model-call".equals(call.path("event").asText())) {
-                        charge.accept(call.required("attempt").asInt());
-                        send(writer,Map.of("accepted",true));
-                        continue;
-                    }
-                    if(call.has("failure")) {
-                        String reason=switch(call.path("failure").asText()) {
-                            case "quota-wait" -> "等待共享模型额度";
-                            case "quota-unavailable" -> "Redis 暂时不可用，无法取得共享模型额度";
-                            case "model-timeout" -> "模型调用超时";
-                            default -> "模型暂时不可用";
-                        };
-                        throw new WorkerStop(reason,call.path("failure").asText().equals("quota-wait")?
-                            Math.max(1,call.path("retryAfterMs").asLong()):0,call.path("retries").asInt());
-                    }
-                    if(call.has("result")) return call.path("result").asText();
-                    var result=call.path("plan");
-                    if(Set.of("sources","plan","verify").contains(call.path("tool").asText()) && result.hasNonNull("topic") &&
-                        Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
-                        Set.of("decision","code").contains(result.path("intent").asText())) {
-                        var plan=json.treeToValue(result,Plan.class);
-                        send(writer,step.apply(call.path("tool").asText(),plan));
-                        continue;
-                    }
-                    break;
-                }
+                } finally {process.destroyForcibly();}
             }
-        } catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
+        } catch(InterruptedException e) {Thread.currentThread().interrupt();}
+        catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
         finally {if(process!=null && process.isAlive()) process.destroyForcibly();}
         throw new WorkerStop("工作进程中断",0,0);
     }
