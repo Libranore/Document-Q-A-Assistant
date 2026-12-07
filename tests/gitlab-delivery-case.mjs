@@ -15,14 +15,15 @@ export function deliveryCase(url,token,send){
   const spec='验收要求.md',code='payments/Retry.java';
   const mixed=repo.includes('mixed');
   const partial=repo.includes('partial');
-  const desc='- [ ] '+scenario+(partial?'\n- [ ] 退款最多重试 2 次。\n- [ ] 写入审计记录。':'')+(mixed?'\n- [ ] 发送通知。\n- [ ] 保存记录。（依赖：发送通知。）':'');
+  const required=repo.includes('tracefault')?scenario+'仅供故障演练。':scenario;
+  const desc='- [ ] '+required+(partial?'\n- [ ] 退款最多重试 2 次。\n- [ ] 写入审计记录。':'')+(mixed?'\n- [ ] 发送通知。\n- [ ] 保存记录。（依赖：发送通知。）':'');
   const issue={iid:ticket,id:17,project_id:12,description:desc,title:'发布验收',updated_at:'2026-03-01T00:00:00Z',assignees:[{username:'lead'}]};
   const note=(id,body)=>({id,body,author:{username:'lead'},created_at:'2026-03-02T00:00:00Z'});
   const manual=note(12,'交付测试\n'+JSON.stringify({sha:current,environment:prod,scenario,result:'pass'}));
   const notes=[note(11,'今晚先上线，明天补测。')];
   if(stage==='alternative') notes.push(manual);
   const jobs=stage==='explained'?[81,82,83]:stage==='conflict'?[81,82]:stage==='failed'?[81]:stage==='passed'?[82]:[80];
-  const file={blob_id:'a'.repeat(40),content:Buffer.from(scenario+'\n保存记录。'+(partial?'\n退款最多重试 2 次。\n写入审计记录。':'')).toString('base64')};
+  const file={blob_id:'a'.repeat(40),content:Buffer.from(required+'\n保存记录。'+(partial?'\n退款最多重试 2 次。\n写入审计记录。':'')).toString('base64')};
   const versions=[{id:1,head_commit_sha:current,created_at:'2026-03-01T00:00:00Z'}];
   if(sha===next) versions.push({id:2,head_commit_sha:next,created_at:'2026-03-03T00:00:00Z'});
   if(p==='')send({id:12,path_with_namespace:repo});

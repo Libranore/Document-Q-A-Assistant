@@ -10,7 +10,7 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
-const slowReads=new Set();
+const slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
@@ -19,12 +19,24 @@ createServer(async(req,res)=>{
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/hold-task-tool') {
+    const token=url.searchParams.get('token');
+    if(req.method==='PUT') heldIssues.add(token);
+    if(req.method==='DELETE') heldIssues.delete(token);
+    return send({reading:readingIssues.has(token)});
+  }
   const token=req.headers['private-token'];
   if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
     await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(!token || denied.has(token)) return send({},403);
+  if(url.pathname.endsWith('/issues/17') && heldIssues.has(token)){
+    readingIssues.add(token);
+    while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));
+    readingIssues.delete(token);
+    if(res.destroyed) return;
+  }
   if(deliveryCase(url,token,send)) return;
   if(teamCase(req,url,token,send)) return;
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');

@@ -6,12 +6,16 @@ const path = '/api/projects/' + encodeURIComponent(id);
 let account;
 async function api(url, method='GET', data) {
   const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
-  if (!response.ok) throw Object.assign(new Error(),{status:response.status});
+  const runId=response.headers.get("X-Delivery-Run");
+  if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
-  return text && JSON.parse(text);
+  const result=text && JSON.parse(text);
+  if(runId && result) result.runId=runId;
+  return result;
 }
 function fail(error) {
-  $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'该记录已经存在。'})[error.status] || '操作失败，请稍后重试。';
+  $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
+  if(error.runId) $('error').textContent+=' 运行标识 '+error.runId;
 }
 function handle(element,event,action) {
   element.addEventListener(event,async e=>{
@@ -234,17 +238,21 @@ async function tasks() {
     li.append(button('查看交付任务',()=>openTask(t.id)));return li;
   }));
 }
-async function openTask(id) {
+async function openTask(id,created) {
   const panel=$('taskReport');
-  panel.replaceChildren();
+  panel.replaceChildren(node('p','正在核对交付任务…'));
   const url=path+'/tasks/'+id;
-  const task=await api(url);
+  let task;
+  try {task=created || await api(url);}
+  catch(error) {panel.replaceChildren(button('重新核对',()=>openTask(id)));throw error;}
+  panel.replaceChildren();
   function sources(parent,list) {
     for(const ref of list) {
       const link=node('a',ref.quote);link.href=ref.url;parent.append(node('br',''),link);
     }
   }
   panel.append(node('h3',(task.completed?'已完成':'进行中')+' · '+task.owner),node('p',task.versionStatus));
+  panel.append(node('p','运行标识 '+task.runId));
   for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee));
   if(!task.snapshots.length) panel.append(node('p','当前没有可读的交付依据。'));
   for(const s of [...task.snapshots].reverse()) {
@@ -262,15 +270,15 @@ async function openTask(id) {
   }
   if(!task.completed) panel.append(button('重新核对',()=>openTask(id)));
   if(task.canComplete) panel.append(button('完成交付任务',async()=>{
-    await api(url+'/complete','POST',{});await tasks();await openTask(id);
+    const result=await api(url+'/complete','POST',{});await tasks();await openTask(id,result);
   }));
   if(task.canTransfer) {
     const select=node('select','');select.setAttribute('aria-label','接手成员');
     for(const member of await api(path+'/members')) if(member.accepted) select.append(option(member.account,member.account));
-    panel.append(select,button('转交任务',async()=>{await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id);}));
+    panel.append(select,button('转交任务',async()=>{const result=await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id,result);}));
   }
 }
 form('newTask',async data=>{
   const t=await api(path+'/tasks','POST',{...data,issue:Number(data.issue),mr:Number(data.mr),sha:data.sha.trim()||null});
-  await tasks();await openTask(t.id);
+  await tasks();await openTask(t.id,t);
 });

@@ -1,4 +1,5 @@
 """Agent B checks each approved requirement against the selected MR revision."""
+import time
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -16,7 +17,7 @@ class Investigation(TypedDict, total=False):
     acceptance: dict
 
 
-def investigate(initial, model):
+def investigate(initial, model, send):
     def affected_requirements(state):
         prior = state["prior"]
         if not prior:
@@ -54,9 +55,22 @@ def investigate(initial, model):
         return {"acceptance": grouped}
 
     graph = StateGraph(Investigation)
-    graph.add_node("impact", affected_requirements)
-    graph.add_node("implementation", implementation)
-    graph.add_node("acceptance", acceptance)
+    def timed(name, action):
+        def run(state):
+            start = time.monotonic()
+            outcome = "failed"
+            try:
+                result = action(state)
+                outcome = "ok"
+                return result
+            finally:
+                send(dict(event="step", step=name, outcome=outcome,
+                          ms=int((time.monotonic()-start)*1000)))
+        return run
+
+    for name, action in [("impact", affected_requirements), ("implementation", implementation),
+                         ("acceptance", acceptance)]:
+        graph.add_node(name, timed(name, action))
     graph.add_edge(START, "impact")
     graph.add_edge("impact", "implementation")
     graph.add_edge("implementation", "acceptance")

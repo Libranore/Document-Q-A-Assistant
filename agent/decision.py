@@ -20,9 +20,12 @@ def receive():
 
 
 pipe_lock = threading.Lock()
+delivery_run = None
 
 
 def send(message):
+    if delivery_run is not None:
+        message["runId"] = delivery_run
     with pipe_lock:
         print(json.dumps(message, ensure_ascii=False), flush=True)
 
@@ -97,6 +100,8 @@ def model_plan(instruction, task, state, retries=0):
     request = Request(os.environ["MANUAL_MODEL_URL"], json.dumps(payload).encode(), headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["MANUAL_MODEL_KEY"]
     })
+    if delivery_run:
+        request.add_header("X-Delivery-Run", delivery_run)
     for attempt in range(retries, 2):
         while True:
             try:
@@ -111,17 +116,30 @@ def model_plan(instruction, task, state, retries=0):
         send({"event": "model-call", "attempt": attempt})
         if receive() != {"accepted": True}:
             raise ValueError("expired inquiry")
+        start = time.monotonic()
+        outcome = "failed"
+        tokens = -1
         try:
             with urlopen(request, timeout=20) as response:
-                message = json.load(response)["choices"][0]["message"]["content"].strip()
-            break
+                data = json.load(response)
+            usage = (data.get("usage") or {}).get("total_tokens")
+            if isinstance(usage, int) and usage >= 0:
+                tokens = usage
+            message = data["choices"][0]["message"]["content"].strip()
+            if message.startswith("```") and message.endswith("```"):
+                message = message.split("\n", 1)[1][:-3]
+            result = json.loads(message)
+            outcome = "ok"
+            return result
         except HTTPError as error:
             if attempt or error.code not in (429, 502, 503, 504):
                 raise
+            outcome = "retry"
+        finally:
+            if delivery_run:
+                send(dict(event="step", step="model", outcome=outcome, attempt=attempt+1,
+                          ms=int((time.monotonic()-start)*1000), tokens=tokens))
 
-    if message.startswith("```") and message.endswith("```"):
-        message = message.split("\n", 1)[1][:-3]
-    return json.loads(message)
 
 def plan(state: Inquiry):
     instruction = (
@@ -164,10 +182,12 @@ def investigate_reason(state: Inquiry):
 
 
 def main():
+    global delivery_run
     initial = receive()
     if initial.pop("deliveryTask", False):
+        delivery_run = initial.pop("runId")
         from delivery import investigate
-        send(investigate(initial, model_plan))
+        send(investigate(initial, model_plan, send))
         return
     if initial.pop("projectHistory", False):
         send({"event": "claim"})

@@ -3,6 +3,7 @@ package local.workspace.delivery;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -34,7 +35,9 @@ class DeliveryTasks {
     private final PrivateProjects projects;
     private final TaskInvestigation investigation;
     private final ProjectEvidence evidence;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence) {
+    private final DeliveryRuns runs;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs) {
+        this.runs=runs;
         this.evidence=evidence;
         this.data=data;this.sync=sync;this.projects=projects;this.investigation=investigation;
     }
@@ -43,10 +46,11 @@ class DeliveryTasks {
         var open=data.db.query("select project,id from delivery_task where completed=false",(r,i)->List.of(r.getString(1),r.getString(2)));
         for(var row:open) {
             try {
-                data.tx.executeWithoutResult(tx->{
+                runs.execute("scheduled-refresh",null,()->data.tx.execute(tx->{
                     var task=task(row.get(0),row.get(1));
                     if(!task.completed && member(row.get(0),task.owner)) report(row.get(0),task,task.owner,true,false,null);
-                });
+                    return null;
+                }));
             } catch(ResponseStatusException ex) {
                 // Preserve the last verified revision while the member or GitLab is unavailable.
             }
@@ -120,11 +124,12 @@ class DeliveryTasks {
         return data.db.query("select id,creator,owner_account,completed from delivery_task where project=? order by id",
             (r,i)->new Summary(r.getString(1),r.getString(2),r.getString(3),r.getBoolean(4)),project);
     }
-    @PostMapping View create(@PathVariable String project,@RequestBody Create input,HttpServletRequest request) {
+    @PostMapping View create(@PathVariable String project,@RequestBody Create input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
+        projects.require(project,account);
         if(input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120 || (input.configuration!=null && input.configuration.length()>120))
             throw new ResponseStatusException(BAD_REQUEST);
-        return data.tx.execute(tx->{
+        return runs.execute("create",response,()->data.tx.execute(tx->{
             var access=sync.access(project,account);
             if(access==null) throw new ResponseStatusException(CONFLICT,"请先连接 GitLab");
             String id=UUID.randomUUID().toString();
@@ -134,35 +139,35 @@ class DeliveryTasks {
                 """,id,project,access.repository(),input.issue,input.mr,input.environment.strip(),account,account,input.configuration==null?"":input.configuration.strip());
             event(id,"创建",account,account);
             return report(project,task(project,id),account,true,false,input.sha);
-        });
+        }));
     }
-    @GetMapping("/{id}") View detail(@PathVariable String project,@PathVariable String id,HttpServletRequest request) {
+    @GetMapping("/{id}") View detail(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return data.tx.execute(tx->{var task=task(project,id);return report(project,task,account,task.owner.equals(account),false,null);});
+        return runs.execute("detail",response,()->data.tx.execute(tx->{var task=task(project,id);return report(project,task,account,task.owner.equals(account),false,null);}));
     }
-    @PostMapping("/{id}/complete") View complete(@PathVariable String project,@PathVariable String id,HttpServletRequest request) {
+    @PostMapping("/{id}/complete") View complete(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return data.tx.execute(tx->{
+        return runs.execute("complete",response,()->data.tx.execute(tx->{
             var task=task(project,id);
             if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
             if(task.completed) throw new ResponseStatusException(CONFLICT);
             if(!sync.reconcile(project,account)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
             return report(project,task,account,true,true,null);
-        });
+        }));
     }
-    @PostMapping("/{id}/transfer") View transfer(@PathVariable String project,@PathVariable String id,@RequestBody Transfer input,HttpServletRequest request) {
+    @PostMapping("/{id}/transfer") View transfer(@PathVariable String project,@PathVariable String id,@RequestBody Transfer input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.owner(project,account);
-        return data.tx.execute(tx->{
+        return runs.execute("transfer",response,()->data.tx.execute(tx->{
             var task=task(project,id);
             if(task.completed || member(project,task.owner)) throw new ResponseStatusException(CONFLICT);
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=? where id=?",input.account,id);
             event(id,"转交",account,input.account);
             return report(project,task(project,id),account,false,false,null);
-        });
+        }));
     }
     private View report(String project,Task task,String account,boolean refresh,boolean finish,String selected) {
         var membership=projects.require(project,account);
@@ -224,7 +229,10 @@ class DeliveryTasks {
                 try {
                     var n=sync.git.optional(access.token(),key);
                     return n==null || n.isNull()?Optional.empty():Optional.of(n);
-                } catch(ResponseStatusException e) {return Optional.empty();}
+                } catch(ResponseStatusException e) {
+                    if(e.getStatusCode().is5xxServerError()) throw e;
+                    return Optional.empty();
+                }
             }).orElse(null);
         }
         boolean allows(Source source) {

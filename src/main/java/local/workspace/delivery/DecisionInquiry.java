@@ -69,11 +69,21 @@ class DecisionInquiry {
             var active=process;
             CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
             try(var writer=process.outputWriter(StandardCharsets.UTF_8);var reader=process.inputReader(StandardCharsets.UTF_8)) {
-                send(writer,Map.of("deliveryTask",true,"requirements",requirements,"changes",changes,"scenarios",scenarios,"tests",tests,"target",target,"prior",prior));
+                String run=Objects.toString(DeliveryRuns.id(),UUID.randomUUID().toString());
+                send(writer,Map.of("deliveryTask",true,"runId",run,"requirements",requirements,"changes",changes,"scenarios",scenarios,"tests",tests,"target",target,"prior",prior));
                 String line;
                 while((line=reader.readLine())!=null) {
                     var message=json.readTree(line);
-                    if("model-call".equals(message.path("event").asText())) send(writer,Map.of("accepted",true));
+                    if(!run.equals(message.path("runId").asText())) throw new IOException("Run mismatch");
+                    String event=message.path("event").asText();
+                    if("model-call".equals(event)) send(writer,Map.of("accepted",true));
+                    if("quota-wait".equals(event)) DeliveryRuns.event("model-quota","waiting",0,1,-1);
+                    if("step".equals(event)) {
+                        String step=message.path("step").asText(), outcome=message.path("outcome").asText();
+                        if(Set.of("model","impact","implementation","acceptance").contains(step) &&
+                            Set.of("ok","retry","failed").contains(outcome))
+                            DeliveryRuns.event(step,outcome,message.path("ms").asLong(),message.path("attempt").asInt(1),message.path("tokens").asLong(-1));
+                    }
                     if(message.path("findings").isObject()) {
                         var results=new HashMap<String,TaskInvestigation.Finding>();
                         for(String scenario:requirements) {
@@ -93,9 +103,9 @@ class DecisionInquiry {
                     }
                 }
             }
-        } catch(IOException ignored) { /* An unavailable investigation cannot verify code. */ }
+        } catch(IOException ignored) { /* Report a bounded failure without worker input or stderr. */ }
         finally {if(process!=null) process.destroyForcibly();}
-        return new Judgement(Map.of(),Map.of());
+        throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"交付核对工作进程中断");
     }
     record Plan(String topic,String scope,String intent) {}
     record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope) {

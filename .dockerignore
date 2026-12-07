@@ -1,0 +1,6 @@
+**
+!agent/
+!agent/*.py
+!agent/requirements.txt
+!target/
+!target/manual-workspace-0.1.0.jar

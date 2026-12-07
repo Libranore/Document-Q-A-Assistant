@@ -124,3 +124,55 @@ CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每
 人工测试可在交付票据或同仓库关联票据留言。首行写「交付测试」，下一行写包含 `scenario`、`environment`、`result` 和完整 `sha` 的 JSON 对象。`result` 可取 `pass` 或 `fail`。受限票据的记录按阅读者的 GitLab 权限展示。若报告之间存在分歧，可在通过的构建结果中附加 `correction` 对象，使用 `report` 指定被纠正引用的 SHA-256 摘要，`reason` 说明原因。若失败事件归属有误，失败报告须记录事件标识 `observation` 和原归属 `subject`。在该构建的 `delivery-trace.json` 数组中提供相同事件标识、实际归属 `actualSubject`、相同提交、场景、环境、配置及纠正记录。旧结果留在历史快照。
 
 项目问答中的「上线了吗」会展示可读任务的决定、部署和测试依据。负责人在票据中的「今晚先上线，明天补测。」可作为决定引用。实际部署以 GitLab 对应 SHA 和环境的成功记录为准。
+
+
+## 生产部署与交付核对排障
+
+在仓库根目录运行 `mvn package`，再运行 `docker build -t delivery-assistant:<发布版本> .`。Compose 使用同一应用镜像运行 Java 和它通过标准输入输出启动的 Python 工作进程。设置 `DELIVERY_IMAGE` 为构建出的版本或镜像摘要，并从部署密钥存储注入 `DELIVERY_DB_PASSWORD`、`DELIVERY_TOKEN_KEY` 和三个 `MANUAL_MODEL_*` 变量。自托管 GitLab 另设 `DELIVERY_GITLAB_URL`。使用 `docker compose up -d --wait` 启动，默认入口在本机 8088 端口，`DELIVERY_PORT` 可改端口。首次导入二版数据时，在首个账号注册前将已停机的 `manuals.mv.db` 放入 `legacy` 卷，确保应用 UID 10001 可读。
+
+成员在项目的交付报告或失败提示中复制运行标识。任务 API 在响应头 `X-Delivery-Run` 返回相同标识。维护者运行 `docker compose logs app | grep -F "delivery_run=$run_id "` 核对该次请求。定时重新核对的入口步骤为 `scheduled-refresh`。日志按步骤记录 GitLab 工具、审批资料检索、Python 调查及模型调用。`ms` 是该步骤的耗时，外层步骤包含内层耗时。`attempt` 从 1 开始计每次模型请求的尝试，`tokens` 取服务商返回的本次总用量，-1 表示未获得用量。按同一运行中全部模型尝试统计已知用量，保留缺失标记。
+
+| 维护者看到的记录 | 成员看到的结果与操作 |
+| --- | --- |
+| `queue/backlog` 后出现 `queue/ok` | 请求已取得执行名额，网页继续核对。 |
+| `queue/busy` | HTTP 429 和 `Retry-After`，网页提示积压，可重新核对。 |
+| `gitlab-*/timeout` 或上游 HTTP 504 | HTTP 504，网页提示取材超时。本轮事务回滚，取材恢复后可重试。 |
+| `model/retry` 后出现第 2 次 `model/ok` | 同一核对继续，报告显示最终结果。工作进程中断时返回 HTTP 503。 |
+
+每个 Java 实例默认允许 4 个并发交付核对，等候名额最多 2000 毫秒。用 `DELIVERY_TASK_CONCURRENCY`、`DELIVERY_TASK_QUEUE_WAIT_MS` 和 `DELIVERY_GITLAB_TIMEOUT_MS` 调整实例配置。常规运行记录只输出随机标识、固定步骤、结果和数值。
+
+## 备份、恢复与发布回退
+
+以下命令在有 Docker Compose v2 的 Linux 主机上从仓库根目录执行。备份保存 PostgreSQL 中的手册、会话、成员、加密连接、核对快照、任务和检查点。将归档存放到受控的备份存储，另存原发布镜像摘要、Compose 配置、部署密钥和二版 H2 原文件。恢复 GitLab 取材需要原 `DELIVERY_TOKEN_KEY` 以及仍有效的个人凭据。
+
+1. 在发布窗口暂停入口写入，指定正在服务的 Compose 项目名。停应用后留存回退点。
+
+   ```sh
+   export COMPOSE_PROJECT_NAME=delivery
+   previous_image=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")
+   docker image tag "$previous_image" delivery-assistant:rollback-point
+   docker compose stop app
+   sh ops/recovery.sh backup /backups/delivery-before-upgrade.dump
+   ```
+
+2. 恢复演练或候选升级使用一个新的 Compose 项目名及独立数据库卷。保留原实例，在验收期间给新实例分配独立端口。脚本在空目标库中以单事务执行恢复；成功后再启动应用。
+
+   ```sh
+   export COMPOSE_PROJECT_NAME=delivery-candidate DELIVERY_PORT=8089
+   sh ops/recovery.sh restore /backups/delivery-before-upgrade.dump
+   docker compose up -d --wait
+   ```
+
+3. 候选版本启动或业务验收失败时停止候选应用，重新选择已保存的发布镜像，将同一备份恢复到新的回退项目。原服务已停止后，可将回退实例接到原入口。
+
+   ```sh
+   docker compose stop app
+   export COMPOSE_PROJECT_NAME=delivery-rollback DELIVERY_PORT=8088
+   export DELIVERY_IMAGE=delivery-assistant:rollback-point
+   sh ops/recovery.sh restore /backups/delivery-before-upgrade.dump
+   docker compose up -d --wait
+   ```
+
+4. 重新登录，用原书签打开旧会话，点击引用检查版本和高亮，复查已完成报告的代码链接。用另一账号检查成员范围，在未完成任务核对目标版本与测试环境。记录恢复至就绪和业务验证完成的耗时，再放行写入。若切换后已经接受新写入，先保全并核对这段增量，再决定回退点。
+
+在专用测试机执行 `npm run test:release` 可复验批准判定、权限、版本错配、任务误关及 Compose 实际恢复。先按上述步骤构建并设置 `DELIVERY_IMAGE`，准备现有 Playwright、Java、Python 和 Redis 测试环境。单独演练运行 `npx playwright test -c playwright.release.config.mjs`，默认占用本机 18928 端口，使用随机命名的 Compose 项目、独立数据卷和本地 GitLab、模型替身。用例从二版样本生成 H2 文件，执行导入、备份、新卷恢复、失败升级与回退，核对每张业务表的行数。结果和耗时写入 Playwright 输出目录的 `recovery.json`。

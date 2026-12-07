@@ -104,7 +104,7 @@ class TaskInvestigation {
             diffs.add(new Change(path,diff));
         }
         if(incomplete) diffs.clear();
-        var docs=approvals.documents(project,account,Instant.now(),null).stream()
+        var docs=DeliveryRuns.measure("retrieve-approvals",()->approvals.documents(project,account,Instant.now(),null)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
         var latest=new LinkedHashMap<List<Object>,Document>();
         for(var doc:docs) latest.put(List.of(doc.ref().mr(),doc.ref().path()),doc);
@@ -169,8 +169,8 @@ class TaskInvestigation {
             else affected.add(item.scenario);
         }
         if(!pending.isEmpty() || !affected.isEmpty()) {
-            var decision=worker.investigateDelivery(pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
-                .map(TestResult::identity).toList(),Map.of("sha",sha,"environment",t.environment,"configuration",t.configuration),prior);
+            var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
+                .map(TestResult::identity).toList(),Map.of("sha",sha,"environment",t.environment,"configuration",t.configuration),prior));
             cached.putAll(decision.findings());
             acceptance.putAll(decision.acceptance());
         }

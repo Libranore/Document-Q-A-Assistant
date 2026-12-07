@@ -19,7 +19,10 @@ class GitLab {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final ObjectMapper json;
     final String host;
-    GitLab(ObjectMapper json,@Value("${delivery.gitlab-url:https://gitlab.com}") String host) {
+    private final Duration timeout;
+    GitLab(ObjectMapper json,@Value("${delivery.gitlab-url:https://gitlab.com}") String host,
+           @Value("${delivery.gitlab-timeout-ms:15000}") long timeoutMs) {
+        timeout=Duration.ofMillis(timeoutMs);
         this.json=json;
         this.host=host.replaceFirst("/+$","");
         var uri=URI.create(this.host);
@@ -33,18 +36,42 @@ class GitLab {
     JsonNode get(String token,String endpoint) { return read(token,endpoint,false).body; }
     JsonNode optional(String token,String endpoint) { return read(token,endpoint,true).body; }
     private record Page(JsonNode body,String next) {}
+    // Keep repository names, file paths, refs and search parameters out of the trace.
+    private static String tool(String endpoint) {
+        String path=endpoint.split("\\?",2)[0];
+        if(path.contains("/repository/files/")) return "gitlab-file";
+        if(path.contains("/versions")) return "gitlab-versions";
+        if(path.contains("/notes")) return "gitlab-notes";
+        if(path.contains("/approval")) return "gitlab-approval";
+        if(path.contains("/issues")) return "gitlab-issue";
+        if(path.contains("/jobs")) return "gitlab-job";
+        if(path.contains("/pipelines")) return "gitlab-pipeline";
+        if(path.contains("/deployments")) return "gitlab-deployment";
+        return "gitlab-project";
+    }
     private Page read(String token,String endpoint,boolean optional) {
-        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+endpoint)).timeout(Duration.ofSeconds(15))
+        long start=System.nanoTime();
+        String step=DeliveryRuns.id()==null?"gitlab":tool(endpoint);
+        DeliveryRuns.event(step,"start",0,1,-1);
+        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+endpoint)).timeout(timeout)
             .header("PRIVATE-TOKEN",token).GET().build();
         try {
             var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             int status=response.statusCode();
+            DeliveryRuns.event(step,status==200?"ok":"http-"+status,DeliveryRuns.elapsed(start),1,-1);
+            if(status==504) throw new ResponseStatusException(GATEWAY_TIMEOUT);
             if (optional && (status==403 || status==404)) return new Page(json.nullNode(),"");
             if (status!=200) throw new ResponseStatusException(status==403 || status==404 || status==401 ? FORBIDDEN : BAD_GATEWAY);
             return new Page(json.readTree(response.body()),response.headers().firstValue("x-next-page").orElse(""));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); throw new ResponseStatusException(SERVICE_UNAVAILABLE);
-        } catch (IOException e) { throw new ResponseStatusException(BAD_GATEWAY); }
+        } catch (HttpTimeoutException ex) {
+            DeliveryRuns.event(step,"timeout",DeliveryRuns.elapsed(start),1,-1);
+            throw new ResponseStatusException(GATEWAY_TIMEOUT);
+        } catch (IOException e) {
+            DeliveryRuns.event(step,"failed",DeliveryRuns.elapsed(start),1,-1);
+            throw new ResponseStatusException(BAD_GATEWAY);
+        }
     }
     List<JsonNode> list(String token,String endpoint) {
         return pages(token,endpoint,false);

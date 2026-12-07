@@ -1,4 +1,7 @@
 import {test,expect} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
+import {startApp,stop} from './runtime-app.mjs';
+import {scenario} from './gitlab-delivery-case.mjs';
 import {randomUUID} from 'node:crypto';
 
 const user=()=>({account:'task'+randomUUID().slice(0,8),password:'member-password'});
@@ -135,4 +138,68 @@ test('网页指定代码版本并查看部分实现，提交号在刷新后保�
   await page.getByLabel('你的问题').fill('上线了吗？');await page.getByRole('button',{name:'发送问题'}).click();
   await expect(page.locator('#conversation')).toContainText('实际部署待确认');
   await expect(page.locator('#conversation')).toContainText('负责人已同意上线');
+});
+
+test('一次交付核对的 API 和网页都显示维护者可检索的运行标识',async({page})=>{
+  const f=await fixture(page,'trace');
+  const response=await page.request.post(f.root+'/tasks',{data:{issue:17,mr:8,environment:'production'}});
+  expect(response.status()).toBe(200);
+  expect(response.headers()['x-delivery-run']).toMatch(/^[a-f0-9-]{36}$/);
+  const task=await response.json();
+  const detail=page.waitForResponse(r=>r.url().endsWith('/tasks/'+task.id));
+  await f.open();
+  await expect(page.locator('#taskReport')).toContainText((await detail).headers()['x-delivery-run']);
+});
+
+test('工具超时与排队告警对应网页结果，恢复请求保留模型重试及用量',async({browser},info)=>{
+  test.setTimeout(60000);
+  const log=info.outputPath('delivery.log');
+  const baseURL='http://127.0.0.1:18177';
+  const app=startApp(18177,18174,{LOGGING_FILE_NAME:log,DELIVERY_MODEL_LIMIT:'1000',
+    DELIVERY_TASK_CONCURRENCY:'1',DELIVERY_TASK_QUEUE_WAIT_MS:'100',DELIVERY_GITLAB_TIMEOUT_MS:'1800'});
+  const member=await browser.newContext({baseURL});
+  const page=await member.newPage(), client=page.request;
+  const token='private-'+randomUUID();
+  const hold='http://127.0.0.1:18173/hold-task-tool?token='+token;
+  try {
+    await expect.poll(async()=>(await client.get('/projects.html').catch(()=>null))?.status(),{timeout:20000}).toBe(200);
+    const creator=user();
+    await post(client,'/api/accounts',creator);
+    const {id}=await post(client,'/api/projects',{name:'故障演练'}),root='/api/projects/'+id;
+    await post(client,root+'/repository',{repository:'delivery/tracefault-'+randomUUID()});
+    await post(client,root+'/connection',{token});
+    const secretQuestion='private-chat-'+randomUUID();
+    await post(client,root+'/questions',{question:secretQuestion});
+    await client.put('http://127.0.0.1:18082/retry-delivery/'+encodeURIComponent(scenario+'仅供故障演练。'));
+    const created=await client.post(root+'/tasks',{data:{issue:17,mr:8,environment:'production'}});
+    expect(created.status()).toBe(200);
+    const url=root+'/tasks/'+(await created.json()).id;
+    const rows=async run=>(await readFile(log,'utf8')).split('\n').filter(l=>l.includes('delivery_run='+run)).join('\n');
+    const trace=await rows(created.headers()['x-delivery-run']);
+    for(const step of ['retrieve-approvals','gitlab-issue','python-worker','implementation','acceptance','create'])
+      expect(trace).toContain('step='+step+' outcome=ok');
+    expect(trace).toMatch(/step=model outcome=retry ms=\d+ attempt=1/);
+    expect(trace).toMatch(/step=model outcome=ok ms=\d+ attempt=2 tokens=37/);
+    await page.goto('/projects.html?project='+id);
+    await client.put(hold);
+    const stalled=client.get(url);
+    await expect.poll(async()=>(await (await client.get(hold)).json()).reading).toBe(true);
+    const rejected=page.waitForResponse(r=>r.url().endsWith(url));
+    await page.getByRole('button',{name:'查看交付任务'}).click();
+    const busy=await rejected;
+    expect(busy.status()).toBe(429);
+    await expect(page.locator('#error')).toContainText('队列积压');
+    await expect(page.locator('#error')).toContainText(busy.headers()['x-delivery-run']);
+    expect(await rows(busy.headers()['x-delivery-run'])).toContain('step=queue outcome=busy');
+    const timeout=await stalled;
+    expect(timeout.status()).toBe(504);
+    expect(await rows(timeout.headers()['x-delivery-run'])).toContain('step=gitlab-issue outcome=timeout');
+    await page.getByRole('button',{name:'重新核对'}).click();
+    await expect(page.locator('#error')).toContainText('取材超时');
+    await client.delete(hold);
+    await page.getByRole('button',{name:'重新核对'}).click();
+    await expect(page.locator('#taskReport')).toContainText('补测');
+    const logs=await readFile(log,'utf8');
+    for(const secret of [token,scenario,'return retries < 5;',secretQuestion,creator.password]) expect(logs).not.toContain(secret);
+  } finally {await client.delete(hold);await member.close();await stop(app);}
 });

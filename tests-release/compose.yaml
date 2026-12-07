@@ -1,0 +1,13 @@
+services:
+  fixtures:
+    image: node:22-alpine
+    stop_grace_period: 1s
+    network_mode: service:app
+    volumes:
+      - ./tests:/fixtures:ro
+    command: ["sh","-c","node /fixtures/gitlab-server.mjs & exec node /fixtures/model-server.mjs"]
+    healthcheck:
+      test: ["CMD","node","-e","Promise.all([18173,18082].map(p=>fetch('http://127.0.0.1:'+p+'/health').then(r=>{if(!r.ok)process.exit(1)})))"]
+      interval: 2s
+      timeout: 4s
+      retries: 10
