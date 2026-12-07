@@ -21,7 +21,7 @@ class CandidateSearch {
     record Metrics(boolean hit,int searches,long micros) {}
     record Result(List<Hit> hits,Metrics metrics) {}
     record Range(int start,int end) {}
-    record Candidate(int version,Range passage,double score,List<Range> conditions) {}
+    record Candidate(int documentIndex,Range passage,double score,List<Range> conditions) {}
     record Scope(String project,String member,String time,boolean online,ProjectEvidence.Scope filters) {}
     private final EvidenceSearch search;
     private final DeliveryDatabase data;
@@ -74,7 +74,7 @@ class CandidateSearch {
             select p.index_revision,c.generation from delivery_project p left join delivery_connection c
             on c.project=p.id and c.account=? where p.id=?
             """,(r,i)->List.of(r.getLong(1),Objects.toString(r.getString(2),"")),scope.member,scope.project);
-        return "delivery:candidates:v1:"+digest(encode(List.of(CONFIG,scope,revision,question,plan,versions)));
+        return "delivery:candidates:v2:"+digest(encode(List.of(CONFIG,scope,revision,question,plan,versions)));
     }
     private String encode(Object value) {
         try {return json.writeValueAsString(value);}
@@ -85,7 +85,7 @@ class CandidateSearch {
     }
     private static Range range(Document passage) {return new Range(passage.ref().start(),passage.ref().end());}
     private static Hit restore(Candidate candidate,List<Document> docs) {
-        var doc=docs.get(candidate.version);
+        var doc=docs.get(candidate.documentIndex);
         var lines=ManualMarkdown.evidenceLines(doc.text());
         return new Hit(passage(doc,lines,candidate.passage),candidate.score,candidate.conditions.stream().map(r->passage(doc,lines,r)).toList());
     }

@@ -3,8 +3,6 @@ package local.workspace.delivery;
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.*;
-import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -16,12 +14,18 @@ import static org.springframework.http.HttpStatus.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class InquiryRuns {
+    private enum Phase {
+        SOURCES("检索可读原文",""), PLAN("核对问题范围并生成回答","已检索可读原文"),
+        VERIFY("核验回答及引用","已核对问题范围"), DONE("","已核验回答及引用");
+        final String pending,completed;
+        Phase(String pending,String completed) {this.pending=pending;this.completed=completed;}
+        String code() {return name().toLowerCase(Locale.ROOT);}
+        static Phase read(String code) {return valueOf(code.toUpperCase(Locale.ROOT));}
+    }
     record Progress(String status,String reason,String pending,int calls,long waitMs,List<String> completed) {}
     record Entry(String id,String question) {}
     private record Checkpoint(String question,Instant at,String phase,String timeScope,int retries,Investigation result) {}
     private final long leaseMs;
-    private final ScheduledExecutorService heartbeats=Executors.newSingleThreadScheduledExecutor();
-    @PreDestroy void stopHeartbeats() {heartbeats.shutdownNow();}
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
     private final RepositorySync sync;
@@ -67,70 +71,40 @@ class InquiryRuns {
                    wait_ms,waiting_since from delivery_inquiry r where chat=?
             """,(r,i)->{
             boolean expired=r.getString(1).equals("running") && r.getLong(4)<=time;
-            String pending=switch(r.getString(3)) {
-                case "sources" -> "检索可读原文";
-                case "plan" -> "核对问题范围并生成回答";
-                case "verify" -> "核验回答及引用";
-                default -> "";
-            };
+            String pending=Phase.read(r.getString(3)).pending;
             return new Progress(expired?"paused":r.getString(1),expired?"工作进程中断，租约已过期":r.getString(2),pending,r.getInt(5),r.getLong(6)+(r.getLong(7)==0?0:Math.max(0,time-r.getLong(7))),completed);
         },key).stream().findFirst().orElse(new Progress("complete","","",0,0,List.of()));
     }
     void advance(String project,String key,String account) {
         projects.require(project,account);
         String token=UUID.randomUUID().toString();
-        long time=now();
-        if(data.db.update("""
-            update delivery_inquiry set lease=?,due=?,retry_count=case when status='waiting' then retry_count else 0 end,status='running',reason='',
-                wait_ms=wait_ms+case when waiting_since>0 then ?-waiting_since else 0 end,waiting_since=0
-            where chat=? and (status='paused' or (status in ('running','waiting') and due<=?))
-            """,token,time+leaseMs,time,key,time)==0) return;
-        var renewal=heartbeats.scheduleWithFixedDelay(()->{
-            long now=now();
-            if(now-time<120_000) data.db.update("update delivery_inquiry set due=? where chat=? and lease=? and due>?",
-                now+leaseMs,key,token,now);
-        },leaseMs/3,leaseMs/3,TimeUnit.MILLISECONDS);
+        var attempt=new Attempt(project,account,key,token);
         try {
-            var checkpoint=data.db.queryForObject("""
-                select question,cutoff,phase,time_scope,retry_count,payload from delivery_chat join delivery_inquiry on chat=id
-                where id=? and project=? and account=?
-                """,(r,i)->new Checkpoint(r.getString(1),Instant.parse(r.getString(2)),r.getString(3),r.getString(4),r.getInt(5),
-                    sync.decode(r.getString(6),new TypeReference<Investigation>(){})),key,project,account);
-            var sources=evidence.sources(project,account,checkpoint.at,null);
-            var scope=checkpoint.result.scope();
-            var docs=evidence.scoped(project,sources,scope);
-            java.util.function.Function<Plan,Investigation> verify=plan->new Investigation(plan,
-                history.answer(checkpoint.question,plan,search.rank(checkpoint.question,plan,docs,
-                    new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true).hits(),checkpoint.at),scope);
-            String phase=checkpoint.phase;
-            var result=checkpoint.result;
-            int steps=0;
-            if(phase.equals("sources")) {
-                result=verify.apply(result.plan());
-                phase=sources.online()?"plan":"done";
-                save(project,account,key,token,phase,result);
-                steps++;
+            if(sync.status(project,account).connected()) {
+                String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
+                    projects.require(project,account);
+                    charge(key,token,n);
+                },(phase,selected)->{
+                    var sources=evidence.sources(project,account,attempt.checkpoint.at,null);
+                    var answer=attempt.step(phase,selected,sources);
+                    return Map.of("next",attempt.phase,"citations",answer.citations().stream().map(Reference::sha).toList());
+                });
+                if(stopped.isEmpty()) return;
+                if(!stopped.equals(attempt.phase)) throw new WorkerStop("工作进程回报与检查点不符",0,0);
+            } else {
+                if(attempt.claim().containsKey("skip")) return;
+                var sources=evidence.sources(project,account,attempt.checkpoint.at,null);
+                while(!attempt.phase.equals("done") && attempt.remaining>0)
+                    attempt.step(attempt.phase,attempt.checkpoint.result.plan(),sources);
             }
-            if(phase.equals("plan") && steps<budget) {
-                if(sources.online()) {
-                    worker.investigate(checkpoint.question,checkpoint.retries,attempt->charge(key,token,attempt),plan->{
-                        var checked=verify.apply(plan);
-                        save(project,account,key,token,"verify",checked);
-                        return checked.answer();
-                    });
-                } else save(project,account,key,token,"verify",verify.apply(result.plan()));
-                phase="verify";
-                steps++;
-            }
-            if(phase.equals("verify") && steps<budget) {
-                // A resumed verification reopens the member's current sources.
-                var checked=checkpoint.phase.equals("verify")?verify.apply(result.plan()):null;
-                save(project,account,key,token,"done",checked);
-                phase="done";
-            }
-            if(!phase.equals("done")) pause(key,token,"本轮查证预算已用完");
+            if(!attempt.phase.equals("done")) pause(key,token,"本轮查证预算已用完");
         } catch(WorkerStop stop) {
-            if(stop.delay==0) pause(key,token,stop.getMessage());
+            if(attempt.checkpoint==null) {
+                data.db.update("""
+                    update delivery_inquiry set status='paused',reason=?,wait_ms=wait_ms+case when waiting_since>0 then ?-waiting_since else 0 end,waiting_since=0
+                    where chat=? and (status='paused' or (status='waiting' and due<=?))
+                    """,stop.getMessage(),now(),key,now());
+            } else if(stop.delay==0) pause(key,token,stop.getMessage());
             else {
                 long since=now();
                 data.db.update("""
@@ -144,7 +118,62 @@ class InquiryRuns {
         } catch(RuntimeException e) {
             pause(key,token,"工作进程中断");
             throw e;
-        } finally {renewal.cancel(false);}
+        }
+    }
+    private boolean acquire(String token,String key,long time) {
+        return data.db.update("""
+            update delivery_inquiry set lease=?,due=?,retry_count=case when status='waiting' then retry_count else 0 end,status='running',reason='',
+                wait_ms=wait_ms+case when waiting_since>0 then ?-waiting_since else 0 end,waiting_since=0
+            where chat=? and (status='paused' or (status in ('running','waiting') and due<=?))
+            """,token,time+leaseMs,time,key,time)==1;
+    }
+    private Checkpoint loadCheckpoint(String key,String project,String account) {
+        return data.db.queryForObject("""
+                select question,cutoff,phase,time_scope,retry_count,payload from delivery_chat join delivery_inquiry on chat=id
+                where id=? and project=? and account=?
+                """,(r,i)->new Checkpoint(r.getString(1),Instant.parse(r.getString(2)),r.getString(3),r.getString(4),r.getInt(5),
+                    sync.decode(r.getString(6),new TypeReference<Investigation>(){})),key,project,account);
+    }
+    private class Attempt {
+        final String project,account,key,token;
+        Checkpoint checkpoint;
+        String phase;
+        int remaining=budget;
+        Attempt(String project,String account,String key,String token) {
+            this.project=project;this.account=account;this.key=key;this.token=token;
+        }
+        Map<String,Object> claim() {
+            if(!acquire(token,key,now())) return Map.of("skip",true);
+            checkpoint=loadCheckpoint(key,project,account);
+            phase=checkpoint.phase;
+            var plan=checkpoint.result.plan();
+            return Map.of("question",checkpoint.question,"modelRetries",checkpoint.retries,"phase",phase,"remaining",budget,
+                "topic",plan.topic(),"scope",plan.scope(),"intent",plan.intent(),"heartbeatMs",leaseMs/3);
+        }
+        void renew() {
+            if("done".equals(phase)) return;
+            long time=now();
+            if(data.db.update("update delivery_inquiry set due=? where chat=? and lease=? and due>?",time+leaseMs,key,token,time)!=1)
+                throw new ResponseStatusException(CONFLICT,"查证租约已过期");
+        }
+        Answer step(String requested,Plan plan,ProjectEvidence.Sources sources) {
+            if(!phase.equals(requested) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
+            var scope=checkpoint.result.scope();
+            var hits=search.rank(checkpoint.question,plan,evidence.scoped(project,sources,scope),
+                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true).hits();
+            boolean partial=phase.equals("sources") && sources.online();
+            Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
+                history.answer(checkpoint.question,plan,hits,checkpoint.at);
+            phase=switch(phase) {
+                case "sources" -> partial?"plan":"done";
+                case "plan" -> "verify";
+                case "verify" -> "done";
+                default -> throw new IllegalStateException(phase);
+            };
+            save(project,account,key,token,phase,new Investigation(plan,answer,scope));
+            remaining--;
+            return answer;
+        }
     }
     private void charge(String key,String token,int attempt) {
         data.tx.executeWithoutResult(tx->{
@@ -165,7 +194,7 @@ class InquiryRuns {
             try {advance(entry.project,entry.chat,entry.account);}
             catch(ResponseStatusException ex) {
                 if(ex.getStatusCode()==NOT_FOUND)
-                    data.db.update("update delivery_inquiry set status='paused',reason='项目权限已变更' where chat=? and status='waiting'",entry.chat);
+                    data.db.update("update delivery_inquiry set status='paused',reason='项目权限已变更',wait_ms=wait_ms+?-waiting_since,waiting_since=0 where chat=? and status='waiting'",now(),entry.chat);
             }
         }
     }
@@ -181,15 +210,11 @@ class InquiryRuns {
                 update delivery_inquiry set phase=?,status=?,lease=?,due=? where chat=? and lease=? and due>?
                 """,phase,done?"complete":"running",done?null:token,time+leaseMs,key,token,time)!=1)
                 throw new ResponseStatusException(CONFLICT,"查证租约已过期");
-            String event=switch(phase) {
-                case "plan" -> "1-已检索可读原文";
-                case "verify" -> "2-已核对问题范围";
-                case "done" -> "3-已核验回答及引用";
-                default -> throw new IllegalArgumentException(phase);
-            };
-            data.db.update("insert into delivery_inquiry_event values(?,?,?) on conflict do nothing",key,event.substring(0,1),event.substring(2));
-            if(result==null) return;
+            var completed=Phase.read(phase);
+            data.db.update("insert into delivery_inquiry_event values(?,?,?) on conflict do nothing",
+                key,Integer.toString(completed.ordinal()),completed.completed);
             data.db.update("update delivery_chat set payload=? where id=?",sync.encode(result),key);
+            data.db.update("delete from delivery_personal_citation where chat=?",key);
             for(var ref:result.answer().citations().stream().filter(r->r.kind()==SourceKind.PERSONAL).distinct()
                     .sorted(Comparator.comparing(Reference::blob)).toList()) {
                 UUID manual=UUID.fromString(ref.blob());

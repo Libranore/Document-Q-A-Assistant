@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+import threading
 
 import redis
 import os
@@ -18,8 +19,12 @@ def receive():
     return json.loads(sys.stdin.readline())
 
 
+pipe_lock = threading.Lock()
+
+
 def send(message):
-    print(json.dumps(message, ensure_ascii=False), flush=True)
+    with pipe_lock:
+        print(json.dumps(message, ensure_ascii=False), flush=True)
 
 
 @tool
@@ -38,6 +43,8 @@ class Inquiry(TypedDict, total=False):
     intent: str
     version: str
     sources: list[str]
+    phase: str
+    remaining: int
 
 
 class QuotaWait(Exception):
@@ -99,6 +106,7 @@ def model_plan(instruction, task, state, retries=0):
                 if task == "project-history":
                     wait.retries = attempt
                     raise
+                send({"event": "quota-wait", "delay": wait.delay_ms})
                 time.sleep(wait.delay_ms / 1000)
         send({"event": "model-call", "attempt": attempt})
         if receive() != {"accepted": True}:
@@ -158,6 +166,16 @@ def investigate_reason(state: Inquiry):
 def main():
     initial = receive()
     if initial.pop("projectHistory", False):
+        send({"event": "claim"})
+        initial = receive()
+        if initial.get("skip"):
+            return
+        interval = initial.pop("heartbeatMs") / 1000
+        def renew():
+            while True:
+                time.sleep(interval)
+                send({"event": "renew"})
+        threading.Thread(target=renew, daemon=True).start()
         retries = initial.pop("modelRetries", 0)
         def choose(state):
             instruction = (
@@ -171,20 +189,28 @@ def main():
             if not isinstance(result.get("topic"), str):
                 raise ValueError("invalid topic")
             return {k: result[k] for k in ("topic", "scope", "intent")}
+        def step(state, phase):
+            selected = {k: state[k] for k in ("topic", "scope", "intent")}
+            if phase == "plan":
+                selected = choose({"question": state["question"]})
+            send(dict(tool=phase, plan=selected))
+            reply = receive()
+            if not isinstance(reply.get("citations"), list):
+                raise ValueError("invalid evidence checkpoint")
+            return dict(**selected, sources=reply["citations"], phase=reply["next"], remaining=state["remaining"]-1)
+
+        def route(state):
+            return END if state["phase"] == "done" or state["remaining"] <= 0 else state["phase"]
+
         graph = StateGraph(Inquiry)
-        graph.add_node("choose", choose)
-        graph.add_edge(START, "choose")
-        def inspect_history(state):
-            send(dict(tool="approval-history", plan={k: state[k] for k in ("topic", "scope", "intent")}))
-            evidence = receive()
-            if not isinstance(evidence.get("citations"), list):
-                raise ValueError("invalid history evidence")
-            return {"sources": evidence["citations"]}
-        graph.add_node("inspect_history", inspect_history)
-        graph.add_edge("choose", "inspect_history")
-        graph.add_edge("inspect_history", END)
+        graph.add_node("sources_step", lambda state: step(state, "sources"))
+        graph.add_node("plan_step", lambda state: step(state, "plan"))
+        graph.add_node("verify_step", lambda state: step(state, "verify"))
+        routes = {"sources": "sources_step", "plan": "plan_step", "verify": "verify_step", END: END}
+        for node in [START, "sources_step", "plan_step", "verify_step"]:
+            graph.add_conditional_edges(node, route, routes)
         result = graph.compile().invoke(initial)
-        send(dict(result={k: result[k] for k in ("topic", "scope", "intent")}))
+        send(dict(result=result["phase"]))
         return
     graph = StateGraph(Inquiry)
     graph.add_node("plan", plan)

@@ -71,7 +71,7 @@ class ProjectQuestions {
     Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
         String account=Accounts.current(request);
         saved(id,key,account);
-        runs.advance(id,key,account);
+        if(runs.progress(key).status().equals("paused")) runs.advance(id,key,account);
         return conversation(id,key,request);
     }
     @GetMapping("/conversations")
@@ -181,9 +181,15 @@ class ProjectQuestions {
             (r,i)->new Saved(r.getString(1),Instant.parse(r.getString(2)),decode(r.getString(3))),id,account,key)
             .stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
+    private record View(Saved saved,InquiryRuns.Progress run) {}
     @GetMapping("/conversations/{key}") Chat conversation(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
         String account=Accounts.current(request);
-        var saved=saved(id,key,account);
+        var view=data.tx.execute(tx->{
+            projects.require(id,account);
+            data.db.queryForList("select chat from delivery_inquiry where chat=? and exists(select 1 from delivery_chat where id=chat and project=? and account=?) for update",String.class,key,id,account);
+            return new View(saved(id,key,account),runs.progress(key));
+        });
+        var saved=view.saved;
         var original=saved.result.answer();
         var scope=saved.result.scope()==null?ProjectEvidence.Scope.ALL:saved.result.scope();
         var sources=evidence.sources(id,account,saved.cutoff,null);
@@ -199,7 +205,9 @@ class ProjectQuestions {
             }
         }
         String text=original.text();
-        if(!original.citations().isEmpty()) {
+        boolean partial=original.text().isEmpty() && !view.run.status().equals("complete");
+        if(partial) text=remaining.isEmpty()?"尚无已核实的可读原文。":"已找到相关原文，待核对问题范围。";
+        else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             var hits=search.rank(saved.question,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
                 new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true).hits();
@@ -216,7 +224,8 @@ class ProjectQuestions {
             var doc=readable.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow();
             return link.located(slice(doc,ref));
         }).toList();
-        return new Chat(key,saved.question,text,located,scope.label()+" · "+sources.visibility(),runs.progress(key));
+        if(partial) for(var link:located) text+="\n"+link.quote();
+        return new Chat(key,saved.question,text,located,scope.label()+" · "+sources.visibility(),view.run);
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();

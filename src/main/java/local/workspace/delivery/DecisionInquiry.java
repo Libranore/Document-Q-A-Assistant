@@ -69,17 +69,28 @@ class DecisionInquiry {
         final int retries;
         WorkerStop(String reason,long delay,int retries) {super(reason);this.delay=delay;this.retries=retries;}
     }
-    Investigation investigate(String question,int retries,java.util.function.IntConsumer charge,java.util.function.Function<Plan,ApprovalHistory.Answer> readEvidence) {
+    String investigate(java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
+                       java.util.function.IntConsumer charge,java.util.function.BiFunction<String,Plan,Map<String,Object>> step) {
         Process process=null;
         try {
             process=workerBuilder().start();
             var active=process;
             CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
             try(var writer=process.outputWriter(StandardCharsets.UTF_8); var reader=process.inputReader(StandardCharsets.UTF_8)) {
-                send(writer,Map.of("question",question,"projectHistory",true,"modelRetries",retries));
+                send(writer,Map.of("projectHistory",true));
+                String hello=reader.readLine();
+                if(hello==null || !"claim".equals(json.readTree(hello).path("event").asText())) throw new IOException("missing worker claim");
+                var initial=claim.get();
+                send(writer,initial);
+                if(initial.containsKey("skip")) return "";
+
                 String line;
                 while((line=reader.readLine())!=null) {
                     var call=json.readTree(line);
+                    if("renew".equals(call.path("event").asText())) {
+                        renew.run();
+                        continue;
+                    }
                     if("model-call".equals(call.path("event").asText())) {
                         charge.accept(call.required("attempt").asInt());
                         send(writer,Map.of("accepted",true));
@@ -95,15 +106,14 @@ class DecisionInquiry {
                         throw new WorkerStop(reason,call.path("failure").asText().equals("quota-wait")?
                             Math.max(1,call.path("retryAfterMs").asLong()):0,call.path("retries").asInt());
                     }
+                    if(call.has("result")) return call.path("result").asText();
                     var result=call.path("plan");
-                    if(call.path("tool").asText().equals("approval-history") && result.hasNonNull("topic") &&
+                    if(Set.of("sources","plan","verify").contains(call.path("tool").asText()) && result.hasNonNull("topic") &&
                         Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
                         Set.of("decision","code").contains(result.path("intent").asText())) {
                         var plan=json.treeToValue(result,Plan.class);
-                        var answer=readEvidence.apply(plan);
-                        send(writer,Map.of("citations",answer.citations().stream().map(ApprovalHistory.Reference::sha).toList()));
-                        var completed=reader.readLine();
-                        if(completed!=null && result.equals(json.readTree(completed).path("result"))) return new Investigation(plan,answer);
+                        send(writer,step.apply(call.path("tool").asText(),plan));
+                        continue;
                     }
                     break;
                 }
@@ -119,18 +129,23 @@ class DecisionInquiry {
         var builder = workerBuilder();
         Process worker = null;
         long start = System.nanoTime();
+        var watchdog=Executors.newSingleThreadScheduledExecutor();
         try {
             worker = builder.start();
             var process = worker;
-            CompletableFuture.delayedExecutor(45, TimeUnit.SECONDS).execute(() -> {
-                if (process.isAlive()) process.destroyForcibly();
-            });
+            var timeout=watchdog.schedule(process::destroyForcibly,45,TimeUnit.SECONDS);
             try (var writer = worker.outputWriter(StandardCharsets.UTF_8);
                  var reader = worker.inputReader(StandardCharsets.UTF_8)) {
                 send(writer, Map.of("question", question, "previousScope", previousScope, "previousTopic", previousTopic));
                 String line;
                 while ((line = reader.readLine()) != null) {
                     JsonNode message = json.readTree(line);
+                    if ("quota-wait".equals(message.path("event").asText())) {
+                        timeout.cancel(false);
+                        long delay=Math.min(Integer.MAX_VALUE,Math.max(0,message.path("delay").asLong()));
+                        timeout=watchdog.schedule(process::destroyForcibly,delay+45000,TimeUnit.MILLISECONDS);
+                        continue;
+                    }
                     if ("model-call".equals(message.path("event").asText())) {
                         send(writer,Map.of("accepted",true));
                         continue;
@@ -158,6 +173,7 @@ class DecisionInquiry {
         } catch (IOException | IllegalArgumentException e) {
             // Persist a bounded failure without logging questions, evidence or credentials.
         } finally {
+            watchdog.shutdownNow();
             if (worker != null && worker.isAlive()) worker.destroyForcibly();
         }
         String reason = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-start) >= 45 ? "timeout" : "interrupted";
