@@ -115,12 +115,12 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 
 票据可用 Markdown 清单逐行列要求，例如 `- [ ] 支付失败最多重试 5 次。`。单项票据也可直接使用描述。依赖写作 `（依赖：要求原文）`，多个依赖用顿号连接。核对会在代码 MR 或关联票据的 MR 中查找逐行对应的获批规格。实现调查引用目标 MR 修订中的新增代码。证据不足时显示「无法确定」。
 
-CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每行结果绑定场景原文和环境，可额外声明 SHA，系统会与 job、pipeline 和目标提交核对。重跑使用各自的 job ID。报告示例为
+CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每行结果绑定场景原文和环境，区分测试配置时填写与任务相同的可选字段 `configuration`。可额外声明 SHA，系统会与 job、pipeline 和目标提交核对。重跑使用各自的 job ID。报告示例为
 
 ```json
 [{"scenario":"支付失败最多重试 5 次。","environment":"production","result":"pass"}]
 ```
 
-人工测试可在交付票据或同仓库关联票据留言。首行写「交付测试」，下一行写包含 `scenario`、`environment`、`result` 和完整 `sha` 的 JSON 对象。`result` 可取 `pass` 或 `fail`。受限票据的记录按阅读者的 GitLab 权限展示。若报告之间存在分歧，可在通过的构建结果中附加 `correction` 对象，使用 `report` 指定被纠正引用的 SHA-256 摘要，`reason` 说明原因，并在该构建的 `delivery-trace.json` 数组中提供同一提交、场景、环境及纠正记录。旧结果留在历史快照。
+人工测试可在交付票据或同仓库关联票据留言。首行写「交付测试」，下一行写包含 `scenario`、`environment`、`result` 和完整 `sha` 的 JSON 对象。`result` 可取 `pass` 或 `fail`。受限票据的记录按阅读者的 GitLab 权限展示。若报告之间存在分歧，可在通过的构建结果中附加 `correction` 对象，使用 `report` 指定被纠正引用的 SHA-256 摘要，`reason` 说明原因。若失败事件归属有误，失败报告须记录事件标识 `observation` 和原归属 `subject`。在该构建的 `delivery-trace.json` 数组中提供相同事件标识、实际归属 `actualSubject`、相同提交、场景、环境、配置及纠正记录。旧结果留在历史快照。
 
 项目问答中的「上线了吗」会展示可读任务的决定、部署和测试依据。负责人在票据中的「今晚先上线，明天补测。」可作为决定引用。实际部署以 GitLab 对应 SHA 和环境的成功记录为准。

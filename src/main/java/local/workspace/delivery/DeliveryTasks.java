@@ -15,16 +15,16 @@ import static local.workspace.delivery.TaskInvestigation.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 @RequestMapping("/api/projects/{project}/tasks")
 class DeliveryTasks {
-    record Create(int issue,int mr,String environment,String sha) {}
+    record Create(int issue,int mr,String environment,String sha,String configuration) {}
     record Transfer(String account) {}
     record Task(String id,Target target,String creator,String owner,boolean completed) {}
     record Summary(String id,String creator,String owner,boolean completed) {}
     record Event(String action,String actor,String assignee,String at) {}
     record Citation(String url,String quote,String digest) {
-        Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\\n"+quote));}
+        Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\n"+quote));}
     }
     record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence) {}
-    record Snapshot(int revision,String at,String sha,String environment,List<Row> items,List<Citation> release,
+    record Snapshot(int revision,String at,String sha,String environment,String configuration,List<Row> items,List<Citation> release,
                     List<Citation> deployment,boolean verified) {}
     record View(String id,String creator,String owner,boolean completed,boolean canComplete,boolean canTransfer,
                 String versionStatus,List<Event> history,List<Snapshot> snapshots) {}
@@ -33,7 +33,9 @@ class DeliveryTasks {
     private final RepositorySync sync;
     private final PrivateProjects projects;
     private final TaskInvestigation investigation;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation) {
+    private final ProjectEvidence evidence;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence) {
+        this.evidence=evidence;
         this.data=data;this.sync=sync;this.projects=projects;this.investigation=investigation;
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${delivery.task-refresh-ms:120000}",initialDelayString="${delivery.task-refresh-ms:120000}")
@@ -50,16 +52,28 @@ class DeliveryTasks {
             }
         }
     }
-    record AnswerRef(String task,int revision,String versionStatus) {}
+    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments) {}
     List<AnswerRef> lookup(String project,String account,ProjectEvidence.Scope scope) {
-        if((scope.branch()!=null && !scope.branch().isBlank()) || (scope.business()!=null && !scope.business().isBlank())) return List.of();
+        Set<Integer> scopedMrs=null;
+        if((scope.branch()!=null && !scope.branch().isBlank()) || (scope.business()!=null && !scope.business().isBlank())) {
+            var sources=evidence.sources(project,account,Instant.now(),null);
+            scopedMrs=new HashSet<>();
+            for(var doc:evidence.scoped(project,sources,scope)) scopedMrs.add(doc.ref().mr());
+        }
+        var matching=scopedMrs;
         var result=new ArrayList<AnswerRef>();
         var ids=data.db.queryForList("select id from delivery_task where project=? order by id",String.class,project);
         for(String id:ids) data.tx.executeWithoutResult(tx->{
             var task=task(project,id);
+            if(matching!=null && !matching.contains(task.target.mr())) return;
             if(scope.issue()!=null && scope.issue()!=task.target.issue() || scope.mr()!=null && scope.mr()!=task.target.mr()) return;
             var view=report(project,task,account,task.owner.equals(account),false,null);
-            if(!view.snapshots.isEmpty()) result.add(new AnswerRef(id,view.snapshots.get(view.snapshots.size()-1).revision,view.versionStatus));
+            if(!view.snapshots.isEmpty()) {
+                var snapshot=view.snapshots.get(view.snapshots.size()-1);
+                var access=sync.access(project,account);
+                if(access!=null && task.target.repository().equals(access.repository()))
+                    result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,investigation.deployments(task.target,access.token(),snapshot.sha)));
+            }
         });
         return result;
     }
@@ -68,13 +82,17 @@ class DeliveryTasks {
         var lines=new ArrayList<String>();
         var sources=new LinkedHashSet<Citation>();
         for(var ref:refs) data.tx.executeWithoutResult(tx->{
-            var view=report(project,task(project,ref.task),account,false,false,null);
+            var task=task(project,ref.task);
+            var view=report(project,task,account,false,false,null);
+            var access=sync.access(project,account);
+            var reader=new Reader(project,account,access!=null && task.target.repository().equals(access.repository())?access:null);
             for(var s:view.snapshots) if(s.revision==ref.revision) {
                 lines.add(s.environment+" · "+s.sha);
                 if(!ref.versionStatus.isEmpty()) lines.add(ref.versionStatus);
                 if(!s.release.isEmpty()) lines.add("负责人已同意上线");
-                lines.add(s.deployment.isEmpty()?"实际部署待确认":"已上线");
-                sources.addAll(s.release);sources.addAll(s.deployment);
+                var deployments=reader.citations(ref.deployments);
+                lines.add(deployments.isEmpty()?"实际部署待确认":"已上线");
+                sources.addAll(s.release);sources.addAll(deployments);
                 for(var item:s.items) {
                     lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
                     sources.addAll(item.evidence);
@@ -85,7 +103,7 @@ class DeliveryTasks {
     }
     private Task task(String project,String id) {
         return data.db.query("select * from delivery_task where project=? and id=? for update",(r,i)->
-            new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment")),
+            new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
                 r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed")),project,id).stream()
             .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
@@ -104,16 +122,16 @@ class DeliveryTasks {
     }
     @PostMapping View create(@PathVariable String project,@RequestBody Create input,HttpServletRequest request) {
         String account=Accounts.current(request);
-        if(input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120)
+        if(input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120 || (input.configuration!=null && input.configuration.length()>120))
             throw new ResponseStatusException(BAD_REQUEST);
         return data.tx.execute(tx->{
             var access=sync.access(project,account);
             if(access==null) throw new ResponseStatusException(CONFLICT,"请先连接 GitLab");
             String id=UUID.randomUUID().toString();
             data.db.update("""
-                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account)
-                values(?,?,?,?,?,?,?,?)
-                """,id,project,access.repository(),input.issue,input.mr,input.environment.strip(),account,account);
+                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration)
+                values(?,?,?,?,?,?,?,?,?)
+                """,id,project,access.repository(),input.issue,input.mr,input.environment.strip(),account,account,input.configuration==null?"":input.configuration.strip());
             event(id,"创建",account,account);
             return report(project,task(project,id),account,true,false,input.sha);
         });
@@ -130,6 +148,7 @@ class DeliveryTasks {
             var task=task(project,id);
             if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
             if(task.completed) throw new ResponseStatusException(CONFLICT);
+            if(!sync.reconcile(project,account)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
             return report(project,task,account,true,true,null);
         });
     }
@@ -150,7 +169,7 @@ class DeliveryTasks {
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         var t=task.target;
         var access=sync.access(project,account);
-        var reader=new Reader(access!=null && access.repository().equals(t.repository())?access:null);
+        var reader=new Reader(project,account,access!=null && access.repository().equals(t.repository())?access:null);
         var issue=reader.read(issuePath(t));
         var merge=reader.read(GitLab.mr(t.repository(),t.mr()));
         boolean visible=issue!=null && issue.path("iid").asInt()==t.issue() && merge!=null && merge.path("iid").asInt()==t.mr();
@@ -185,8 +204,8 @@ class DeliveryTasks {
             status="当前版本待核对";
         if(!status.isEmpty() && data.db.queryForObject("""
             select count(*) from delivery_task where project=? and repository=? and ticket=? and mr=? and environment=?
-            and id<>? and target_sha=? and exists(select 1 from delivery_task_snapshot s where s.task=delivery_task.id)
-            """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),task.id,merge.path("sha").asText())>0)
+            and configuration=? and id<>? and target_sha=? and exists(select 1 from delivery_task_snapshot s where s.task=delivery_task.id)
+            """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),t.configuration(),task.id,merge.path("sha").asText())>0)
             status="新版已有核对任务";
         var history=data.db.query("select action,actor,assignee,occurred from delivery_task_event where task=? order by seq",
             (r,i)->new Event(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),task.id);
@@ -196,7 +215,9 @@ class DeliveryTasks {
     private class Reader {
         final RepositorySync.Access access;
         final Map<String,Optional<JsonNode>> cache=new HashMap<>();
-        Reader(RepositorySync.Access access) {this.access=access;}
+        final String project,account;
+        List<ApprovalHistory.Document> approvals;
+        Reader(String project,String account,RepositorySync.Access access) {this.project=project;this.account=account;this.access=access;}
         JsonNode read(String endpoint) {
             if(access==null) return null;
             return cache.computeIfAbsent(endpoint,key->{
@@ -210,6 +231,10 @@ class DeliveryTasks {
             if(source==null) return false;
             var live=read(source.endpoint());
             if(live==null) return false;
+            if(source.approval()!=null) {
+                if(approvals==null) approvals=investigation.readableApprovals(project,account);
+                if(!investigation.readable(source.approval(),approvals)) return false;
+            }
             if(source.endpoint().matches(".*/notes/[0-9]+")) return source.quote().equals(live.path("body").asText().strip());
             return true;
         }
@@ -230,21 +255,23 @@ class DeliveryTasks {
                 citations.add(new Citation(item.implementation().url(),item.implementation().quote()));
             }
             var outcomes=new HashSet<String>();
+            var investigated=report.acceptance().getOrDefault(item.scenario(),List.of());
             boolean hiddenFailure=false;
             var corrected=new HashSet<String>();
             for(var test:report.tests()) {
-                if(test.scenario().equals(item.scenario()) && test.sha().equals(report.sha()) && test.environment().equals(t.environment()) &&
+                if(test.scenario().equals(item.scenario()) && test.matches(t,report.sha()) &&
                     test.outcome().equals("pass") && reader.allows(test.source()) && reader.allows(test.log())) {
                     corrected.add(test.corrects());citations.add(new Citation(test.log().url(),test.log().quote()));
                 }
             }
             for(var test:report.tests()) {
-                if(!test.scenario().equals(item.scenario()) || !test.sha().equals(report.sha()) || !test.environment().equals(t.environment())) continue;
-                if(reader.allows(test.source())) {
+                if(!test.scenario().equals(item.scenario()) || !test.matches(t,report.sha())) continue;
+                if(reader.allows(test.source()) && investigated.contains(test.key())) {
                     citations.add(new Citation(test.source().url(),test.source().quote()));
-                    if(!test.outcome().equals("fail") || !corrected.contains(EvidenceSearch.digest(test.source().url()+"\n"+test.source().quote())))
+                    if(!test.outcome().equals("fail") || !corrected.contains(test.key()))
                         outcomes.add(test.outcome());
-                } else if(test.outcome().equals("fail")) hiddenFailure=true;
+                } else if(test.outcome().equals("fail") && !corrected.contains(test.key()))
+                    hiddenFailure=true;
             }
             String test=outcomes.size()>1?"结果矛盾":outcomes.contains("fail")?"失败":outcomes.contains("pass")?"通过":"待测试";
             String todo=!item.gate().equals("已获批")?item.gate():switch(test) {
@@ -258,7 +285,7 @@ class DeliveryTasks {
             verified &= todo.isEmpty() && !hiddenFailure;
             rows.add(new Row(item.scenario(),item.gate(),implementation,test,todo,citations));
         }
-        return new Snapshot(stored.revision,stored.at,report.sha(),t.environment(),rows,reader.citations(report.releases()),
+        return new Snapshot(stored.revision,stored.at,report.sha(),t.environment(),t.configuration(),rows,reader.citations(report.releases()),
             reader.citations(report.deployments()),verified);
     }
 }

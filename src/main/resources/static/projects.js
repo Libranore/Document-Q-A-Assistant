@@ -249,7 +249,7 @@ async function openTask(id) {
   if(!task.snapshots.length) panel.append(node('p','当前没有可读的交付依据。'));
   for(const s of [...task.snapshots].reverse()) {
     const block=node('details','');block.open=s===task.snapshots.at(-1);
-    block.append(node('summary','第 '+s.revision+' 次核对 · '+s.sha+' · '+s.environment));
+    block.append(node('summary','第 '+s.revision+' 次核对 · '+s.sha+' · '+[s.environment,s.configuration].filter(Boolean).join(' · ')));
     block.append(node('p',s.release.length?'负责人已同意上线':'尚无可核实的上线决定'));
     sources(block,s.release);
     block.append(node('p',s.deployment.length?'已上线':'实际部署待确认'));sources(block,s.deployment);

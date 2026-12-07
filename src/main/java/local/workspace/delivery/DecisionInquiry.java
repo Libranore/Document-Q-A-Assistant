@@ -60,16 +60,16 @@ class DecisionInquiry {
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         return builder;
     }
-    record Judgement(Map<String,TaskInvestigation.Finding> findings,Map<String,String> acceptance) {}
+    record Judgement(Map<String,TaskInvestigation.Finding> findings,Map<String,List<String>> acceptance) {}
     Judgement investigateDelivery(List<String> requirements,List<TaskInvestigation.Change> changes,
-                                  List<String> scenarios,List<TaskInvestigation.TestResult> tests) {
+                                  List<String> scenarios,List<Map<String,String>> tests,Map<String,String> target,Map<String,TaskInvestigation.Finding> prior) {
         Process process=null;
         try {
             process=workerBuilder().start();
             var active=process;
             CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
             try(var writer=process.outputWriter(StandardCharsets.UTF_8);var reader=process.inputReader(StandardCharsets.UTF_8)) {
-                send(writer,Map.of("deliveryTask",true,"requirements",requirements,"changes",changes,"scenarios",scenarios,"tests",tests));
+                send(writer,Map.of("deliveryTask",true,"requirements",requirements,"changes",changes,"scenarios",scenarios,"tests",tests,"target",target,"prior",prior));
                 String line;
                 while((line=reader.readLine())!=null) {
                     var message=json.readTree(line);
@@ -81,10 +81,13 @@ class DecisionInquiry {
                             if(finding.isObject()) results.put(scenario,new TaskInvestigation.Finding(finding.path("status").asText(),
                                 finding.path("path").asText(),finding.path("quote").asText()));
                         }
-                        var acceptance=new HashMap<String,String>();
+                        var acceptance=new HashMap<String,List<String>>();
                         for(String scenario:scenarios) {
-                            String value=message.path("acceptance").path(scenario).asText();
-                            if(Set.of("结果矛盾","失败","通过","待测试").contains(value)) acceptance.put(scenario,value);
+                            var group=message.path("acceptance").path(scenario);
+                            if(group.isArray()) {
+                                var ids=new ArrayList<String>();group.forEach(node->ids.add(node.asText()));
+                                acceptance.put(scenario,List.copyOf(ids));
+                            }
                         }
                         return new Judgement(results,acceptance);
                     }

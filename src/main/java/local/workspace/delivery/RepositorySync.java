@@ -110,8 +110,8 @@ class RepositorySync {
     @PostMapping(value="/sync",consumes="application/json") Connection sync(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account); reconcile(id,account); return status(id,account);
     }
-    private void reconcile(String id,String account) {
-        reconcile(id,account,null);
+    boolean reconcile(String id,String account) {
+        return reconcile(id,account,null);
     }
     private boolean reconcile(String id,String account,Integer changedMr) {
         var access=access(id,account);

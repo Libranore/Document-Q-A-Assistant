@@ -109,6 +109,9 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     await f.stage('alternative');await guest.getByRole('button',{name:'重新核对'}).click();
     await guest.getByRole('button',{name:'完成交付任务'}).click();
     await expect(guest.locator('#taskReport h3')).toContainText('已完成');
+    await f.stage('passed');
+    const released=await post(heir.request,f.root+'/questions',{question:'上线了吗？',scope:{branch:'release',mr:8}});
+    expect(released.answer).toContain('已上线');
     await f.stage('new');
     const frozen=await (await heir.request.get(url)).json();
     expect(frozen.versionStatus).toBe('当前版本待核对');

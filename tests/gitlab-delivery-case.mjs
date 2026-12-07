@@ -27,7 +27,7 @@ export function deliveryCase(url,token,send){
   if(sha===next) versions.push({id:2,head_commit_sha:next,created_at:'2026-03-03T00:00:00Z'});
   if(p==='')send({id:12,path_with_namespace:repo});
   else if(p==='/merge_requests')send([{iid:8}]);
-  else if(p===mr)send({iid:8,sha,author:{username:'lead'}});
+  else if(p===mr)send({iid:8,sha,source_branch:'release',target_branch:'main',author:{username:'lead'}});
   else if(p===mr+'/versions')send(versions);
   else if(p.startsWith(mr+'/versions/'))send({diffs:[{new_path:spec},{new_path:code,diff:'@@ -0,0 +1 @@\n+return retries < 5;'+(partial?'\n+return refunds < 4;':'')}]});
   else if(p===mr+'/notes')send([]);
@@ -48,6 +48,8 @@ export function deliveryCase(url,token,send){
   else if(p.startsWith('/jobs/')) {
     const id=Number(p.split('/')[2]);
     const row={scenario,environment:id===80?'sandbox':prod,result:id===81?'fail':'pass',sha:id===78?'a'.repeat(40):current};
+    if(id===81) Object.assign(row,{observation:'retry-6',subject:'payment-A'});
+    if(id===83 && p.endsWith('delivery-trace.json')) Object.assign(row,{observation:'retry-6',actualSubject:'payment-B'});
     if(id===83) row.correction={report:corrections.get(repo),reason:'流水号对照确认第六次属于另一笔支付。'};
     send([row]);
   } else if(p==='/deployments' || p==='/deployments/3'){

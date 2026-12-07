@@ -26,6 +26,10 @@ createServer(async (request, response) => {
     return response.end();
   }
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
+  if(input.task==='delivery-impact') {
+    const affected=Object.fromEntries(Object.keys(input.previous).map(s=>[s,'affected']));
+    return response.end(JSON.stringify({choices:[{message:{content:JSON.stringify(affected)}}]}));
+  }
   if(input.task==='delivery-implementation') {
     const findings=Object.fromEntries(input.requirements.map(s=>[s,s.startsWith('写入')?{status:'无法确定'}:s.startsWith('退款')?{status:'缺口',path:'payments/Retry.java',quote:'return refunds < 4;'}:{status:'符合',path:'payments/Retry.java',quote:'return retries < 5;'}]));
     return response.end(JSON.stringify({choices:[{message:{content:JSON.stringify(findings)}}]}));

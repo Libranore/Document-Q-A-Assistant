@@ -15,11 +15,18 @@ import static local.workspace.delivery.EvidenceSearch.digest;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class TaskInvestigation {
-    record Target(String repository,int issue,int mr,String environment) {}
-    record Source(String endpoint,String url,String quote) {}
-    record TestResult(String scenario,String sha,String environment,String outcome,Source source,String corrects,Source log) {}
+    record Target(String repository,int issue,int mr,String environment,String configuration) {}
+    record ApprovalProof(int mr,String sha,String path,String blob,String action,String actor,Instant at) {}
+    record Source(String endpoint,String url,String quote,ApprovalProof approval) {
+        Source(String endpoint,String url,String quote) {this(endpoint,url,quote,null);}
+    }
+    record TestResult(String scenario,String sha,String environment,String configuration,String outcome,Source source,String corrects,String observation,String subject,Source log) {
+        String key() {return digest(source.url+"\n"+source.quote);}
+        Map<String,String> identity() {return Map.of("sha",sha,"environment",environment,"configuration",configuration,"scenario",scenario,"digest",key());}
+        boolean matches(Target target,String revision) {return sha.equals(revision) && environment.equals(target.environment) && configuration.equals(target.configuration);}
+    }
     record Item(String scenario,String gate,List<Source> approvals,String code,String fingerprint,Source implementation) {}
-    record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,Map<String,String> acceptance) {}
+    record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,Map<String,List<String>> acceptance) {}
     record Requirement(String text,List<String> dependencies) {}
     record Change(String path,String diff) {}
     record Finding(String status,String path,String quote) {}
@@ -57,8 +64,16 @@ class TaskInvestigation {
         String mr=GitLab.mr(ref.repository(),ref.mr());
         return List.of(new Source(mr,doc.mrUrl(),"!"+ref.mr()),
             new Source(GitLab.file(ref.repository(),ref.path(),ref.sha()),doc.fileUrl(),requirement),
-            new Source(mr+(status.action().equals("rules_met")?"/approval_state":"/approvals"),doc.mrUrl(),status.actor()+" · "+status.at()));
+            new Source(mr+(status.action().equals("rules_met")?"/approval_state":"/approvals"),doc.mrUrl(),status.actor()+" · "+status.at(),
+                new ApprovalProof(ref.mr(),status.sha(),ref.path(),ref.blob(),status.action(),status.actor(),status.at())));
     }
+    boolean readable(ApprovalProof proof,List<Document> docs) {
+        return docs.stream().filter(d->d.ref().mr()==proof.mr && d.ref().path().equals(proof.path) &&
+            d.ref().blob().equals(proof.blob) && d.ref().sha().equals(proof.sha)).flatMap(d->d.reviews().stream())
+            .anyMatch(r->r.action().equals(proof.action) && r.actor().equals(proof.actor) &&
+                (r.at().equals(proof.at) || r.action().equals("rules_met")));
+    }
+    List<Document> readableApprovals(String project,String account) {return approvals.documents(project,account,Instant.now(),null);}
     private boolean eligible(String name,Map<String,Requirement> requirements,Map<String,List<Source>> approved,Set<String> seen,Set<Source> proof) {
         var req=requirements.get(name);
         if(req==null || !seen.add(name) || approved.get(name).isEmpty()) return false;
@@ -72,14 +87,23 @@ class TaskInvestigation {
         String token=access.token(), mr=GitLab.mr(t.repository,t.mr);
         String sha=selected==null?merge.path("sha").asText():selected;
         if(!sha.matches("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")) throw new ResponseStatusException(BAD_REQUEST);
-        var rev=git.list(token,mr+"/versions").stream().filter(v->sha.equals(v.path("head_commit_sha").asText())).findFirst()
+        var revisions=git.list(token,mr+"/versions");
+        var rev=revisions.stream().filter(v->sha.equals(v.path("head_commit_sha").asText())).findFirst()
             .orElseThrow(()->new ResponseStatusException(CONFLICT,"无法定位目标 MR 版本"));
+        Instant revisionAt=Instant.parse(rev.required("created_at").asText());
+        Instant nextRevision=revisions.stream().map(v->Instant.parse(v.required("created_at").asText()))
+            .filter(at->at.isAfter(revisionAt)).min(Comparator.naturalOrder()).orElse(Instant.MAX);
         String version=mr+"/versions/"+rev.required("id").asLong();
         var diffs=new ArrayList<Change>();
-        for(var d:git.get(token,version).path("diffs")) {
+        var detail=git.get(token,version);
+        boolean incomplete=detail.path("overflow").asBoolean() || detail.path("state").asText().equals("overflow");
+        for(var d:detail.path("diffs")) {
             String path=d.path("new_path").asText(),diff=d.path("diff").asText();
-            if(!d.path("deleted_file").asBoolean() && !path.matches("(?i).*\\.(md|markdown)") && !diff.isBlank()) diffs.add(new Change(path,diff));
+            if(path.matches("(?i).*\\.(md|markdown)")) continue;
+            incomplete |= d.path("too_large").asBoolean() || d.path("collapsed").asBoolean() || diff.isBlank();
+            diffs.add(new Change(path,diff));
         }
+        if(incomplete) diffs.clear();
         var docs=approvals.documents(project,account,Instant.now(),null).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
         var latest=new LinkedHashMap<List<Object>,Document>();
@@ -90,9 +114,15 @@ class TaskInvestigation {
             required.put(req.text,req);
             approved.put(req.text,latest.values().stream().map(d->approval(d,docs,req.text)).filter(p->!p.isEmpty()).findFirst().orElse(List.of()));
         }
+        // Removing an unchecked requirement from an editable ticket cannot complete the original scope.
+        if(previous!=null) for(var item:previous.items) if(!required.containsKey(item.scenario)) {
+            required.put(item.scenario,new Requirement(item.scenario,List.of()));
+            approved.put(item.scenario,List.of());
+        }
         var items=new ArrayList<Item>();
         var pending=new ArrayList<String>();
         var cached=new HashMap<String,Finding>();
+        var prior=new HashMap<String,Finding>();
         String fingerprint=digest(diffs.toString());
         for(var req:required.values()) {
             var proofs=new LinkedHashSet<Source>();
@@ -103,49 +133,59 @@ class TaskInvestigation {
             if(previous!=null) previous.items.stream().filter(i->i.scenario.equals(req.text) &&
                 i.approvals.equals(List.copyOf(proofs)) && i.implementation!=null && i.gate.equals("已获批")).findFirst().ifPresent(i->{
                     for(var change:diffs) if(codeUrl(t,previous.sha,change.path).equals(i.implementation.url) &&
-                        digest(change.diff).equals(i.fingerprint))
-                        cached.put(req.text,new Finding(i.code,change.path,i.implementation.quote));
+                        change.diff.lines().anyMatch(line->line.startsWith("+") && line.substring(1).strip().equals(i.implementation.quote.strip()))) {
+                        var finding=new Finding(i.code,change.path,i.implementation.quote);
+                        if(fingerprint.equals(i.fingerprint)) cached.put(req.text,finding);
+                        else if(!git.optional(token,i.implementation.endpoint).isNull()) prior.put(req.text,finding);
+                    }
                 });
-            if(!cached.containsKey(req.text)) pending.add(req.text);
+            boolean unchangedUnknown=previous!=null && previous.items.stream().anyMatch(i->i.scenario.equals(req.text) &&
+                i.approvals.equals(List.copyOf(proofs)) && i.implementation==null && fingerprint.equals(i.fingerprint) && i.gate.equals("已获批"));
+            if(!cached.containsKey(req.text) && !unchangedUnknown) pending.add(req.text);
         }
         var tests=new LinkedHashSet<TestResult>();
         if(previous!=null) tests.addAll(previous.tests);
         var releases=new ArrayList<Source>();
-        readNotes(t,token,issue,t.issue,sha,Instant.parse(rev.required("created_at").asText()),true,tests,releases);
+        readNotes(t,token,issue,t.issue,sha,revisionAt,nextRevision,true,tests,releases);
         for(var link:git.optionalList(token,issuePath(t)+"/links")) {
             int linked=link.path("iid").asInt();
             if(linked<=0 || !issue.hasNonNull("project_id") || issue.path("project_id").asLong()!=link.path("project_id").asLong(-1)) continue;
             var other=git.optional(token,GitLab.project(t.repository)+"/issues/"+linked);
-            if(!other.isNull()) readNotes(t,token,other,linked,sha,Instant.MIN,false,tests,releases);
+            if(!other.isNull()) readNotes(t,token,other,linked,sha,Instant.MIN,Instant.MAX,false,tests,releases);
         }
         readJobs(t,token,sha,tests);
-        var acceptance=new HashMap<String,String>();
+        var acceptance=new HashMap<String,List<String>>();
         var affected=new ArrayList<String>();
-        var matching=tests.stream().filter(r->sha.equals(r.sha) && t.environment.equals(r.environment)).toList();
+        var readable=tests.stream().filter(r->{
+            var live=git.optional(token,r.source.endpoint);
+            return !live.isNull() && (!r.source.endpoint.matches(".*/notes/[0-9]+") || live.path("body").asText().strip().equals(r.source.quote));
+        }).toList();
         for(var item:items) {
             if(!item.gate.equals("已获批")) continue;
-            var records=matching.stream().filter(r->r.scenario.equals(item.scenario)).toList();
+            var records=readable.stream().filter(r->r.scenario.equals(item.scenario) && r.matches(t,sha)).map(TestResult::key).toList();
             if(previous!=null && previous.sha.equals(sha) && previous.acceptance.containsKey(item.scenario) &&
-                previous.tests.stream().filter(r->r.scenario.equals(item.scenario) && sha.equals(r.sha) && t.environment.equals(r.environment)).toList().equals(records))
+                previous.acceptance.get(item.scenario).equals(records))
                 acceptance.put(item.scenario,previous.acceptance.get(item.scenario));
             else affected.add(item.scenario);
         }
         if(!pending.isEmpty() || !affected.isEmpty()) {
-            // A new owner may lack access to evidence archived by a predecessor.
-            var readable=matching.stream().filter(r->affected.contains(r.scenario))
-                .filter(r->!git.optional(token,r.source.endpoint).isNull()).toList();
-            var decision=worker.investigateDelivery(pending,diffs,affected,readable);
+            var decision=worker.investigateDelivery(pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
+                .map(TestResult::identity).toList(),Map.of("sha",sha,"environment",t.environment,"configuration",t.configuration),prior);
             cached.putAll(decision.findings());
             acceptance.putAll(decision.acceptance());
         }
         items.replaceAll(i->{
             Finding f=cached.get(i.scenario);
+            if(f==null && pending.contains(i.scenario)) return new Item(i.scenario,i.gate,i.approvals,"无法确定","",null);
             if(f==null || !Set.of("符合","缺口").contains(f.status) || f.quote==null || f.quote.isBlank()) return i;
             var change=diffs.stream().filter(d->d.path.equals(f.path) && d.diff.lines().filter(line->line.startsWith("+") && !line.startsWith("+++"))
                 .map(line->line.substring(1).strip()).anyMatch(line->!line.isEmpty() && line.equals(f.quote.strip()))).findFirst();
             if(change.isEmpty()) return i;
-            return new Item(i.scenario,i.gate,i.approvals,f.status,digest(change.get().diff),new Source(version,codeUrl(t,sha,f.path),f.quote));
+            return new Item(i.scenario,i.gate,i.approvals,f.status,fingerprint,new Source(version,codeUrl(t,sha,f.path),f.quote));
         });
+        return new Report(sha,List.copyOf(items),List.copyOf(tests),releases,deployments(t,token,sha),acceptance);
+    }
+    List<Source> deployments(Target t,String token,String sha) {
         var deployments=new ArrayList<Source>();
         for(var d:git.optionalList(token,GitLab.project(t.repository)+"/deployments?environment="+GitLab.encode(t.environment)+"&status=success&sha="+sha)) {
             if(sha.equals(d.path("sha").asText()) && t.environment.equals(d.path("environment").path("name").asText()) && "success".equals(d.path("status").asText())) {
@@ -153,12 +193,12 @@ class TaskInvestigation {
                 deployments.add(new Source(GitLab.project(t.repository)+"/deployments/"+number,base(t)+"environments/"+d.path("environment").path("id").asLong()+"/deployments/"+d.path("iid").asLong(number),"部署 #"+number));
             }
         }
-        return new Report(sha,List.copyOf(items),List.copyOf(tests),releases,deployments,acceptance);
+        return deployments;
     }
     private String codeUrl(Target t,String sha,String path) {
         return base(t)+"blob/"+sha+"/"+Arrays.stream(path.split("/")).map(GitLab::encode).collect(java.util.stream.Collectors.joining("/"));
     }
-    private void readNotes(Target t,String token,JsonNode issue,int iid,String sha,Instant revisionAt,boolean primary,Set<TestResult> tests,List<Source> releases) {
+    private void readNotes(Target t,String token,JsonNode issue,int iid,String sha,Instant revisionAt,Instant nextRevision,boolean primary,Set<TestResult> tests,List<Source> releases) {
         String endpoint=GitLab.project(t.repository)+"/issues/"+iid+"/notes";
         for(var note:git.optionalList(token,endpoint)) {
             String body=note.path("body").asText().strip();
@@ -175,7 +215,7 @@ class TaskInvestigation {
             for(var a:issue.path("assignees")) if(a.path("username").asText().equals(note.path("author").path("username").asText())) responsible=true;
             if(primary && responsible && note.hasNonNull("created_at") && !Instant.parse(note.get("created_at").asText()).isBefore(revisionAt) &&
                 body.matches("(?s)^(?:同意(?:先)?上线|今晚先上线)(?:[，。 ,].*)?$") &&
-                (!body.matches("(?s).*[0-9a-f]{40}.*") || body.contains(sha)))
+                (body.matches("(?s).*[0-9a-f]{40}.*")?body.contains(sha):Instant.parse(note.get("created_at").asText()).isBefore(nextRevision)))
                 releases.add(new Source(endpoint+"/"+id,url,body));
         }
     }
@@ -196,8 +236,8 @@ class TaskInvestigation {
                         String logPath=root+"/jobs/"+id+"/artifacts/delivery-trace.json";
                         var trace=git.optional(token,logPath);
                         if(trace.isArray()) for(var entry:trace) {
-                            if(sha.equals(entry.path("sha").asText()) && row.path("scenario").equals(entry.path("scenario")) &&
-                                row.path("environment").equals(entry.path("environment")) && correction.equals(entry.path("correction")))
+                            if(validCorrection(entry,correction,tests) && sha.equals(entry.path("sha").asText()) && row.path("scenario").equals(entry.path("scenario")) &&
+                                row.path("environment").equals(entry.path("environment")) && row.path("configuration").equals(entry.path("configuration")) && correction.equals(entry.path("correction")))
                                 log=new Source(logPath,base(t)+"jobs/"+id+"/artifacts/file/delivery-trace.json",entry.toString());
                         }
                     }
@@ -207,10 +247,16 @@ class TaskInvestigation {
             }
         }
     }
+    private static boolean validCorrection(JsonNode entry,JsonNode correction,Set<TestResult> tests) {
+        String event=entry.path("observation").asText(),actual=entry.path("actualSubject").asText();
+        if(event.isBlank() || actual.isBlank()) return false;
+        return tests.stream().anyMatch(r->r.outcome.equals("fail") && r.observation.equals(event) && !r.subject.isBlank() &&
+            !r.subject.equals(actual) && digest(r.source.url+"\n"+r.source.quote).equals(correction.path("report").asText()));
+    }
     private void addTest(JsonNode row,String sha,Source source,Set<TestResult> tests,Source log) {
         String scenario=row.path("scenario").asText(),env=row.path("environment").asText(),result=row.path("result").asText();
         if(!sha.matches("[0-9a-f]{40}|[0-9a-f]{64}") || !row.path("sha").asText(sha).equals(sha) ||
             scenario.isBlank() || env.isBlank() || !Set.of("pass","fail").contains(result)) return;
-        tests.add(new TestResult(scenario,sha,env,result,source,log==null?null:row.path("correction").path("report").asText(),log));
+        tests.add(new TestResult(scenario,sha,env,row.path("configuration").asText(""),result,source,log==null?null:row.path("correction").path("report").asText(),row.path("observation").asText(),row.path("subject").asText(),log));
     }
 }

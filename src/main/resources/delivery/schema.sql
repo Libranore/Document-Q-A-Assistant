@@ -93,6 +93,7 @@ create table if not exists delivery_task (
  repository varchar(540) not null, ticket integer not null, mr integer not null, environment varchar(120) not null,
  creator varchar(64) not null, owner_account varchar(64) not null, completed boolean not null default false
 );
+alter table delivery_task add column if not exists configuration varchar(120) default '' not null;
 alter table delivery_task add column if not exists observed_head varchar(64);
 alter table delivery_task add column if not exists target_sha varchar(64);
 create table if not exists delivery_task_snapshot (
