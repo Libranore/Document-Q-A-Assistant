@@ -110,10 +110,13 @@ class RepositorySync {
     @PostMapping(value="/sync",consumes="application/json") Connection sync(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account); reconcile(id,account); return status(id,account);
     }
-    boolean reconcile(String id,String account) {
-        return reconcile(id,account,null);
+    private boolean reconcile(String id,String account) {
+        return reconcile(id,account,null,false);
     }
-    private boolean reconcile(String id,String account,Integer changedMr) {
+    boolean reconcileForCompletion(String id,String account) {
+        return reconcile(id,account,null,true);
+    }
+    private boolean reconcile(String id,String account,Integer changedMr,boolean propagateToolErrors) {
         var access=access(id,account);
         if(access==null) return true;
         try {
@@ -140,6 +143,7 @@ class RepositorySync {
             }));
         } catch(RuntimeException e) {
             data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,access.generation);
+            if(propagateToolErrors && e instanceof ResponseStatusException failure && failure.getStatusCode().is5xxServerError()) throw failure;
             return false;
         }
     }
@@ -157,7 +161,7 @@ class RepositorySync {
         for(var change:changes) {
             var accounts=data.db.queryForList("select account from delivery_connection where project=?",String.class,change.project);
             boolean success=true;
-            for(String account:accounts) success &= reconcile(change.project,account,change.mr);
+            for(String account:accounts) success &= reconcile(change.project,account,change.mr,false);
             if(success) data.db.update("delete from delivery_dirty_mr where project=? and mr=? and revision=?",
                 change.project,change.mr,change.revision);
         }

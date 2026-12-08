@@ -58,6 +58,7 @@ def investigate(initial, model, send):
     def timed(name, action):
         def run(state):
             start = time.monotonic()
+            send(dict(event="step", step=name, outcome="start", ms=0))
             outcome = "failed"
             try:
                 result = action(state)

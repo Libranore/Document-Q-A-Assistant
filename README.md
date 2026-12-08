@@ -159,8 +159,10 @@ CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每
 
    ```sh
    export COMPOSE_PROJECT_NAME=delivery-candidate DELIVERY_PORT=8089
+   export DELIVERY_IMAGE="${CANDIDATE_IMAGE:?请提供已构建的候选镜像标签或摘要}"
    sh ops/recovery.sh restore /backups/delivery-before-upgrade.dump
    docker compose up -d --wait
+   test "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q app)")" = "$(docker image inspect --format '{{.Id}}' "$DELIVERY_IMAGE")"
    ```
 
 3. 候选版本启动或业务验收失败时停止候选应用，重新选择已保存的发布镜像，将同一备份恢复到新的回退项目。原服务已停止后，可将回退实例接到原入口。

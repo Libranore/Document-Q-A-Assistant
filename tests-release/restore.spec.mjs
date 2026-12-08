@@ -22,7 +22,7 @@ function deployment(info) {
   const stable=process.env.DELIVERY_IMAGE;
   if(!stable) throw Error('Set DELIVERY_IMAGE to the locally built release image');
   const env={...process.env,COMPOSE_FILE:['compose.yaml','tests-release/compose.yaml'].join(delimiter),
-    DELIVERY_IMAGE:stable,DELIVERY_PORT:process.env.DRILL_PORT || '18928',
+    DRILL_LEGACY_VOLUME:prefix+'-legacy',DELIVERY_IMAGE:stable,DELIVERY_PORT:process.env.DRILL_PORT || '18928',
     DELIVERY_DB_PASSWORD:randomBytes(24).toString('hex'),DELIVERY_TOKEN_KEY:randomBytes(32).toString('base64'),
     DELIVERY_GITLAB_URL:'http://127.0.0.1:18173',MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
     MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'};
@@ -41,7 +41,7 @@ function deployment(info) {
   return {
     select,up,compose,recover,baseURL:'http://127.0.0.1:'+env.DELIVERY_PORT,
     async legacy(){
-      docker('create','--name',legacy,'--user','0','-v',env.COMPOSE_PROJECT_NAME+'_legacy:/seed',
+      docker('create','--name',legacy,'--user','0','-v',env.DRILL_LEGACY_VOLUME+':/seed',
         '-e','SPRING_DATASOURCE_URL=jdbc:h2:file:/seed/manuals',
         '-e','SPRING_SQL_INIT_SCHEMA_LOCATIONS=file:/tmp/old.sql,classpath:schema.sql',
         '-e','SPRING_SQL_INIT_ENCODING=UTF-8',pinned);
@@ -62,11 +62,19 @@ function deployment(info) {
       compose('exec','-T','fixtures','node','-e',"fetch(process.argv[1],{method:'POST'}).then(r=>{if(!r.ok)process.exit(1)})",url);
     },
     breakUpgrade(){
-      run('docker',['build','-t',broken,'-'],{input:'FROM '+pinned+'\nENV SPRING_SQL_INIT_DATA_LOCATIONS=file:/missing-upgrade.sql\n'});
+      const dockerfile=[
+        'FROM '+pinned,
+        'RUN echo "create table upgrade_probe(revision integer);" > /tmp/upgrade.sql',
+        'ENV SPRING_SQL_INIT_DATA_LOCATIONS=file:/tmp/upgrade.sql',
+        'ENV DELIVERY_INQUIRY_LEASE_MS=1',
+      ].join('\n')+'\n';
+      run('docker',['build','-t',broken,'-'],{input:dockerfile});
       env.DELIVERY_IMAGE=broken;
       try {
         expect(()=>compose('up','-d','--wait','--wait-timeout','35','app')).toThrow();
-        expect(compose('logs','--no-color','app')).toContain('missing-upgrade.sql');
+        expect(compose('logs','--no-color','app')).toContain('delivery.inquiry-lease-ms must be at least 1000');
+        expect(compose('exec','-T','db','psql','-XAt','-U','delivery','-d','delivery','-c',
+          "select to_regclass('public.upgrade_probe')")).toBe('upgrade_probe');
       } finally {env.DELIVERY_IMAGE=pinned;}
     },
     cleanup(){
@@ -76,6 +84,7 @@ function deployment(info) {
         env.COMPOSE_PROJECT_NAME=project;
         compose('down','--volumes','--remove-orphans');
       }
+      docker('volume','rm',env.DRILL_LEGACY_VOLUME);
       for(const image of [broken,pinned])
         try{docker('image','rm',image);}catch{/* An earlier setup step may have failed. */}
     },
@@ -88,6 +97,10 @@ async function seed(browser,d) {
   try {
     await post(api,'/api/accounts',owner);
     expect(await (await api.get('/api/manuals')).json()).toHaveLength(2);
+    const upload=await api.post('/api/manuals/'+manual+'/versions',{multipart:{file:{
+      name:'支付更新版.md',mimeType:'text/markdown',buffer:Buffer.from('# 支付更新版\n\n支付回调最多重试 7 次。')}}});
+    expect(upload.status()).toBe(201);
+    await expect.poll(async()=>(await (await api.get('/api/manuals/'+manual)).json()).latestAvailableVersion?.number).toBe(2);
     const {id}=await post(api,'/api/projects',{name:'恢复演练'}), root='/api/projects/'+id;
     await post(api,root+'/repository',{repository:repo});await post(api,root+'/connection',{token:'full-recovery'});
     const create=()=>post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
@@ -130,7 +143,9 @@ async function verify(browser,d,f) {
     await expect(guest.locator('#taskReport')).toContainText('当前没有可读的交付依据');
     const manuals=await (await api.get('/api/manuals')).json();
     expect(manuals).toHaveLength(2);
-    expect(manuals.find(m=>m.id===manual).versions.map(v=>v.number)).toEqual([1]);
+    const restored=manuals.find(m=>m.id===manual);
+    expect(restored.latestAvailableVersion.number).toBe(2);
+    expect(restored.versions.map(v=>v.number)).toEqual([2,1]);
     const turns=await (await api.get('/api/conversations/'+chat)).json();
     const citation=turns[0].events.find(e=>e.type==='supported').item.citation;
     expect(citation).toMatchObject({manualId:manual,position:2,start:8,end:16});
@@ -180,6 +195,7 @@ test('从发布备份恢复到新实例并在升级失败后回退',async({brows
       expect(()=>d.recover('restore')).toThrow(/empty target database/);
       d.up();
       timings[phase+'ReadyMs']=Date.now()-begin;
+      expect(d.counts()).toBe(counts);
       await verify(browser,d,f);
       timings[phase+'VerifiedMs']=Date.now()-begin;
       d.compose('stop','fixtures','app');

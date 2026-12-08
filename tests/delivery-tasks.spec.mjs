@@ -178,6 +178,8 @@ test('工具超时与排队告警对应网页结果，恢复请求保留模型�
     const trace=await rows(created.headers()['x-delivery-run']);
     for(const step of ['retrieve-approvals','gitlab-issue','python-worker','implementation','acceptance','create'])
       expect(trace).toContain('step='+step+' outcome=ok');
+    expect(trace).toContain('step=implementation outcome=start');
+    expect(trace).toContain('step=model outcome=start ms=0 attempt=2');
     expect(trace).toMatch(/step=model outcome=retry ms=\d+ attempt=1/);
     expect(trace).toMatch(/step=model outcome=ok ms=\d+ attempt=2 tokens=37/);
     await page.goto('/projects.html?project='+id);
@@ -196,10 +198,13 @@ test('工具超时与排队告警对应网页结果，恢复请求保留模型�
     expect(await rows(timeout.headers()['x-delivery-run'])).toContain('step=gitlab-issue outcome=timeout');
     await page.getByRole('button',{name:'重新核对'}).click();
     await expect(page.locator('#error')).toContainText('取材超时');
+    const blocked=await client.post(url+'/complete',{data:{}});
+    expect(blocked.status()).toBe(504);
+    expect(await rows(blocked.headers()['x-delivery-run'])).toContain('step=gitlab-mr outcome=timeout');
     await client.delete(hold);
     await page.getByRole('button',{name:'重新核对'}).click();
     await expect(page.locator('#taskReport')).toContainText('补测');
     const logs=await readFile(log,'utf8');
     for(const secret of [token,scenario,'return retries < 5;',secretQuestion,creator.password]) expect(logs).not.toContain(secret);
-  } finally {await client.delete(hold);await member.close();await stop(app);}
+  } finally {await client.delete(hold).catch(()=>{});await member.close();await stop(app);}
 });

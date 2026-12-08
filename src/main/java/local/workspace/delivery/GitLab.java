@@ -47,6 +47,8 @@ class GitLab {
         if(path.contains("/jobs")) return "gitlab-job";
         if(path.contains("/pipelines")) return "gitlab-pipeline";
         if(path.contains("/deployments")) return "gitlab-deployment";
+        if(path.endsWith("/closes_issues")) return "gitlab-linked-issues";
+        if(path.contains("/merge_requests")) return "gitlab-mr";
         return "gitlab-project";
     }
     private Page read(String token,String endpoint,boolean optional) {

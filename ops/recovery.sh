@@ -13,14 +13,16 @@ case "$1" in
     docker compose exec -T db pg_dump -U delivery -d delivery -Fc --no-owner --no-acl > "$tmp"
     docker compose exec -T db pg_restore --list < "$tmp" > /dev/null
     # Publish a complete archive without replacing an existing backup.
-    ln -- "$tmp" "$archive"
+    ln -T -- "$tmp" "$archive"
     ;;
   restore)
     [ -s "$archive" ] || { echo "missing archive" >&2; exit 1; }
     running=$(docker compose ps --status running -q app)
     [ -z "$running" ] || { echo "restore requires the application to be stopped" >&2; exit 1; }
     docker compose up -d --wait db
-    relations=$(docker compose exec -T db psql -XAt -v ON_ERROR_STOP=1 -U delivery -d delivery -c       "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname not like 'pg_%' and n.nspname <> 'information_schema'")
+    sql="select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+         where left(n.nspname, 3) <> 'pg_' and n.nspname <> 'information_schema'"
+    relations=$(docker compose exec -T db psql -XAt -v ON_ERROR_STOP=1 -U delivery -d delivery -c "$sql")
     [ "$relations" = 0 ] || { echo "restore requires an empty target database" >&2; exit 1; }
     docker compose exec -T db pg_restore --single-transaction --exit-on-error --no-owner --no-acl -U delivery -d delivery < "$archive"
     ;;

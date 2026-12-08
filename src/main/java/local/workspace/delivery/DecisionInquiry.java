@@ -76,12 +76,15 @@ class DecisionInquiry {
                     var message=json.readTree(line);
                     if(!run.equals(message.path("runId").asText())) throw new IOException("Run mismatch");
                     String event=message.path("event").asText();
-                    if("model-call".equals(event)) send(writer,Map.of("accepted",true));
+                    if("model-call".equals(event)) {
+                        DeliveryRuns.event("model","start",0,message.path("attempt").asInt()+1,-1);
+                        send(writer,Map.of("accepted",true));
+                    }
                     if("quota-wait".equals(event)) DeliveryRuns.event("model-quota","waiting",0,1,-1);
                     if("step".equals(event)) {
                         String step=message.path("step").asText(), outcome=message.path("outcome").asText();
                         if(Set.of("model","impact","implementation","acceptance").contains(step) &&
-                            Set.of("ok","retry","failed").contains(outcome))
+                            Set.of("start","ok","retry","failed").contains(outcome))
                             DeliveryRuns.event(step,outcome,message.path("ms").asLong(),message.path("attempt").asInt(1),message.path("tokens").asLong(-1));
                     }
                     if(message.path("findings").isObject()) {

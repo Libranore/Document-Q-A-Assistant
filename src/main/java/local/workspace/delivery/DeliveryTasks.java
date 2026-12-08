@@ -153,7 +153,7 @@ class DeliveryTasks {
             var task=task(project,id);
             if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
             if(task.completed) throw new ResponseStatusException(CONFLICT);
-            if(!sync.reconcile(project,account)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
+            if(!sync.reconcileForCompletion(project,account)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
             return report(project,task,account,true,true,null);
         }));
     }
