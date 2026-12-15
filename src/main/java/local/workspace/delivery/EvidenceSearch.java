@@ -30,6 +30,12 @@ class EvidenceSearch {
         if(normalized.contains("沙箱")) return "沙箱";
         return "";
     }
+    static boolean acceptsEnvironment(String target,String heading,String text) {
+        String requested=normalize(target.strip());
+        String source=normalize(heading+" "+text);
+        return (!source.contains("正式环境") || requested.equals("正式环境")) &&
+            (!source.contains("沙箱") || requested.equals("沙箱"));
+    }
     static String normalize(String text) {
         String value=text.toLowerCase(Locale.ROOT);
         for(var group:ALIASES) for(String alias:group) value=value.replace(alias,group.get(0));
@@ -37,8 +43,23 @@ class EvidenceSearch {
     }
     static boolean coversRequirement(String question,Document passage) {
         String requested=normalize(question),quoted=normalize(passage.heading()+" "+passage.text());
-        for(String term:List.of("重试","释放","回调","自动","失败")) {
-            if(requested.contains(term) && !quoted.contains(term)) return false;
+        // Retrieval may use fuzzy overlap. An approval needs every substantive clause and quantity.
+        var quantities=Pattern.compile("(?<![0-9])([0-9]+)\\s*(次|分钟|小时|天|秒|%)").matcher(requested);
+        while(quantities.find()) {
+            String value=quantities.group(1)+"\\s*"+quantities.group(2);
+            if(!Pattern.compile("(?<![0-9])"+value).matcher(quoted).find()) return false;
+        }
+        String subject=requested.replaceAll("\\d{4}[-年]\\d{1,2}[-月]\\d{1,2}日?"," ")
+            .replaceAll("正式环境|沙箱|线上实际|实际部署|线上行为|现在|团队|当前|能否开始开发|能开始开发|可以开始开发|开发安排|何时生效|何时适用"," ")
+            .replaceAll("为什么|为何|采纳理由|原因|批准了吗|获批了吗|是否获批|是否批准|最多|几次|多少次|定了|次数|请问|能否|可以|是否|是多少|多少|怎么|如何|已经|了吗|[时后能会的并及和与吗了呢]"," ");
+        // Recognise separate concepts even when a question leaves out words between them.
+        for(var aliases:ALIASES) {
+            String concept=aliases.get(0);
+            if(subject.contains(concept) && !quoted.contains(concept)) return false;
+            subject=subject.replace(concept," ");
+        }
+        for(String term:words(subject)) {
+            if(term.length()>1 && !quoted.contains(term)) return false;
         }
         return true;
     }

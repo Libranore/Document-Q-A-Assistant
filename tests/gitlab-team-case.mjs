@@ -11,6 +11,7 @@ export const cases=[
 ];
 const note=(id,day,body)=>({id,created_at:day+'T09:00:00Z',body,system:false,author:{username:'lead'}});
 const edits=new Map();
+const reasons=[note(73,'2026-03-03','采纳理由：避免重复扣款。'),note(74,'2026-03-03','讨论意见：降低调试成本。')];
 const notes=[note(71,'2026-03-03','暂缓开发，等待发布排期。'),note(72,'2026-03-06','此前要求暂缓开发，现恢复开发。')];
 export function teamCase(req,url,token,send) {
   if(url.pathname==='/edit-issue' && req.method==='POST') {edits.set(url.searchParams.get('token'),new Date().toISOString());send({});return true;}
@@ -19,7 +20,7 @@ export function teamCase(req,url,token,send) {
   if(!path.startsWith(root)) return false;
   const p=path.slice(root.length), limited=token.startsWith('limited');
   const visible=cases.filter(c=>!limited || c.iid===2);
-  const issue={iid:41,title:'扣款异常处理',description:'财务核对暗号为银杏。',updated_at:'2026-03-01T01:00:00Z'};
+  const issue={iid:41,id:141,project_id:12,title:'扣款异常处理',description:'财务核对暗号为银杏。',updated_at:'2026-03-01T01:00:00Z'};
   if(edits.has(token)) {issue.description='财务核对暗号为白杨。';issue.updated_at=edits.get(token);}
   if(p==='') send({path_with_namespace:'team/collab'});
   else if(p==='/issues') send(limited?[]:[issue]);
@@ -36,9 +37,10 @@ export function teamCase(req,url,token,send) {
       case '':send({iid:c.iid,sha:c.sha,source_branch:c.branch,target_branch:'main',author:{username:'lead'}});break;
       case '/versions':send([{id:1,head_commit_sha:c.sha,created_at:c.at+'T08:00:00Z'}]);break;
       case '/versions/1':send({diffs:[{new_path:c.path},...c.modules.map(m=>({new_path:m+'/service.java'}))]});break;
-      case '/notes':send(c.iid===1?notes:[]);break;
+      case '/notes':send(c.iid===1?[...notes,reasons[0]]:c.iid===2?[reasons[1]]:[]);break;
+      case '/notes/73':case '/notes/74':send(reasons.find(n=>m[2].endsWith(String(n.id))));break;
       case '/notes/71':case '/notes/72':send(notes.find(n=>m[2].endsWith(String(n.id))));break;
-      case '/closes_issues':send(c.iid===1?[issue]:[]);break;
+      case '/closes_issues':send(c.iid===1?[issue]:c.iid===3?[{...issue,id:241,project_id:21}]:[]);break;
       case '/approvals':send({approved:true});break;
       case '/approval_state':send({rules:[]});break;
       default:send({},404);

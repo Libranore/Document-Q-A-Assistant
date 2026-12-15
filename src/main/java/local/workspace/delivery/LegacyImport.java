@@ -11,8 +11,11 @@ import org.springframework.stereotype.Component;
 class LegacyImport {
     private final DeliveryDatabase target;
     private final String url,user,password;
+    private final boolean required;
     LegacyImport(DeliveryDatabase target,@Value("${delivery.legacy-url}") String url,
-                 @Value("${delivery.legacy-user}") String user,@Value("${delivery.legacy-password}") String password) {
+                 @Value("${delivery.legacy-user}") String user,@Value("${delivery.legacy-password}") String password,
+                 @Value("${delivery.legacy-required:false}") boolean required) {
+        this.required=required;
         this.target=target; this.url=url; this.user=user; this.password=password;
     }
 
@@ -34,6 +37,8 @@ class LegacyImport {
         } catch(SQLException e) {
             // H2 reports this specific code for a missing database opened with IFEXISTS.
             if(e.getErrorCode()!=90146) throw new IllegalStateException("Unable to import v2 workspace",e);
+            if(required) throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"找不到指定的旧工作区，请检查迁移路径");
         }
         target.db.update("update workspace_import set owner=?,counts=? where singleton=1",owner,counts.toString());
     }

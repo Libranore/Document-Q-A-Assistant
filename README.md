@@ -5,7 +5,7 @@
 从首页进入「私有项目」。在下节所列 PostgreSQL、Python 和模型配置基础上，设置服务端密钥 `DELIVERY_TOKEN_KEY`（32 个随机字节的 Base64 编码）。可用 PowerShell 7 的 `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` 生成，保存到部署环境的密钥存储。各次启动使用同一密钥。GitLab 默认使用 gitlab.com，自托管实例通过 `DELIVERY_GITLAB_URL` 指定 HTTPS 根地址。
 
 1. 创建者注册、创建项目，并邀请已注册的同事。成员在自己的「我的项目」页接受邀请。项目内问答链接只能由当前仍在项目中的提问者打开。
-2. 创建者输入已有仓库的完整路径，例如 `group/subgroup/project`。每位成员各自连接拥有 `read_api` 读取权限的个人令牌。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
+2. 创建者输入已有仓库的完整路径，例如 `group/subgroup/project`。每位成员各自连接拥有 `read_api` 读取权限的个人令牌。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
 3. 创建者将页面给出的接收地址和 Secret token 配置到 GitLab 项目的 Merge request events Webhook。该地址必须能从 GitLab 访问。项目页显示个人连接状态及上次成功时间。收到变更后会按 MR 更新，默认每两分钟完整对账；失败保留上次成功时间。
 4. 输入问题并按需选择日期，例如「2026-04-08支付失败时重试几次」。日期框使用上海时区，也支持在问题中写完整年月日。点击答案中的文档链接可以核对指定提交及审批人员，展开后可阅读可访问的其他版本。
 
@@ -15,7 +15,9 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 | --- | --- |
 | 邀请、接受、移除 | `POST /members` 提交 account，`POST /accept` 提交空对象，`DELETE /members/{account}` 移除 |
 | 仓库与成员连接 | `POST /repository` 提交 repository，`POST /connection` 提交本人的 token，`GET /connection` 查状态 |
-| 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
+| 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，追问时将上一轮的 id 作为 conversationId 传入，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
+
+同一对话的每轮都有独立链接。简短追问沿用上一轮的检索问题和历史时点，明确更正环境时重新查证。网页可通过「查看上一轮」回到先前的回答。询问理由时，系统查找同一文档版本的 MR 留言。作者或经办人明确标注「采纳理由：」「采纳原因：」「决定理由：」且有正式批准依据时才引用为采纳理由。「讨论意见：」「讨论：」「建议：」「个人意见：」仅作为讨论引用。
 
 验证范围和可复用的预期结果见[审批时间线验收记录](.scratch/delivery-assistant/approval-validation.md)。
 
@@ -23,7 +25,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 
 多人模式使用装有 pgvector 的 PostgreSQL。管理员可预先运行 `CREATE EXTENSION vector`，或允许应用账号在首次启动时创建扩展。未设置 `DELIVERY_JDBC_URL` 时仍可按下文启动单人 H2 工作区。
 
-升级前先停止二版应用，备份 H2 文件。默认从原 `SPRING_DATASOURCE_URL`（缺省为 `jdbc:h2:file:./data/manuals`）读取。若移动过数据文件，首次注册前设置 `DELIVERY_LEGACY_URL`，并按需设置 `DELIVERY_LEGACY_USER` 和 `DELIVERY_LEGACY_PASSWORD`。首个成功注册的账号在同一事务内接收二版手册、所有版本、段落、会话和轮次。每类记录都核对数量，导入失败可修复后重新注册。迁移结果保存在 `workspace_import`。旧会话书签和原文偏移沿用，原 H2 文件可供回退。
+升级前先停止二版应用，备份 H2 文件。默认从原 `SPRING_DATASOURCE_URL`（缺省为 `jdbc:h2:file:./data/manuals`）读取。若移动过数据文件，首次注册前设置 `DELIVERY_LEGACY_URL`，并按需设置 `DELIVERY_LEGACY_USER` 和 `DELIVERY_LEGACY_PASSWORD`。显式指定 `DELIVERY_LEGACY_URL` 后若找不到源库，注册返回 503，修正配置并重启后可重试。Compose 默认兼容全新安装，导入旧库时设置 `DELIVERY_LEGACY_REQUIRED=true`，防止空卷被当成全新工作区。首个成功注册的账号在同一事务内接收二版手册、所有版本、段落、会话和轮次。每类记录都核对数量，导入失败可修复后重新注册。迁移结果保存在 `workspace_import`。旧会话书签和原文偏移沿用，原 H2 文件可供回退。
 
 - 在「我的项目」接受邀请后即可建文件夹、上传 Markdown 或移动文档。选择「个人手册版本」可把该版分享到项目。项目中可以打开已分享版本，后续个人修订可再次主动分享。
 - 在「查找依据」或「个人问答」输入业务用语，可以限定分支、合并请求、票据或小业务。创建者可以校正模块名称或排除目录。搜索结果可预览命中段落；回答中的链接固定到版本与偏移。开发暂缓和恢复采用当前成员可读的 MR 作者或经办人通知，生效条件另引对应版本原文。
@@ -32,6 +34,8 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 - 自动化验收使用两个独立应用端口覆盖单人与多人模式。可将 `DELIVERY_TEST_JDBC_URL` 指向专用 PostgreSQL，另用 `MIGRATION_TEST_JDBC_URL` 指向一个空的迁移测试库，数据库账号均沿用 `DELIVERY_TEST_DB_USER` 和 `DELIVERY_TEST_DB_PASSWORD`。运行 `npm test` 即可复验。
 
 ## 中断恢复、共享模型额度与检索缓存
+
+网页使用 `POST /questions?background=true` 提交后台查证，订阅 `GET /conversations/{id}/events` 的 `progress` 事件。每步核验结果和引用随步骤事件保存。推送只包含进度，网页按当前权限重新读取答案。默认 `POST /questions` 仍同步返回本轮结果。
 
 项目页「个人问答」列出本人待继续的问题。打开后可查看已核验原文、待查事项和中断原因。点击「继续」会按本人当前权限恢复同一会话。API 可用 `GET /conversations` 找回未完成的问题，再用 `POST /conversations/{id}/resume` 恢复。回答中的 `run` 包含状态、已完成步骤、待查事项、模型调用次数和累计额度等待毫秒数。
 
@@ -112,6 +116,8 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 ### 在项目内核对实际交付
 
 项目成员在「交付任务」选择 GitLab 票据、代码 MR 和 GitLab 环境名。可填写 MR 的完整提交号，留空时从当前头提交开始。进行中的任务随 MR 新提交复核，完成操作会冻结版本。项目创建者可在负责人离开后转交任务。API 与网页使用同一成员会话，入口为 `/api/projects/{project}/tasks`，详情、完成和转交分别使用 `GET /{id}`、`POST /{id}/complete` 和 `POST /{id}/transfer`。
+
+完成时从已查看的最后一份快照取出 `revision`、`sha`，以 JSON 对象提交这两个字段。服务端以当前权限复核，快照已变化、字段缺失或仍有未核实事项时返回 409。请重新打开报告，核对更新后再确认。
 
 票据可用 Markdown 清单逐行列要求，例如 `- [ ] 支付失败最多重试 5 次。`。单项票据也可直接使用描述。依赖写作 `（依赖：要求原文）`，多个依赖用顿号连接。核对会在代码 MR 或关联票据的 MR 中查找逐行对应的获批规格。实现调查引用目标 MR 修订中的新增代码。证据不足时显示「无法确定」。
 

@@ -72,7 +72,7 @@ class ApprovalHistory {
         events.addAll(sync.hooks(id));
         var result=new ArrayList<Document>();
         var mrAccess=new HashMap<Integer,JsonNode>();
-        var readableIssues=new HashMap<Integer,Boolean>();
+        var readableIssues=new HashMap<Integer,JsonNode>();
         var issueLinks=new HashMap<Integer,List<Integer>>();
         var ruleAccess=new HashMap<String,JsonNode>();
         for(var v:candidates) {
@@ -86,11 +86,11 @@ class ApprovalHistory {
                 if(event.mr()!=v.mr() || !event.sha().equals(v.sha()) || event.at().isAfter(cutoff)) continue;
                 if(!event.note().isEmpty()) {
                     var note=sync.git.optional(access.token(),mr+"/notes/"+event.note());
-                    if(event.action().equals("hold") || event.action().equals("resume")) {
+                    if(Set.of("hold","resume","adoption","discussion").contains(event.action())) {
                         boolean responsible=event.actor().equals(merge.path("author").path("username").asText());
                         for(var assignee:merge.path("assignees")) responsible |= event.actor().equals(assignee.path("username").asText());
                         String body=note.path("body").asText();
-                        if(responsible && note.path("author").path("username").asText().equals(event.actor()) &&
+                        if(!event.actor().isBlank() && (responsible || event.action().equals("discussion")) && note.path("author").path("username").asText().equals(event.actor()) &&
                             GitLabTimeline.notice(body).equals(event.action()) && !Instant.parse(note.path("updated_at").asText(note.path("created_at").asText())).isAfter(cutoff))
                             readable.add(new Review(event.mr(),event.at(),event.sha(),event.action(),event.actor(),event.note(),body));
                         continue;
@@ -107,11 +107,25 @@ class ApprovalHistory {
             String base=sync.git.host+"/"+access.repository()+"/-/"; String encoded=Arrays.stream(v.path().split("/")).map(GitLab::encode).collect(java.util.stream.Collectors.joining("/"));
             result.add(new Document(ref,GitLab.original(file),readable,base+"blob/"+v.sha()+"/"+encoded,base+"merge_requests/"+v.mr(),
                 new Context(merge.path("source_branch").asText(),merge.path("target_branch").asText(),
-                    issueLinks.computeIfAbsent(v.mr(),key->sync.git.optionalList(access.token(),mr+"/closes_issues").stream()
-                        .map(n->n.path("iid").asInt()).filter(i->i>0 && readableIssues.computeIfAbsent(i,n->!sync.git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+n).isNull())).toList()),v.modules()==null?List.of():v.modules())));
+                    issueLinks.computeIfAbsent(v.mr(),key->linkedIssues(access,mr,readableIssues)),
+                    v.modules()==null?List.of():v.modules())));
         }
         result.sort(Comparator.comparing(d->d.ref.at));
         return result;
+    }
+    private List<Integer> linkedIssues(Access access,String mr,Map<Integer,JsonNode> readable) {
+        var result=new LinkedHashSet<Integer>();
+        for(var link:sync.git.optionalList(access.token(),mr+"/closes_issues")) {
+            int iid=link.path("iid").asInt();
+            if(iid<=0 || !(link.hasNonNull("project_id") || link.hasNonNull("id"))) continue;
+            var local=readable.computeIfAbsent(iid,n->sync.git.optional(access.token(),
+                GitLab.project(access.repository())+"/issues/"+n));
+            if(local.path("iid").asInt()!=iid) continue;
+            if(link.hasNonNull("project_id") && !link.get("project_id").equals(local.path("project_id"))) continue;
+            if(link.hasNonNull("id") && !link.get("id").equals(local.path("id"))) continue;
+            result.add(iid);
+        }
+        return List.copyOf(result);
     }
     static boolean contentQuestion(String q) {
         return q.matches("(?s).*(写了什么|写的什么|说了什么|原文|文档内容|手册内容|如何操作).*") &&
@@ -147,6 +161,7 @@ class ApprovalHistory {
         var approvedDocs=new ArrayList<Document>();
         var noticeRefs=new HashMap<Review,Reference>();
         var notices=new ArrayList<Review>();
+        boolean reason=plan.intent().equals("reason");
         String latestKey=latest.ref.path+"/"+latest.ref.mr+"/"+latest.ref.blob;
         Review latestStatus=null;
         for(var entry:versions.entrySet()) {
@@ -179,6 +194,19 @@ class ApprovalHistory {
                     if((event.action().equals("hold") || event.action().equals("resume")) && !event.at().isBefore(firstApproval.at())) {
                         notices.add(event); noticeRefs.put(event,source.ref.notice(event.note()));
                     }
+            }
+            if(reason) {
+                // A participant's suggestion is not the team's rationale. Only use a
+                // responsible reviewer's explicit adoption on the approved document.
+                var adoption=events.stream().filter(e->e.action().equals("adoption") && state!=null && approved(state))
+                    .reduce((a,b)->b);
+                var discussion=events.stream().filter(e->e.action().equals("discussion")).reduce((a,b)->b);
+                adoption.or(()->discussion).ifPresent(note->{
+                    var source=group.stream().filter(d->d.ref.sha.equals(note.sha())).findFirst().orElseThrow();
+                    refs.add(source.ref.notice(note.note()));
+                    parts.add((adoption.isPresent()?"有记录的采纳理由：":"讨论中提到：")+note.rules());
+                });
+                if(adoption.isEmpty()) parts.add("最终采纳原因未明确。");
             }
             if(entry.getKey().equals(latestKey)) latestStatus=state;
         }

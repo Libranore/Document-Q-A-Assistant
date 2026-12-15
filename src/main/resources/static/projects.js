@@ -63,6 +63,12 @@ function showChat(chat) {
   const paragraphs=chat.answer.split('\n').map(line=>node('p',line));
   article.append(...paragraphs);
   $('conversation').replaceChildren(article);
+  if(chat.previousId) {
+    const link=node('a','查看上一轮');
+    link.href='/projects.html?'+new URLSearchParams({project:id,conversation:chat.previousId});
+    article.append(link);
+  }
+  $('newConversation').hidden=!!chat.deliverySources?.length || chat.scope.startsWith('交付任务');
   for(const citation of chat.citations || []) {
     const a=node('a',citation.path+' · '+citation.sha.slice(0,8)+' '+citation.label);
     const query=new URLSearchParams({project:id,conversation:chat.id,evidence:citation.href.split('/').at(-1)});
@@ -76,11 +82,21 @@ function showChat(chat) {
   if(chat.run && (chat.run.calls || chat.run.waitMs || chat.run.status==='waiting'))
     article.append(node('p','模型调用 '+chat.run.calls+' 次 · 等待 '+(chat.run.waitMs/1000).toFixed(1)+' 秒'));
   if(chat.run && chat.run.status!=='complete') {
-    if(['running','waiting'].includes(chat.run.status)) setTimeout(async()=>{
-      if(article.isConnected) {
-        try {showChat(await api(path+'/conversations/'+chat.id));await unfinished();} catch(error) {fail(error);}
-      }
-    },1500);
+    if(['running','waiting'].includes(chat.run.status)) {
+      const url=path+'/conversations/'+chat.id;
+      const stream=new EventSource(url+'/events');
+      const version=[chat.run.status,chat.run.completed.length,chat.run.calls].join('-');
+      stream.addEventListener('progress',async event=>{
+        if(!article.isConnected) {stream.close();return;}
+        if(event.lastEventId===version) return;
+        stream.close();
+        try {
+          const current=await api(url);
+          if(article.isConnected) {showChat(current);await unfinished();}
+        } catch(error) {fail(error);}
+      });
+      window.addEventListener('pagehide',()=>stream.close(),{once:true});
+    }
     if(chat.run.completed.length) article.append(node('p',chat.run.completed.join(' · ')));
     article.append(node('p',[chat.run.reason,'待查事项：'+chat.run.pending].filter(Boolean).join(' · ')));
     if(chat.run.status==='paused') article.append(button('继续',async()=>{
@@ -126,7 +142,12 @@ form('auth',async(data,submitter)=>{
 handle($('logout'),'click',async()=>{await api('/api/account-session','DELETE');location.assign('/projects.html');});
 form('create',async data=>go((await api('/api/projects','POST',data)).id));
 form('invite',async data=>{await api(path+'/members','POST',data);$('invite').reset();await members();});
-form('ask',async data=>{const chat=await api(path+'/questions','POST',{...data,scope:queryScope()});go(id,chat.id);});
+form('ask',async data=>{
+  const conversationId=$('newConversation').hidden?null:params.get('conversation');
+  const chat=await api(path+'/questions?background=true','POST',{...data,conversationId,scope:queryScope()});
+  go(id,chat.id);
+});
+handle($('newConversation'),'click',()=>go(id));
 window.addEventListener('pageshow',e=>{if(e.persisted) location.reload(); else start().catch(fail);});
 
 function renderDoc(doc) {
@@ -134,7 +155,7 @@ function renderDoc(doc) {
   file.href=doc.fileUrl;
   block.append(file); if(doc.heading) block.append(node('p',doc.heading)); block.append(node('blockquote',doc.text));
   const labels={approved:'整体获批',unapproved:'整体批准已撤回',approval:'个人批准',unapproval:'个人撤回',
-    hold:'暂缓通知',resume:'恢复通知',rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
+    adoption:'采纳理由',discussion:'讨论意见',hold:'暂缓通知',resume:'恢复通知',rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
   for(const r of doc.reviews) {
     const a=node('a',r.at+' · '+(r.actor || 'GitLab')+' · '+labels[r.action]+' '+r.rules);
     a.href=doc.mrUrl+(r.note?'#note_'+r.note:''); block.append(node('br',''),a);
@@ -270,7 +291,15 @@ async function openTask(id,created) {
   }
   if(!task.completed) panel.append(button('重新核对',()=>openTask(id)));
   if(task.canComplete) panel.append(button('完成交付任务',async()=>{
-    const result=await api(url+'/complete','POST',{});await tasks();await openTask(id,result);
+    const {revision,sha}=task.snapshots.at(-1);
+    try {
+      const result=await api(url+'/complete','POST',{revision,sha});
+      await tasks();await openTask(id,result);
+    } catch(error) {
+      if(error.status!==409) throw error;
+      await openTask(id);
+      $('error').textContent='任务或报告已更新，请核实最新结果后重新确认。';
+    }
   }));
   if(task.canTransfer) {
     const select=node('select','');select.setAttribute('aria-label','接手成员');

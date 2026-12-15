@@ -60,14 +60,31 @@ class DecisionInquiry {
         builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         return builder;
     }
+    private final class Worker implements AutoCloseable {
+        final Process process;
+        private final ScheduledExecutorService watchdog;
+        private ScheduledFuture<?> timeout;
+
+        Worker() throws IOException {
+            process=workerBuilder().start();
+            watchdog=Executors.newSingleThreadScheduledExecutor();
+            allowWait(0);
+        }
+        void allowWait(long millis) {
+            if(timeout!=null) timeout.cancel(false);
+            long delay=Math.min(Integer.MAX_VALUE,Math.max(0,millis));
+            timeout=watchdog.schedule(process::destroyForcibly,delay+45000,TimeUnit.MILLISECONDS);
+        }
+        public void close() {
+            watchdog.shutdownNow();
+            if(process.isAlive()) process.destroyForcibly();
+        }
+    }
     record Judgement(Map<String,TaskInvestigation.Finding> findings,Map<String,List<String>> acceptance) {}
     Judgement investigateDelivery(List<String> requirements,List<TaskInvestigation.Change> changes,
                                   List<String> scenarios,List<Map<String,String>> tests,Map<String,String> target,Map<String,TaskInvestigation.Finding> prior) {
-        Process process=null;
-        try {
-            process=workerBuilder().start();
-            var active=process;
-            CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
+        try(var worker=new Worker()) {
+            var process=worker.process;
             try(var writer=process.outputWriter(StandardCharsets.UTF_8);var reader=process.inputReader(StandardCharsets.UTF_8)) {
                 String run=Objects.toString(DeliveryRuns.id(),UUID.randomUUID().toString());
                 send(writer,Map.of("deliveryTask",true,"runId",run,"requirements",requirements,"changes",changes,"scenarios",scenarios,"tests",tests,"target",target,"prior",prior));
@@ -80,7 +97,11 @@ class DecisionInquiry {
                         DeliveryRuns.event("model","start",0,message.path("attempt").asInt()+1,-1);
                         send(writer,Map.of("accepted",true));
                     }
-                    if("quota-wait".equals(event)) DeliveryRuns.event("model-quota","waiting",0,1,-1);
+                    if("quota-wait".equals(event)) {
+                        long delay=message.path("delay").asLong();
+                        worker.allowWait(delay);
+                        DeliveryRuns.event("model-quota","waiting",delay,1,-1);
+                    }
                     if("step".equals(event)) {
                         String step=message.path("step").asText(), outcome=message.path("outcome").asText();
                         if(Set.of("model","impact","implementation","acceptance").contains(step) &&
@@ -107,12 +128,13 @@ class DecisionInquiry {
                 }
             }
         } catch(IOException ignored) { /* Report a bounded failure without worker input or stderr. */ }
-        finally {if(process!=null) process.destroyForcibly();}
         throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"交付核对工作进程中断");
     }
     record Plan(String topic,String scope,String intent) {}
-    record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope) {
-        Investigation(Plan plan,ApprovalHistory.Answer answer) {this(plan,answer,ProjectEvidence.Scope.ALL);}
+    record FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical) {}
+    record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp) {
+        Investigation(Plan plan,ApprovalHistory.Answer answer) {this(plan,answer,ProjectEvidence.Scope.ALL,null);}
+        String query(String question) {return followUp==null?question:followUp.query;}
     }
     static class WorkerStop extends RuntimeException {
         final long delay;
@@ -141,11 +163,8 @@ class DecisionInquiry {
     }
     String investigate(java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
                        java.util.function.IntConsumer charge,java.util.function.Function<ToolStep,Map<String,Object>> step) {
-        Process process=null;
-        try {
-            process=workerBuilder().start();
-            var active=process;
-            CompletableFuture.delayedExecutor(45,TimeUnit.SECONDS).execute(()->{if(active.isAlive()) active.destroyForcibly();});
+        try(var worker=new Worker()) {
+            var process=worker.process;
             try(var writer=process.outputWriter(StandardCharsets.UTF_8); var reader=process.inputReader(StandardCharsets.UTF_8)) {
                 send(writer,Map.of("projectHistory",true));
                 String hello=reader.readLine();
@@ -178,7 +197,7 @@ class DecisionInquiry {
                         var result=call.path("plan");
                         if(Set.of("sources","plan","verify").contains(call.path("tool").asText()) && result.hasNonNull("topic") &&
                             Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
-                            Set.of("decision","code").contains(result.path("intent").asText())) {
+                            Set.of("decision","code","reason").contains(result.path("intent").asText())) {
                             var plan=json.treeToValue(result,Plan.class);
                             send(writer,step.apply(new ToolStep(call.path("tool").asText(),call.path("next").asText(),plan)));
                             continue;
@@ -189,21 +208,15 @@ class DecisionInquiry {
             }
         } catch(InterruptedException e) {Thread.currentThread().interrupt();}
         catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
-        finally {if(process!=null && process.isAlive()) process.destroyForcibly();}
         throw new WorkerStop("工作进程中断",0,0);
     }
     Turn ask(String member, Snapshot snapshot, String question, Turn previous) {
         var trace = new Trace();
         var previousScope = previous == null ? "" : previous.scope();
         var previousTopic = previous == null ? "" : previous.topic();
-        var builder = workerBuilder();
-        Process worker = null;
         long start = System.nanoTime();
-        var watchdog=Executors.newSingleThreadScheduledExecutor();
-        try {
-            worker = builder.start();
-            var process = worker;
-            var timeout=watchdog.schedule(process::destroyForcibly,45,TimeUnit.SECONDS);
+        try (var active=new Worker()) {
+            var worker=active.process;
             try (var writer = worker.outputWriter(StandardCharsets.UTF_8);
                  var reader = worker.inputReader(StandardCharsets.UTF_8)) {
                 send(writer, Map.of("question", question, "previousScope", previousScope, "previousTopic", previousTopic));
@@ -211,9 +224,7 @@ class DecisionInquiry {
                 while ((line = reader.readLine()) != null) {
                     JsonNode message = json.readTree(line);
                     if ("quota-wait".equals(message.path("event").asText())) {
-                        timeout.cancel(false);
-                        long delay=Math.min(Integer.MAX_VALUE,Math.max(0,message.path("delay").asLong()));
-                        timeout=watchdog.schedule(process::destroyForcibly,delay+45000,TimeUnit.MILLISECONDS);
+                        active.allowWait(message.path("delay").asLong());
                         continue;
                     }
                     if ("model-call".equals(message.path("event").asText())) {
@@ -242,9 +253,6 @@ class DecisionInquiry {
             }
         } catch (IOException | IllegalArgumentException e) {
             // Persist a bounded failure without logging questions, evidence or credentials.
-        } finally {
-            watchdog.shutdownNow();
-            if (worker != null && worker.isAlive()) worker.destroyForcibly();
         }
         String reason = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-start) >= 45 ? "timeout" : "interrupted";
         return interrupted(question, snapshot, trace, reason);

@@ -44,13 +44,14 @@ class InquiryRuns {
         this.data=data;this.projects=projects;this.sync=sync;this.evidence=evidence;
         this.search=search;this.history=history;this.worker=worker;this.budget=budget;
     }
-    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,boolean current) {
+    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background) {
         String key=UUID.randomUUID().toString();
-        var plan=new Plan("",EvidenceSearch.environment(question),"decision");
-        var initial=new Investigation(plan,new Answer("",List.of()),scope);
+        var plan=new Plan("",EvidenceSearch.environment(followUp.query()),followUp.reason()?"reason":"decision");
+        var initial=new Investigation(plan,new Answer("",List.of()),scope,followUp);
         data.tx.executeWithoutResult(tx->{
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
-            data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources','paused','等待查证')",key,current?"current":at.toString());
+            data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources',?,'等待查证')",
+                key,followUp.historical()?at.toString():"current",background?"waiting":"paused");
         });
         return key;
     }
@@ -148,7 +149,7 @@ class InquiryRuns {
             checkpoint=loadCheckpoint(key,project,account);
             phase=checkpoint.phase;
             var plan=checkpoint.result.plan();
-            return Map.of("question",checkpoint.question,"modelRetries",checkpoint.retries,"phase",phase,"remaining",budget,
+            return Map.of("question",checkpoint.result.query(checkpoint.question),"modelRetries",checkpoint.retries,"phase",phase,"remaining",budget,
                 "topic",plan.topic(),"scope",plan.scope(),"intent",plan.intent(),"heartbeatMs",leaseMs/3);
         }
         void renew() {
@@ -158,18 +159,23 @@ class InquiryRuns {
                 throw new ResponseStatusException(CONFLICT,"查证租约已过期");
         }
         Answer step(ToolStep tool,ProjectEvidence.Sources sources) {
-            Plan plan=tool.plan();
+            var follow=checkpoint.result.followUp();
+            String query=checkpoint.result.query(checkpoint.question);
+            var proposed=tool.plan();
+            String explicit=EvidenceSearch.environment(query);
+            Plan plan=new Plan(proposed.topic(),explicit.isBlank()?proposed.scope():explicit,
+                follow!=null && follow.reason()?"reason":proposed.intent());
             if(!phase.equals(tool.phase()) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             var scope=checkpoint.result.scope();
-            var hits=search.rank(checkpoint.question,plan,evidence.scoped(project,sources,scope),
+            var hits=search.rank(query,plan,evidence.scoped(project,sources,scope),
                 new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true).hits();
             boolean partial=phase.equals("sources") && sources.online();
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
-                history.answer(checkpoint.question,plan,hits,checkpoint.at);
+                history.answer(query,plan,hits,checkpoint.at);
             Phase next=Phase.read(tool.next());
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
             phase=phase.equals("sources") && !sources.online()?"done":next.code();
-            save(project,account,key,token,phase,new Investigation(plan,answer,scope));
+            save(project,account,key,token,phase,new Investigation(plan,answer,scope,follow));
             remaining--;
             return answer;
         }
@@ -179,7 +185,7 @@ class InquiryRuns {
             long time=now();
             if(data.db.update("update delivery_inquiry set due=? where chat=? and lease=? and due>?",
                 time+leaseMs,key,token,time)!=1) throw new ResponseStatusException(CONFLICT);
-            data.db.update("insert into delivery_inquiry_event values(?,?,'') on conflict do nothing",key,token+"-"+attempt);
+            data.db.update("insert into delivery_inquiry_event(chat,event_id,description) values(?,?,'') on conflict do nothing",key,token+"-"+attempt);
         });
     }
     private record Waiting(String project,String chat,String account) {}
@@ -210,9 +216,10 @@ class InquiryRuns {
                 """,phase,done?"complete":"running",done?null:token,time+leaseMs,key,token,time)!=1)
                 throw new ResponseStatusException(CONFLICT,"查证租约已过期");
             var completed=Phase.read(phase);
-            data.db.update("insert into delivery_inquiry_event values(?,?,?) on conflict do nothing",
-                key,Integer.toString(completed.ordinal()),completed.completed);
-            data.db.update("update delivery_chat set payload=? where id=?",sync.encode(result),key);
+            String payload=sync.encode(result);
+            data.db.update("insert into delivery_inquiry_event(chat,event_id,description,payload) values(?,?,?,?) on conflict do nothing",
+                key,Integer.toString(completed.ordinal()),completed.completed,payload);
+            data.db.update("update delivery_chat set payload=? where id=?",payload,key);
             data.db.update("delete from delivery_personal_citation where chat=?",key);
             for(var ref:result.answer().citations().stream().filter(r->r.kind()==SourceKind.PERSONAL).distinct()
                     .sorted(Comparator.comparing(Reference::blob)).toList()) {

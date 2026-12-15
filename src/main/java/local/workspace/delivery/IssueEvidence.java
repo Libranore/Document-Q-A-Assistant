@@ -14,24 +14,37 @@ class IssueEvidence {
     private final GitLab git;
     IssueEvidence(DeliveryDatabase data,GitLab git) {this.data=data;this.git=git;}
 
+    record Version(int iid,String object,String revision,Instant updated,String title,String body) {}
+
+    private Version current(RepositorySync.Access access,int iid) {
+        if(iid<1) return null;
+        var issue=git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+iid);
+        if(issue.path("iid").asInt()!=iid || !issue.hasNonNull("updated_at")) return null;
+        String title=issue.path("title").asText(),body=issue.path("description").asText("");
+        return new Version(iid,issue.path("id").asText(Integer.toString(iid)),EvidenceSearch.digest(title+"\n"+body),
+            Instant.parse(issue.get("updated_at").asText()),title,body);
+    }
+    private List<Integer> numbers(RepositorySync.Access access) {
+        return git.optionalList(access.token(),GitLab.project(access.repository())+"/issues?scope=all")
+            .stream().map(n->n.path("iid").asInt()).distinct().toList();
+    }
+    List<Version> load(RepositorySync.Access access) {
+        return numbers(access).stream().map(i->current(access,i)).filter(Objects::nonNull).toList();
+    }
+    void archive(String project,String account,RepositorySync.Access access,Version v) {
+        data.db.update("""
+            insert into delivery_issue_version(project,account,repository,iid,object_id,revision,occurred,title,body)
+            values(?,?,?,?,?,?,?,?,?) on conflict do nothing
+            """,project,account,access.repository(),v.iid,v.object,v.revision,Timestamp.from(v.updated),v.title,v.body);
+    }
     List<Document> readable(String project,String account,RepositorySync.Access access,Instant cutoff,Reference pinned,List<Document> merges) {
-        String root=GitLab.project(access.repository())+"/issues";
-        var numbers=pinned==null?git.optionalList(access.token(),root+"?scope=all").stream().map(n->n.path("iid").asInt()).toList():
-            List.of(pinned.sourceNumber());
+        var numbers=pinned==null?numbers(access):List.of(pinned.sourceNumber());
         var result=new ArrayList<Document>();
         for(int iid:numbers) {
-            // Verify the current object before reading any archived text or title.
-            var current=git.optional(access.token(),root+"/"+iid);
-            if(iid<1 || current.path("iid").asInt()!=iid || !current.hasNonNull("updated_at")) continue;
-            String object=current.path("id").asText(Integer.toString(iid));
-            Instant updated=Instant.parse(current.get("updated_at").asText());
-            String title=current.path("title").asText(),body=current.path("description").asText("");
-            String revision=EvidenceSearch.digest(title+"\n"+body);
-            data.db.update("""
-                insert into delivery_issue_version(project,account,repository,iid,object_id,revision,occurred,title,body)
-                values(?,?,?,?,?,?,?,?,?) on conflict do nothing
-                """,project,account,access.repository(),iid,object,revision,Timestamp.from(updated),title,body);
-            var args=new ArrayList<Object>(List.of(project,account,access.repository(),iid,object,Timestamp.from(cutoff)));
+            var versionNow=current(access,iid);
+            if(versionNow==null) continue;
+            archive(project,account,access,versionNow);
+            var args=new ArrayList<Object>(List.of(project,account,access.repository(),iid,versionNow.object,Timestamp.from(cutoff)));
             String version="";
             if(pinned!=null) {version=" and revision=?";args.add(pinned.sha());}
             var modules=new TreeSet<String>();

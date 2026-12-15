@@ -88,6 +88,8 @@ create table if not exists delivery_inquiry_event (
  primary key(chat,event_id)
 );
 
+alter table delivery_inquiry_event add column if not exists payload text;
+
 create table if not exists delivery_task (
  id varchar(36) primary key, project varchar(36) not null references delivery_project,
  repository varchar(540) not null, ticket integer not null, mr integer not null, environment varchar(120) not null,

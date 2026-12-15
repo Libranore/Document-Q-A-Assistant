@@ -1,4 +1,7 @@
 services:
+  app:
+    environment:
+      DELIVERY_LEGACY_REQUIRED: "true"
   fixtures:
     image: node:22-alpine
     stop_grace_period: 1s

@@ -206,9 +206,9 @@ def main():
                 '只输出形如 {"topic":"支付失败重试次数","scope":"正式环境","intent":"decision"} 的 JSON 对象。'
                 "topic 必须是字符串。为研发项目文档历史查询提取检索词，"
                 "不得添加用户没有提到的具体做法或次数。scope 为明确指定的环境（正式环境、沙箱或空字符串），"
-                "intent 为 code（所问提交或代码是否被审阅）或 decision（文档是否获批）。")
+                "intent 为 code（所问提交或代码是否被审阅）、reason（询问采纳理由）或 decision（文档是否获批）。")
             result = model_plan(instruction, "project-history", state, retries)
-            if result.get("intent") not in ("code", "decision") or result.get("scope") not in ("", "正式环境", "沙箱"):
+            if result.get("intent") not in ("code", "decision", "reason") or result.get("scope") not in ("", "正式环境", "沙箱"):
                 raise ValueError("invalid history plan")
             if not isinstance(result.get("topic"), str):
                 raise ValueError("invalid topic")

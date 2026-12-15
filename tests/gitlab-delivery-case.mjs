@@ -22,8 +22,8 @@ export function deliveryCase(url,token,send){
   const manual=note(12,'交付测试\n'+JSON.stringify({sha:current,environment:prod,scenario,result:'pass'}));
   const notes=[note(11,'今晚先上线，明天补测。')];
   if(stage==='alternative') notes.push(manual);
-  const jobs=stage==='explained'?[81,82,83]:stage==='conflict'?[81,82]:stage==='failed'?[81]:stage==='passed'?[82]:[80];
-  const file={blob_id:'a'.repeat(40),content:Buffer.from(required+'\n保存记录。'+(partial?'\n退款最多重试 2 次。\n写入审计记录。':'')).toString('base64')};
+  const jobs=stage==='explained'?[81,82,83]:stage==='conflict'?[81,82]:stage==='failed'?[81]:stage==='new' && repo.includes('reviewed')?[84]:stage==='passed'?[82]:[80];
+  const file={blob_id:'a'.repeat(40),content:Buffer.from((repo.includes('wrongheading')?'# 沙箱\n':'')+required+'\n保存记录。'+(partial?'\n退款最多重试 2 次。\n写入审计记录。':'')).toString('base64')};
   const versions=[{id:1,head_commit_sha:current,created_at:'2026-03-01T00:00:00Z'}];
   if(sha===next) versions.push({id:2,head_commit_sha:next,created_at:'2026-03-03T00:00:00Z'});
   if(p==='')send({id:12,path_with_namespace:repo});
@@ -43,12 +43,12 @@ export function deliveryCase(url,token,send){
   else if(p==='/issues/24')send(limited?null:{iid:24},limited?404:200);
   else if(p==='/issues/24/notes')send(stage==='manual'?[manual]:[]);
   else if(p==='/issues/24/notes/12')send(limited?null:manual,limited?404:200);
-  else if(p==='/pipelines')send([{id:4,sha:current},{id:2,sha:'a'.repeat(40)}]);
-  else if(p==='/pipelines/4/jobs')send(jobs.map(id=>({id,commit:{id:current},artifacts_file:{filename:'reports.zip'}})));
+  else if(p==='/pipelines')send([{id:4,sha:jobs.includes(84)?next:current},{id:2,sha:'a'.repeat(40)}]);
+  else if(p==='/pipelines/4/jobs')send(jobs.map(id=>({id,commit:{id:id===84?next:current},artifacts_file:{filename:'reports.zip'}})));
   else if(p==='/pipelines/2/jobs')send([{id:78,commit:{id:'a'.repeat(40)},artifacts_file:{filename:'old.zip'}}]);
   else if(p.startsWith('/jobs/')) {
     const id=Number(p.split('/')[2]);
-    const row={scenario,environment:id===80?'sandbox':prod,result:id===81?'fail':'pass',sha:id===78?'a'.repeat(40):current};
+    const row={scenario,environment:id===80?'sandbox':prod,result:id===81?'fail':'pass',sha:id===78?'a'.repeat(40):id===84?next:current};
     if(id===81) Object.assign(row,{observation:'retry-6',subject:'payment-A'});
     if(id===83 && p.endsWith('delivery-trace.json')) Object.assign(row,{observation:'retry-6',actualSubject:'payment-B'});
     if(id===83) row.correction={report:corrections.get(repo),reason:'流水号对照确认第六次属于另一笔支付。'};

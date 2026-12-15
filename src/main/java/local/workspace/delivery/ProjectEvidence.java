@@ -30,6 +30,19 @@ class ProjectEvidence {
                 && (business==null || business.isBlank() || context.modules().contains(business));
         }
     }
+    record Evidence(Document document,List<Document> history) {}
+    static Document slice(Document doc,Reference ref) {
+        if(ref.note()!=null) {
+            var event=doc.reviews().stream().filter(r->r.note().equals(ref.note())).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+            return new Document(ref,event.rules(),List.of(event),doc.mrUrl()+"#note_"+event.note(),doc.mrUrl(),doc.context());
+        }
+        if(ref.start()==null || ref.end()==null) return doc;
+        if(ref.start()<0 || ref.end()<=ref.start() || ref.end()>doc.text().length()) throw new ResponseStatusException(NOT_FOUND);
+        String heading=ManualMarkdown.evidenceLines(doc.text()).stream().filter(line->line.start()<=ref.start() && line.end()>ref.start())
+            .map(ManualMarkdown.EvidenceLine::heading).findFirst().orElse("");
+        return new Document(ref,doc.text().substring(ref.start(),ref.end()),doc.reviews(),doc.fileUrl(),doc.mrUrl(),
+            doc.context().passage(ref.start()),heading);
+    }
     record Business(String module,String name,boolean excluded) {}
     record Sources(List<Document> documents,boolean online,List<String> roots) {
         Sources(List<Document> documents,boolean online) { this(documents,online,List.of()); }

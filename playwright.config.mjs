@@ -48,7 +48,7 @@ export default defineConfig({
       MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions',
       MANUAL_MODEL_KEY: 'test-only',
       MANUAL_MODEL_NAME: 'test-model',
-      DELIVERY_LEGACY_URL:'jdbc:h2:mem:empty-source',
+      DELIVERY_LEGACY_URL:'jdbc:h2:mem:empty-source',DELIVERY_LEGACY_REQUIRED:'false',
     },
   }],
 });

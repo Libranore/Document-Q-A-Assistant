@@ -105,7 +105,8 @@ async function seed(browser,d) {
     await post(api,root+'/repository',{repository:repo});await post(api,root+'/connection',{token:'full-recovery'});
     const create=()=>post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
     d.stage('passed');
-    const done=await create(), finished=await post(api,root+'/tasks/'+done.id+'/complete',{});
+    const done=await create(), snapshot=done.snapshots.at(-1);
+    const finished=await post(api,root+'/tasks/'+done.id+'/complete',{revision:snapshot.revision,sha:snapshot.sha});
     expect(finished.completed).toBe(true);
     d.stage('initial');
     const pending=await create();

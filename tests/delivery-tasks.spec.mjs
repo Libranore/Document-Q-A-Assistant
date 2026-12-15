@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
+import {startRedis} from './redis-server.mjs';
 import {startApp,stop} from './runtime-app.mjs';
 import {scenario} from './gitlab-delivery-case.mjs';
 import {randomUUID} from 'node:crypto';
@@ -186,6 +187,9 @@ test('工具超时与排队告警对应网页结果，恢复请求保留模型�
     await client.put(hold);
     const stalled=client.get(url);
     await expect.poll(async()=>(await (await client.get(hold)).json()).reading).toBe(true);
+    const question=await client.post(root+'/questions',{data:{question:'上线了吗？'}});
+    expect(question.status()).toBe(429);
+    expect(await rows(question.headers()['x-delivery-run'])).toContain('step=queue outcome=busy');
     const rejected=page.waitForResponse(r=>r.url().endsWith(url));
     await page.getByRole('button',{name:'查看交付任务'}).click();
     const busy=await rejected;
@@ -207,4 +211,72 @@ test('工具超时与排队告警对应网页结果，恢复请求保留模型�
     const logs=await readFile(log,'utf8');
     for(const secret of [token,scenario,'return retries < 5;',secretQuestion,creator.password]) expect(logs).not.toContain(secret);
   } finally {await client.delete(hold).catch(()=>{});await member.close();await stop(app);}
+});
+
+test('验收同时核对要求正文、章节环境和任务目标',async({page})=>{
+  for(const [kind,environment] of [['wrongheading','production'],['environment','sandbox']]){
+    const f=await fixture(page,kind);
+    if(environment==='production') await f.stage('passed');
+    const task=await post(page.request,f.root+'/tasks',{issue:17,mr:8,environment});
+    const {revision,sha,items}=task.snapshots.at(-1);
+    expect(items[0].approval).not.toBe('已获批');
+    expect(items[0].test).not.toBe('通过');
+    expect(task.canComplete).toBe(false);
+    expect((await page.request.post(f.root+'/tasks/'+task.id+'/complete',{data:{revision,sha}})).status()).toBe(409);
+  }
+});
+test('完成只允许确认已阅快照，提交变化后必须重新确认',async({page})=>{
+  const f=await fixture(page,'reviewed');
+  await f.stage('passed');
+  const task=await f.create(page.request), url=f.root+'/tasks/'+task.id;
+  expect(task.canComplete).toBe(true);
+  const finish=data=>page.request.post(url+'/complete',{data});
+  const {revision,sha}=task.snapshots.at(-1);
+  expect((await finish({})).status()).toBe(409);
+  expect((await finish({revision:revision+1,sha})).status()).toBe(409);
+  await f.stage('new');
+  expect((await finish({revision,sha})).status()).toBe(409);
+  const current=await (await page.request.get(url)).json();
+  expect(current.completed).toBe(false);
+  const latest=current.snapshots.at(-1);
+  expect(latest.sha).not.toBe(sha);
+  expect((await finish({revision:latest.revision,sha:latest.sha})).status()).toBe(200);
+});
+test('普通成员先查上线也能看到新增的矛盾结果，查询带运行标识',async({page,request})=>{
+  const f=await fixture(page,'shared');
+  const guest=user();
+  await post(request,'/api/accounts',guest);
+  await post(page.request,f.root+'/members',{account:guest.account});
+  await post(request,f.root+'/accept',{});
+  await post(request,f.root+'/connection',{token:'full-'+randomUUID()});
+  await f.stage('passed');
+  const task=await f.create(page.request);
+  await f.stage('failed');
+  const response=await request.post(f.root+'/questions',{data:{question:'上线了吗？',scope:{mr:8}}});
+  expect((await response.json()).answer).toContain('结果矛盾');
+  expect(response.headers()['x-delivery-run']).toMatch(/^[a-f0-9-]{36}$/);
+  const detail=await (await request.get(f.root+'/tasks/'+task.id)).json();
+  expect(detail.snapshots.at(-1).items[0].test).toBe('结果矛盾');
+});
+
+test('额度等待超过工作进程的 45 秒超时后仍能完成交付调查',async({playwright},info)=>{
+  test.setTimeout(95000);
+  const redis=startRedis(18179),log=info.outputPath('quota.log');
+  const app=startApp(18178,18179,{LOGGING_FILE_NAME:log,DELIVERY_MODEL_LIMIT:'1',
+    DELIVERY_MODEL_WINDOW_MS:'51000',DELIVERY_JDBC_URL:'jdbc:h2:mem:quota;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
+    DELIVERY_DB_USER:'',DELIVERY_DB_PASSWORD:''});
+  const client=await playwright.request.newContext({baseURL:'http://127.0.0.1:18178',timeout:70000});
+  try {
+    await expect.poll(async()=>(await client.get('/projects.html').catch(()=>null))?.status(),{timeout:20000}).toBe(200);
+    await post(client,'/api/accounts',user());
+    const root='/api/projects/'+(await post(client,'/api/projects',{name:'慢窗口'})).id;
+    await post(client,root+'/repository',{repository:'delivery/quota-'+randomUUID()});
+    await post(client,root+'/connection',{token:'full-'+randomUUID()});
+    const first=await post(client,root+'/questions',{question:'生产环境失败后重试几次？'});
+    expect(first.run.calls).toBe(1);
+    const task=await post(client,root+'/tasks',{issue:17,mr:8,environment:'production'});
+    expect(task.snapshots.at(-1).items[0].implementation).toBe('符合');
+    const wait=(await readFile(log,'utf8')).match(/step=model-quota outcome=waiting ms=(\d+)/);
+    expect(Number(wait?.[1])).toBeGreaterThan(45000);
+  } finally {await client.dispose();await stop(app);await stop(redis);}
 });

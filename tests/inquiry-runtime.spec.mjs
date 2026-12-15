@@ -225,3 +225,33 @@ test('模型规划期间断开 GitLab，继续查询时重新读取权限和原�
     expect(reopened.answer).not.toContain('银杏');
   } finally {await client.delete(hold,{data:{question}});}
 });
+
+test('后台问题逐步通知，只有提问者能订阅，通知不包含证据正文',async({page,request})=>{
+  const client=page.request,key=randomUUID().slice(0,8);
+  const other={account:'other'+key,password:'private-test-password'};
+  await post(client,'/api/accounts',{account:'stream'+key,password:other.password});
+  await post(request,'/api/accounts',other);
+  const {id}=await post(client,'/api/projects',{name:'查证进度'}),root='/api/projects/'+id;
+  await post(client,root+'/members',{account:other.account});
+  await post(request,root+'/accept',{});
+  await post(client,root+'/repository',{repository:'team/collab'});
+  await post(client,root+'/connection',{token:'full-'+key});
+  const question='财务核对暗号写了什么？'+key,hold='http://127.0.0.1:18082/hold-history';
+  await client.put(hold,{data:{question}});
+  try {
+    const chat=await post(client,root+'/questions?background=true',{question});
+    const url=root+'/conversations/'+chat.id+'/events';
+    expect((await request.get(url)).status()).toBe(404);
+    const events=client.get(url);
+    await page.goto('/projects.html?project='+id+'&conversation='+chat.id);
+    await expect(page.locator('#conversation')).toContainText('已检索可读原文',{timeout:10000});
+    await client.delete(hold,{data:{question}});
+    const stream=await (await events).text();
+    expect(stream).toContain('event:progress');
+    expect(stream).toContain('已检索可读原文');
+    expect(stream).toContain('已核验回答及引用');
+    expect(stream).not.toContain('银杏');
+    await expect(page.locator('#conversation')).not.toContainText('待查事项');
+    await expect(page.locator('#conversation')).toContainText('银杏');
+  } finally {await client.delete(hold,{data:{question}});}
+});

@@ -11,6 +11,8 @@ public class WorkspaceStorage implements EnvironmentPostProcessor {
         String target=env.getProperty("delivery.jdbc-url");
         if(target==null) return;
         Map<String,Object> props=new HashMap<>();
+        props.put("delivery.legacy-required",env.getProperty("delivery.legacy-required",
+            Boolean.toString(env.containsProperty("delivery.legacy-url"))));
         props.put("delivery.legacy-url",env.getProperty("delivery.legacy-url",env.getProperty("spring.datasource.url","jdbc:h2:file:./data/manuals")));
         props.put("delivery.legacy-user",env.getProperty("delivery.legacy-user",env.getProperty("spring.datasource.username","")));
         props.put("delivery.legacy-password",env.getProperty("delivery.legacy-password",env.getProperty("spring.datasource.password","")));

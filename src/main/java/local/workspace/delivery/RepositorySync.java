@@ -27,9 +27,11 @@ class RepositorySync {
     private final PrivateProjects projects;
     final GitLab git;
     private final GitLabTimeline timeline;
+    private final IssueEvidence issues;
     private final MemberTokens tokens;
     private final ObjectMapper json;
-    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json) {
+    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues) {
+        this.issues=issues;
         this.data=data; this.projects=projects; this.git=git; this.tokens=tokens; this.json=json;
         timeline=new GitLabTimeline(git);
     }
@@ -121,6 +123,7 @@ class RepositorySync {
         if(access==null) return true;
         try {
             // Network reads run outside the transaction. A newer sync or a relink invalidates this snapshot.
+            var tickets=changedMr==null && !propagateToolErrors?issues.load(access):List.<IssueEvidence.Version>of();
             History loaded=timeline.load(access.repository,access.token,changedMr);
             return Boolean.TRUE.equals(data.tx.execute(tx->{
                 if(data.db.update("""
@@ -128,6 +131,7 @@ class RepositorySync {
                     where project=? and account=? and generation=? and exists
                     (select 1 from delivery_project where id=? and repository=?)
                     """,UUID.randomUUID().toString(),Instant.now().toString(),id,account,access.generation,id,access.repository)==0) return false;
+                tickets.forEach(v->issues.archive(id,account,access,v));
                 var prior=history(id,account);
                 var versions=new ArrayList<>(loaded.versions());
                 var reviews=new ArrayList<>(prior.reviews.stream().filter(r->r.action().startsWith("rules_") ||

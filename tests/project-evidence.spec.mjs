@@ -157,3 +157,60 @@ test('同一组正式与沙箱依据经过检索、业务、分支、时点、�
     await info.attach('检索回放',{body:JSON.stringify({before,after}),contentType:'application/json'});
   } finally {await limited.close();}
 });
+
+test('首次同步即保存票据正文，外仓同号票据不能成为当前票据的依据',async({request})=>{
+  await post(request,'/api/accounts',account());
+  const root='/api/projects/'+(await post(request,'/api/projects',{name:'同步归档'})).id;
+  await post(request,root+'/repository',{repository:'team/collab'});
+  const token='full-'+randomUUID();
+  await post(request,root+'/connection',{token});
+  await request.post('http://127.0.0.1:18173/edit-issue?token='+token,{headers:{'PRIVATE-TOKEN':token}});
+  const old=await post(request,root+'/questions',{question:'财务核对暗号写了什么？',asOf:'2026-03-04'});
+  expect(old.answer).toContain('银杏');
+  const hits=await (await request.get(root+'/search',{params:{q:'正式环境支付失败重试',issue:41}})).json();
+  expect(hits.hits.map(h=>h.path)).toContain('rules/production.md');
+  expect(hits.hits.map(h=>h.path)).not.toContain('rules/next.md');
+});
+
+test('审批覆盖业务主体、附加动作与次数，原对话可追问理由并更正环境',async({page,request})=>{
+  test.setTimeout(60000);
+  const client=page.request;
+  await post(client,'/api/accounts',account());
+  const project=await post(client,'/api/projects',{name:'核对适用范围'}),root='/api/projects/'+project.id;
+  await invite(client,request,root,account());
+  const link=await post(client,root+'/repository',{repository:'team/collab'});
+  await post(client,root+'/connection',{token:'full-'+randomUUID()});
+  for(const iid of [1,2]){
+    const data={object_kind:'merge_request',project:{path_with_namespace:'team/collab'},user:{username:'lead'},
+      object_attributes:{iid,action:'approved',actioned_at:'2026-03-02T08:00:00Z',last_commit:{id:String(iid).repeat(40)}}};
+    expect((await client.post(root+'/gitlab-events',{data,headers:{'X-Gitlab-Token':link.hookSecret}})).ok()).toBeTruthy();
+  }
+  const ask=(question,options={})=>post(client,root+'/questions',{question,...options});
+  for(const question of ['正式环境退款失败后重试几次？','正式环境支付失败后重试并发送短信获批了吗？','正式环境支付失败后重试 99 次获批了吗？']){
+    const reply=await ask(question,{scope:{mr:1}});
+    expect(reply.answer).not.toContain('已获批');
+  }
+  const concise=await ask('正式环境支付重试几次？',{scope:{mr:1}});
+  expect(concise.answer).toContain('3 次。 — 已获批');
+  const first=await ask('沙箱支付失败后重试几次？',{asOf:'2026-03-05'});
+  expect(first.answer).toContain('5 次');
+  const follow=await ask('为什么？',{conversationId:first.id});
+  expect(follow.answer).toContain('最终采纳原因未明确');
+  expect(follow.answer).toContain('降低调试成本');
+  expect((await request.post(root+'/questions',{data:{question:'为什么',conversationId:first.id}})).status()).toBe(404);
+  await page.goto('/projects.html?project='+project.id+'&conversation='+follow.id);
+  await page.getByLabel('你的问题').fill('我问的是正式环境');
+  await page.getByRole('button',{name:'发送问题'}).click();
+  await expect(page.locator('#conversation')).toContainText('上一条回答适用于沙箱');
+  await expect(page.locator('#conversation')).toContainText('3 次');
+  await page.getByLabel('你的问题').fill('为什么？');
+  await page.getByRole('button',{name:'发送问题'}).click();
+  await expect(page.locator('#conversation')).toContainText('避免重复扣款');
+  await page.reload();
+  await expect(page.locator('#conversation')).toContainText('避免重复扣款');
+  await expect(page.getByRole('link',{name:'查看上一轮'})).toBeVisible();
+  await client.delete(root+'/connection');
+  await page.reload();
+  await expect(page.locator('#conversation')).toContainText('无权查看');
+  await expect(page.locator('#conversation')).not.toContainText('避免重复扣款');
+});
