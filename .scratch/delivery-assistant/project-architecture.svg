@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1090" viewBox="0 0 1440 1090" role="img" aria-label="项目技术架构"><title>项目技术架构</title><defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#597B87"/></marker></defs><rect width="100%" height="100%" fill="#FAFBFA"/><g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif"><text x="42" y="54" font-weight="700" font-size="36" fill="#163E49">研发交付助手 · 项目技术架构</text>
+<text x="43" y="91" font-weight="400" font-size="19" fill="#29424E">Java 与 Python 使用 PostgreSQL 持久化数据，使用 Redis 缓存检索结果和共享调用额度。业务证据与运行状态使用不同的接口、schema 和账号。</text>
+<rect x="44" y="126" width="1352" height="81" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="61" y="158" font-weight="650" font-size="22" fill="#243F4C">浏览器工作区</text>
+<text x="61" y="187" font-weight="400" font-size="17" fill="#29424E">项目与邀请、资料与个人私有问答、审批历史、项目共享的交付任务、GitLab 连接状态和同步时间。</text>
+<path d="M720 207 V244" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="44" y="247" width="1352" height="95" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="61" y="279" font-weight="650" font-size="22" fill="#27536A">Java 17 · Spring Boot</text>
+<text x="61" y="308" font-weight="400" font-size="17" fill="#29424E">创建任务并入队；对工具 API 校验成员身份、项目、来源权限及连接状态；保存业务事实并发布已核验结果。</text>
+<rect x="60" y="396" width="390" height="117" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="77" y="428" font-weight="650" font-size="22" fill="#27536A">GitLab 只读接入 · Java</text>
+<text x="77" y="457" font-weight="400" font-size="17" fill="#29424E">从项目仓库回补历史并同步增量。</text>
+<text x="77" y="481" font-weight="400" font-size="17" fill="#29424E">接收文档、票据、审批、MR 和构建。</text>
+<rect x="522" y="396" width="392" height="117" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="539" y="428" font-weight="650" font-size="22" fill="#27536A">项目知识库 · Java</text>
+<text x="539" y="457" font-weight="400" font-size="17" fill="#29424E">受限混合检索，查 Redis 候选片段缓存。</text>
+<text x="539" y="481" font-weight="400" font-size="17" fill="#29424E">向 Python 返回经授权的版本化证据。</text>
+<rect x="988" y="396" width="392" height="117" rx="12" fill="#EAF6F1" stroke="#91BAAA" stroke-width="1.6" />
+<text x="1005" y="428" font-weight="650" font-size="22" fill="#165E4C">Agent Worker · Python</text>
+<text x="1005" y="457" font-weight="400" font-size="17" fill="#29424E">调用对话模型前向 Redis 申请额度。</text>
+<text x="1005" y="481" font-weight="400" font-size="17" fill="#29424E">读证据和提交结果均调用 Java 工具 API。</text>
+<path d="M255 342 V393" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M720 342 V393" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M1184 396 V345" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<text x="1199" y="373" font-weight="400" font-size="16" fill="#29424E">工具 API</text>
+<path d="M450 452 H519" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<text x="457" y="438" font-weight="400" font-size="16" fill="#29424E">同步</text>
+<rect x="60" y="576" width="390" height="106" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="77" y="608" font-weight="650" font-size="22" fill="#243F4C">外部 GitLab</text>
+<text x="77" y="637" font-weight="400" font-size="17" fill="#29424E">成员只读授权、版本和审阅时间线。</text>
+<text x="77" y="661" font-weight="400" font-size="17" fill="#29424E">失联时切换本地查询。</text>
+<path d="M255 513 V573" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="522" y="576" width="392" height="106" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="539" y="608" font-weight="650" font-size="22" fill="#243F4C">Embedding 模型</text>
+<text x="539" y="637" font-weight="400" font-size="17" fill="#29424E">Java 调用：文档入库和查询词向量化。</text>
+<text x="539" y="661" font-weight="400" font-size="17" fill="#29424E">索引记录模型标识与版本。</text>
+<path d="M720 513 V573" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="988" y="576" width="392" height="106" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="1005" y="608" font-weight="650" font-size="22" fill="#243F4C">对话 LLM</text>
+<text x="1005" y="637" font-weight="400" font-size="17" fill="#29424E">Python 调用：规划、工具选择与推理。</text>
+<text x="1005" y="661" font-weight="400" font-size="17" fill="#29424E">仅接收当前授权资料。</text>
+<path d="M1184 513 V573" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="44" y="755" width="1352" height="169" rx="12" fill="#F4F8FA" stroke="#A7BDC5" stroke-width="1.6" />
+<text x="61" y="788" font-weight="650" font-size="23" fill="#27536A">PostgreSQL + pgvector</text>
+<rect x="64" y="807" width="403" height="101" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="81" y="839" font-weight="650" font-size="22" fill="#243F4C">dispatch · 任务队列</text>
+<text x="81" y="868" font-weight="400" font-size="17" fill="#29424E">Java 入队；Python 领取并更新租约。</text>
+<text x="81" y="892" font-weight="400" font-size="17" fill="#29424E">按任务和执行序号幂等交接。</text>
+<rect x="521" y="807" width="395" height="101" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="538" y="839" font-weight="650" font-size="22" fill="#243F4C">business · 业务与知识库</text>
+<text x="538" y="868" font-weight="400" font-size="17" fill="#29424E">Java 写原文、审批、引用与向量。</text>
+<text x="538" y="892" font-weight="400" font-size="17" fill="#29424E">证据查询走 Java 工具接口。</text>
+<rect x="989" y="807" width="389" height="101" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="1006" y="839" font-weight="650" font-size="22" fill="#243F4C">runtime · 执行状态</text>
+<text x="1006" y="868" font-weight="400" font-size="17" fill="#29424E">Python 保存运行记录和 Checkpoint。</text>
+<text x="1006" y="892" font-weight="400" font-size="17" fill="#29424E">恢复节点后按当前权限重新取证。</text>
+<path d="M44 302 H22 V855 H61" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M563 513 V544 H490 V855 H518" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M1347 513 H1415 V855 H1381" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M1024 513 V550 H953 V720 H468 V806" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" stroke-dasharray="6 4"/>
+<text x="690" y="710" font-weight="400" font-size="16" fill="#29424E">Worker 领取任务、续租</text>
+<rect x="44" y="942" width="1352" height="75" rx="12" fill="#F7F1FA" stroke="#B59CC3" stroke-width="1.6"/>
+<text x="61" y="975" font-weight="650" font-size="23" fill="#68467B">Redis</text>
+<text x="205" y="975" font-size="18" fill="#29424E">Java 知识库 · 短时缓存候选片段 ID，命中后回查权限与原文</text>
+<text x="810" y="975" font-size="18" fill="#29424E">Python Worker · 共用同一模型账号的调用额度</text>
+<text x="44" y="1057" font-weight="400" font-size="18" fill="#29424E">Docker Compose 部署应用、PostgreSQL 与 Redis。历史数据迁移：二版 H2 在升级时一次性导入 PostgreSQL，保留版本与旧引用。</text></g></svg>

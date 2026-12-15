@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="890" viewBox="0 0 1440 890" role="img" aria-label="Agent 目标架构"><title>Agent 目标架构</title><defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#607E8A"/></marker></defs><rect width="100%" height="100%" fill="#FAFBFA"/><g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif"><text x="42" y="55" font-size="36" fill="#173F4A" font-weight="700">研发交付助手 · Agent 目标架构</text>
+<text x="43" y="91" font-size="19" fill="#203B49" font-weight="400">先查明决定，再按需核对交付。箭头表示任务交接；蓝色区域为运行中可调用的共用能力。</text>
+<rect x="30" y="122" width="1380" height="704" rx="17" fill="#FBFCFB" stroke="#788E99" stroke-width="1.7" stroke-dasharray="10 6"/>
+<text x="58" y="159" font-size="23" fill="#3F5863" font-weight="650">Harness · 约束框内的整次运行</text>
+<text x="58" y="190" font-size="17" fill="#203B49" font-weight="400">权限和工具白名单　／　预算与超时　／　重试、幂等和恢复　／　运行追踪与隐私过滤</text>
+<rect x="57" y="242" width="180" height="104" rx="12" fill="#FFFFFF" stroke="#B0C4CA" stroke-width="1.7" />
+<text x="74" y="275" font-size="22" fill="#253E48" font-weight="650">任务入口</text>
+<text x="74" y="307" font-size="17" fill="#203B49" font-weight="400">问题或交付任务</text>
+<text x="74" y="331" font-size="17" fill="#203B49" font-weight="400">绑定成员与项目</text>
+<rect x="281" y="242" width="295" height="104" rx="12" fill="#ECF7F1" stroke="#88B8A3" stroke-width="1.7" />
+<text x="298" y="275" font-size="22" fill="#12604D" font-weight="650">A · 独立查证 Agent</text>
+<text x="298" y="307" font-size="17" fill="#203B49" font-weight="400">查原文、审批、理由与时点</text>
+<text x="298" y="331" font-size="17" fill="#203B49" font-weight="400">核实适用范围和批准状态</text>
+<rect x="622" y="242" width="296" height="104" rx="12" fill="#FFFFFF" stroke="#B0C4CA" stroke-width="1.7" />
+<text x="639" y="275" font-size="22" fill="#253E48" font-weight="650">该项要求已明确获批？</text>
+<text x="639" y="307" font-size="17" fill="#203B49" font-weight="400">适用条件、文档版本、审批依据</text>
+<text x="639" y="331" font-size="17" fill="#203B49" font-weight="400">逐项查依据、冲突及依赖</text>
+<rect x="1010" y="242" width="360" height="104" rx="12" fill="#F7F1FA" stroke="#B59CC3" stroke-width="1.7" />
+<text x="1027" y="275" font-size="22" fill="#68467B" font-weight="650">B · 交付核对主 Agent</text>
+<text x="1027" y="307" font-size="17" fill="#203B49" font-weight="400">实现核对绑定代码提交与关联 MR</text>
+<text x="1027" y="331" font-size="17" fill="#203B49" font-weight="400">验收时关联测试报告及构建记录</text>
+<path d="M237 294 H278" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M576 294 H619" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M918 294 H1007" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="928" y="282" font-size="16" fill="#203B49" font-weight="400">是 → 核对</text>
+<rect x="281" y="422" width="367" height="110" rx="12" fill="#ECF7F1" stroke="#88B8A3" stroke-width="1.7" />
+<text x="298" y="455" font-size="22" fill="#12604D" font-weight="650">决定问答 · 在 A 结束</text>
+<text x="298" y="487" font-size="17" fill="#203B49" font-weight="400">返回结论、提议、冲突或证据缺口。</text>
+<text x="298" y="511" font-size="17" fill="#203B49" font-weight="400">普通问答可在此直接交付。</text>
+<path d="M422 346 V419" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="730" y="422" width="302" height="110" rx="12" fill="#F7F1FA" stroke="#B59CC3" stroke-width="1.7" />
+<text x="747" y="455" font-size="22" fill="#68467B" font-weight="650">实现调查 · B 的子任务</text>
+<text x="747" y="487" font-size="17" fill="#203B49" font-weight="400">核对代码差异、配置和调用</text>
+<text x="747" y="511" font-size="17" fill="#203B49" font-weight="400">返回实现证据及缺口</text>
+<rect x="1068" y="422" width="302" height="110" rx="12" fill="#F7F1FA" stroke="#B59CC3" stroke-width="1.7" />
+<text x="1085" y="455" font-size="22" fill="#68467B" font-weight="650">验收调查 · B 的子任务</text>
+<text x="1085" y="487" font-size="17" fill="#203B49" font-weight="400">按提交和场景核对测试报告</text>
+<text x="1085" y="511" font-size="17" fill="#203B49" font-weight="400">缺少报告时标明实际效果待测试</text>
+<path d="M1190 346 V382 H881 V419" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1190 382 H1219 V419" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M692 346 V622 H653" fill="none" stroke="#607E8A" stroke-width="2.2" marker-end="url(#arr)"/><text x="701" y="372" font-size="17">否</text><rect x="281" y="580" width="367" height="89" rx="12" fill="#FBF5EA" stroke="#BFAA84"/><text x="298" y="613" font-size="22" font-weight="650">等待补充或人工澄清</text><text x="298" y="645" font-size="17">仅阻塞本项及依赖项，补齐后回到 A。</text><rect x="730" y="580" width="640" height="89" rx="12" fill="#F7F1FA" stroke="#B59CC3" stroke-width="1.7" />
+<text x="747" y="613" font-size="22" fill="#68467B" font-weight="650">B 汇总并核验</text>
+<text x="747" y="645" font-size="17" fill="#203B49" font-weight="400">任务在项目内共享；结论和出处按阅读者当前权限展示。</text>
+<path d="M881 532 V577" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M1219 532 V577" fill="none" stroke="#607E8A" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="57" y="697" width="1313" height="99" rx="12" fill="#EFF5FA" stroke="#9CB9C8" stroke-width="1.7" />
+<text x="74" y="730" font-size="22" fill="#235573" font-weight="650">共用证据工具与核验 · A、B 按需调用</text>
+<text x="74" y="762" font-size="17" fill="#203B49" font-weight="400">Spring Boot 校验成员、项目和资料权限后，读取版本原文、审批、差异与测试依据；返回带定位的证据。</text>
+<text x="42" y="865" font-size="17" fill="#203B49" font-weight="400">当前设计包含两个 Agent 角色。B 的两个子任务节点共用 B 的运行上下文约束，各自接收所需材料。</text></g></svg>

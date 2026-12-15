@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="986" viewBox="0 0 1440 986" role="img" aria-label="Agent 生命周期"><title>Agent 生命周期</title><defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#597B87"/></marker></defs><rect width="100%" height="100%" fill="#FAFBFA"/><g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif"><text x="42" y="54" font-weight="700" font-size="36" fill="#163E49">研发交付助手 · Agent 生命周期</text>
+<text x="43" y="91" font-weight="400" font-size="19" fill="#29424E">LangGraph 编排任务、条件分支、执行循环与恢复。每次运行都绑定成员、项目、目标和查询时点。</text>
+<rect x="42" y="126" width="340" height="106" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="59" y="158" font-weight="650" font-size="22" fill="#27536A">Memory · 业务记忆</text>
+<text x="59" y="187" font-weight="400" font-size="17" fill="#29424E">历史摘要、已查证据 ID、未决事项</text>
+<text x="59" y="211" font-weight="400" font-size="17" fill="#29424E">提供有来源的任务背景。</text>
+<rect x="42" y="264" width="340" height="106" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="59" y="296" font-weight="650" font-size="22" fill="#27536A">Checkpoint · 执行检查点</text>
+<text x="59" y="325" font-weight="400" font-size="17" fill="#29424E">图状态、执行位置、待恢复节点</text>
+<text x="59" y="349" font-weight="400" font-size="17" fill="#29424E">恢复后重新校验权限并读取证据。</text>
+<rect x="468" y="126" width="428" height="106" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="485" y="158" font-weight="650" font-size="22" fill="#27536A">Context · 组装与更新</text>
+<text x="485" y="187" font-weight="400" font-size="17" fill="#29424E">按本轮权限、证据和观察结果组装。</text>
+<text x="485" y="211" font-weight="400" font-size="17" fill="#29424E">压缩历史，保留适用条件与来源。</text>
+<rect x="985" y="126" width="410" height="106" rx="12" fill="#EAF6F1" stroke="#91BAAA" stroke-width="1.6" />
+<text x="1002" y="158" font-weight="650" font-size="22" fill="#165E4C">LLM + Planning · 下一步</text>
+<text x="1002" y="187" font-weight="400" font-size="17" fill="#29424E">选择查证事项、所需来源和参数。</text>
+<text x="1002" y="211" font-weight="400" font-size="17" fill="#29424E">B 接收已核验的获批要求。</text>
+<path d="M382 179 H465" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M896 179 H982" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M382 316 H412 V204 H465" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" stroke-dasharray="6 4"/>
+<rect x="985" y="264" width="410" height="106" rx="12" fill="#EAF6F1" stroke="#91BAAA" stroke-width="1.6" />
+<text x="1002" y="296" font-weight="650" font-size="22" fill="#165E4C">Agent Loop · 执行判断</text>
+<text x="1002" y="325" font-weight="400" font-size="17" fill="#29424E">按证据缺口选择调用，或进入交付、</text>
+<text x="1002" y="349" font-weight="400" font-size="17" fill="#29424E">暂停、等待人工决定等分支。</text>
+<path d="M1190 232 V261" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="468" y="420" width="428" height="105" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="485" y="452" font-weight="650" font-size="22" fill="#27536A">RAG · 检索项目知识</text>
+<text x="485" y="481" font-weight="400" font-size="17" fill="#29424E">经 Java 检索接口查版本化文档。</text>
+<text x="485" y="505" font-weight="400" font-size="17" fill="#29424E">关键词与向量召回，返回原文位置。</text>
+<rect x="985" y="420" width="410" height="105" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="1002" y="452" font-weight="650" font-size="22" fill="#27536A">业务 Tools · 读取记录</text>
+<text x="1002" y="481" font-weight="400" font-size="17" fill="#29424E">经 Java 只读接口查票据、审批、</text>
+<text x="1002" y="505" font-weight="400" font-size="17" fill="#29424E">MR 差异、构建及测试报告。</text>
+<path d="M985 317 H682 V417" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M1190 370 V417" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="468" y="576" width="927" height="82" rx="12" fill="#EDF4F8" stroke="#9FBAC8" stroke-width="1.6" />
+<text x="485" y="608" font-weight="650" font-size="22" fill="#27536A">Observation · 本次调用得到什么</text>
+<text x="485" y="637" font-weight="400" font-size="17" fill="#29424E">返回带来源和版本的证据，或明确标出无结果、断连、权限变化。</text>
+<path d="M682 525 V573" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M1190 525 V573" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<path d="M468 617 H437 V211 H465" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" stroke-dasharray="6 4"/>
+<text x="458" y="551" font-weight="400" font-size="16" fill="#29424E">观察结果回到 Context</text>
+<rect x="42" y="711" width="1353" height="107" rx="12" fill="#FFFFFF" stroke="#B9CACD" stroke-width="1.6" />
+<text x="59" y="743" font-weight="650" font-size="22" fill="#243F4C">执行判断的输出与暂停条件</text>
+<text x="59" y="772" font-weight="400" font-size="17" fill="#29424E">证据充分 → 形成结论并附引用。预算耗尽 → 保存检查点，标记「暂停／未完成」，等待人工处理。</text>
+<text x="59" y="796" font-weight="400" font-size="17" fill="#29424E">需要业务决定 → 等待澄清；获授权补充预算或收到材料后，重新核权并从相应节点恢复。</text>
+<path d="M1395 316 H1418 V765 H1398" fill="none" stroke="#597B87" stroke-width="2.3" stroke-linejoin="round" marker-end="url(#arr)" />
+<rect x="42" y="859" width="1353" height="93" rx="12" fill="#F6F0F9" stroke="#BDA7C9" stroke-width="1.6" />
+<text x="59" y="891" font-weight="650" font-size="22" fill="#6B487A">全流程治理</text>
+<text x="59" y="920" font-weight="400" font-size="17" fill="#29424E">Guardrails：成员与来源权限、输出核验　　Harness：预算、重试与幂等　　Observability：运行追踪　　Evaluation：案例回放</text></g></svg>
