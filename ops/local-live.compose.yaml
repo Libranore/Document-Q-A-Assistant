@@ -1,0 +1,46 @@
+services:
+  gitlab:
+    image: ${LOCAL_GITLAB_IMAGE:?select a GitLab CE image}
+    hostname: gitlab.local
+    restart: unless-stopped
+    shm_size: 256m
+    ports:
+      - "127.0.0.1:18890:18890"
+      - "127.0.0.1:8088:8088"
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://127.0.0.1:18890'
+        letsencrypt['enable'] = false
+        gitlab_rails['time_zone'] = 'Asia/Shanghai'
+        gitlab_rails['gitlab_email_enabled'] = false
+        gitlab_rails['usage_ping_enabled'] = false
+        gitlab_rails['initial_root_password'] = File.read('/run/secrets/gitlab_initial_password').strip
+        puma['worker_processes'] = 2
+        sidekiq['concurrency'] = 10
+        prometheus_monitoring['enable'] = false
+    secrets:
+      - gitlab_initial_password
+    volumes:
+      - gitlab-config:/etc/gitlab
+      - gitlab-logs:/var/log/gitlab
+      - gitlab-data:/var/opt/gitlab
+  app:
+    # Both processes see the same loopback addresses as the user's browser.
+    network_mode: service:gitlab
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      DELIVERY_GITLAB_URL: http://127.0.0.1:18890
+      DELIVERY_LEGACY_URL: jdbc:h2:mem:local-live-empty
+      DELIVERY_LEGACY_REQUIRED: "false"
+  db:
+    restart: unless-stopped
+  redis:
+    restart: unless-stopped
+secrets:
+  gitlab_initial_password:
+    environment: LOCAL_GITLAB_INITIAL_PASSWORD
+volumes:
+  gitlab-config:
+  gitlab-logs:
+  gitlab-data:
