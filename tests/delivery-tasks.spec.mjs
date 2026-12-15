@@ -45,6 +45,47 @@ async function fixture(page,kind){
   const open=async()=>{await page.goto('/projects.html?project='+project.id);await page.getByRole('button',{name:'查看交付任务'}).click();};
   return {creator,repo,root,create,stage,open,project};
 }
+test('草稿可重开修改，旧页面和重复确认不能改动已锁定的核对范围',async({page,request})=>{
+  test.setTimeout(60000);
+  const f=await fixture(page,'draft'),api=page.request;
+  const guest=user();
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await post(request,f.root+'/accept',{});
+  await page.goto('/projects.html?project='+f.project.id);
+  await page.getByLabel('交付票据').fill('17');
+  await page.getByRole('button',{name:'新建任务草稿'}).click({timeout:4000});
+  await expect(page.locator('#taskReport')).toContainText('草稿');
+  const [draft]=await (await api.get(f.root+'/tasks')).json(), url=f.root+'/tasks/'+draft.id;
+  const get=async()=> (await api.get(url)).json();
+  expect(await get()).toMatchObject({status:'DRAFT',draftVersion:1,snapshots:[],target:{issue:17}});
+  expect((await request.post(url+'/start',{data:{version:1}})).status()).toBe(403);
+  expect((await api.post(url+'/complete',{data:{}})).status()).toBe(409);
+  expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
+  await f.open();
+  const panel=page.locator('#taskReport');
+  await panel.getByLabel('代码 MR').fill('8');
+  await panel.getByLabel('目标环境').fill('production');
+  await panel.getByRole('button',{name:'保存草稿'}).click();
+  await expect.poll(async()=>(await get()).draftVersion).toBe(2);
+  expect(await get()).toMatchObject({snapshots:[],target:{mr:8,environment:'production'}});
+  expect((await request.get(url).then(r=>r.json())).target).toBeNull();
+  expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
+  await f.stage('passed');
+  await panel.getByRole('button',{name:'确认并开始核对'}).click();
+  await expect(panel).toContainText('进行中',{timeout:15000});
+  const active=await get();
+  expect(active).toMatchObject({status:'IN_PROGRESS',target:{issue:17,mr:8},canComplete:true});
+  const edit=()=>api.put(url+'/draft',{data:{version:2,mr:0,environment:'sandbox'}});
+  const start=()=>api.post(url+'/start',{data:{version:2}});
+  expect((await edit()).status()).toBe(409);
+  expect((await start()).status()).toBe(409);
+  const {revision,sha}=active.snapshots.at(-1);
+  expect((await post(api,url+'/complete',{revision,sha})).status).toBe('COMPLETED');
+  expect((await edit()).status()).toBe(409);
+  expect((await start()).status()).toBe(409);
+  expect((await get()).target).toEqual(active.target);
+});
 test('各项独立移交，未批准和依赖未决不阻塞代码核对',async({page})=>{
   const f=await fixture(page,'mixed');
   const t=await f.create(page.request);
@@ -131,7 +172,8 @@ test('网页指定代码版本并查看部分实现，提交号在刷新后保�
   await page.goto('/projects.html?project='+f.project.id);
   await page.getByLabel('交付票据').fill('17');await page.getByLabel('代码 MR').fill('8');
   await page.getByLabel('目标提交').fill('c'.repeat(40));await page.getByLabel('目标环境').fill('production');
-  await page.getByRole('button',{name:'新建核对任务'}).click();
+  await page.getByRole('button',{name:'新建任务草稿'}).click();
+  await page.getByRole('button',{name:'确认并开始核对'}).click();
   const current=page.locator('#taskReport details[open]');
   await expect(current.locator('summary')).toContainText('c'.repeat(40));
   await expect(current.locator('article').filter({hasText:'退款最多'})).toContainText('缺口');

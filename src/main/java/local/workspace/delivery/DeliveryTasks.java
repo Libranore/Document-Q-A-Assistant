@@ -19,8 +19,20 @@ class DeliveryTasks {
     record Create(int issue,int mr,String environment,String sha,String configuration) {}
     record Confirmation(int revision,String sha) {}
     record Transfer(String account) {}
-    record Task(String id,Target target,String creator,String owner,boolean completed) {}
-    record Summary(String id,String creator,String owner,boolean completed) {}
+    enum Status { DRAFT, IN_PROGRESS, COMPLETED }
+    record Edit(int version,int mr,String environment,String sha,String configuration) {}
+    record Start(int version) {}
+    record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha) {
+        Status status() {return state(completed,draftVersion);}
+        void requireDraft(String account,int version) {
+            if(!owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
+            if(status()!=Status.DRAFT || version!=draftVersion) throw new ResponseStatusException(CONFLICT);
+        }
+    }
+    private static Status state(boolean completed,Integer version) {
+        return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
+    }
+    record Summary(String id,String creator,String owner,boolean completed,Status status) {}
     record Event(String action,String actor,String assignee,String at) {}
     record Citation(String url,String quote,String digest) {
         Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\n"+quote));}
@@ -29,7 +41,8 @@ class DeliveryTasks {
     record Snapshot(int revision,String at,String sha,String environment,String configuration,List<Row> items,List<Citation> release,
                     List<Citation> deployment,boolean verified) {}
     record View(String id,String creator,String owner,boolean completed,boolean canComplete,boolean canTransfer,
-                String versionStatus,List<Event> history,List<Snapshot> snapshots) {}
+                String versionStatus,List<Event> history,List<Snapshot> snapshots,
+                Status status,Target target,Integer draftVersion,String sha) {}
     record Stored(int revision,String at,Report report) {}
     private final DeliveryDatabase data;
     private final RepositorySync sync;
@@ -44,7 +57,7 @@ class DeliveryTasks {
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString="${delivery.task-refresh-ms:120000}",initialDelayString="${delivery.task-refresh-ms:120000}")
     void refreshOpenTasks() {
-        var open=data.db.query("select project,id from delivery_task where completed=false",(r,i)->List.of(r.getString(1),r.getString(2)));
+        var open=data.db.query("select project,id from delivery_task where completed=false and draft_version is null",(r,i)->List.of(r.getString(1),r.getString(2)));
         for(var row:open) {
             try {
                 runs.execute("scheduled-refresh",null,()->data.tx.execute(tx->{
@@ -67,7 +80,7 @@ class DeliveryTasks {
         }
         var matching=scopedMrs;
         var result=new ArrayList<AnswerRef>();
-        var ids=data.db.queryForList("select id from delivery_task where project=? order by id",String.class,project);
+        var ids=data.db.queryForList("select id from delivery_task where project=? and draft_version is null order by id",String.class,project);
         for(String id:ids) data.tx.executeWithoutResult(tx->{
             var task=task(project,id);
             if(matching!=null && !matching.contains(task.target.mr())) return;
@@ -109,7 +122,7 @@ class DeliveryTasks {
     private Task task(String project,String id) {
         return data.db.query("select * from delivery_task where project=? and id=? for update",(r,i)->
             new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
-                r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed")),project,id).stream()
+                r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha")),project,id).stream()
             .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
     private boolean member(String project,String account) {
@@ -122,8 +135,71 @@ class DeliveryTasks {
     }
     @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
         projects.require(project,Accounts.current(request));
-        return data.db.query("select id,creator,owner_account,completed from delivery_task where project=? order by id",
-            (r,i)->new Summary(r.getString(1),r.getString(2),r.getString(3),r.getBoolean(4)),project);
+        return data.db.query("select id,creator,owner_account,completed,draft_version from delivery_task where project=? order by id",
+            (r,i)->new Summary(r.getString(1),r.getString(2),r.getString(3),r.getBoolean(4),state(r.getBoolean(4),r.getObject(5,Integer.class))),project);
+    }
+    private static String field(String value) {
+        if(value==null) return "";
+        if(value.length()>120) throw new ResponseStatusException(BAD_REQUEST);
+        return value.strip();
+    }
+    private static void validate(int issue,int mr,String sha) {
+        if(issue<=0 || mr<0 || sha!=null && (mr==0 || !sha.matches("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")))
+            throw new ResponseStatusException(BAD_REQUEST);
+    }
+    private View savedDraft(String project,String id,String account) {
+        var view=report(project,task(project,id),account,false,null);
+        if(view.target==null) throw new ResponseStatusException(NOT_FOUND);
+        return view;
+    }
+    @PostMapping("/drafts")
+    View draft(@PathVariable String project,@RequestBody Create input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        validate(input.issue,input.mr,input.sha);
+        return data.tx.execute(tx->{
+            var access=sync.access(project,account);
+            if(access==null) throw new ResponseStatusException(CONFLICT);
+            String id=UUID.randomUUID().toString();
+            data.db.update("""
+                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration,target_sha,draft_version)
+                values(?,?,?,?,?,?,?,?,?,?,1)
+                """,id,project,access.repository(),input.issue,input.mr,field(input.environment),account,account,
+                field(input.configuration),input.sha);
+            event(id,"创建草稿",account,account);
+            return savedDraft(project,id,account);
+        });
+    }
+    @PutMapping("/{id}/draft")
+    View edit(@PathVariable String project,@PathVariable String id,@RequestBody Edit input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return data.tx.execute(tx->{
+            var task=task(project,id);
+            task.requireDraft(account,input.version);
+            validate(task.target.issue(),input.mr,input.sha);
+            data.db.update("""
+                update delivery_task set mr=?,environment=?,configuration=?,target_sha=?,draft_version=draft_version+1
+                where id=?
+                """,input.mr,field(input.environment),field(input.configuration),input.sha,id);
+            event(id,"修改草稿",account,account);
+            return savedDraft(project,id,account);
+        });
+    }
+    @PostMapping("/{id}/start")
+    View start(@PathVariable String project,@PathVariable String id,@RequestBody Start input,
+               HttpServletRequest request,HttpServletResponse response) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return runs.execute("start",response,()->data.tx.execute(tx->{
+            var draft=task(project,id);
+            draft.requireDraft(account,input.version);
+            if(draft.target.mr()==0 || draft.target.environment().isBlank()) throw new ResponseStatusException(CONFLICT);
+            // This row stays locked until the first report and the state change commit together.
+            data.db.update("update delivery_task set draft_version=null where id=?",id);
+            event(id,"开始核对",account,account);
+            return report(project,task(project,id),account,true,draft.sha);
+        }));
     }
     @PostMapping View create(@PathVariable String project,@RequestBody Create input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
@@ -154,7 +230,7 @@ class DeliveryTasks {
             var confirmed=data.tx.execute(tx->{
                 var task=task(project,id);
                 if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
-                if(task.completed) throw new ResponseStatusException(CONFLICT);
+                if(task.status()!=Status.IN_PROGRESS) throw new ResponseStatusException(CONFLICT);
                 if(!sync.reconcileForCompletion(project,account)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
                 var view=report(project,task,account,true,null);
                 if(!view.canComplete || confirmation==null) return null;
@@ -175,7 +251,7 @@ class DeliveryTasks {
         projects.owner(project,account);
         return runs.execute("transfer",response,()->data.tx.execute(tx->{
             var task=task(project,id);
-            if(task.completed || member(project,task.owner)) throw new ResponseStatusException(CONFLICT);
+            if(task.status()!=Status.IN_PROGRESS || member(project,task.owner)) throw new ResponseStatusException(CONFLICT);
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=? where id=?",input.account,id);
             event(id,"转交",account,input.account);
@@ -189,8 +265,13 @@ class DeliveryTasks {
         var access=sync.access(project,account);
         var reader=new Reader(project,account,access!=null && access.repository().equals(t.repository())?access:null);
         var issue=reader.read(issuePath(t));
-        var merge=reader.read(GitLab.mr(t.repository(),t.mr()));
-        boolean visible=issue!=null && issue.path("iid").asInt()==t.issue() && merge!=null && merge.path("iid").asInt()==t.mr();
+        var merge=t.mr()==0?null:reader.read(GitLab.mr(t.repository(),t.mr()));
+        boolean visible=issue!=null && issue.path("iid").asInt()==t.issue() &&
+            (t.mr()==0 || merge!=null && merge.path("iid").asInt()==t.mr());
+        if(task.status()==Status.DRAFT) {
+            return new View(task.id,task.creator,task.owner,false,false,false,"",events(task.id),List.of(),
+                Status.DRAFT,visible?t:null,task.draftVersion,visible?task.sha:null);
+        }
         var stored=new ArrayList<>(data.db.query("select revision,recorded,report from delivery_task_snapshot where task=? order by revision",
             (r,i)->new Stored(r.getInt(1),r.getString(2),sync.decode(r.getString(3),new TypeReference<Report>(){})),task.id));
         if(stored.isEmpty() && !visible) throw new ResponseStatusException(NOT_FOUND);
@@ -225,10 +306,13 @@ class DeliveryTasks {
             and configuration=? and id<>? and target_sha=? and exists(select 1 from delivery_task_snapshot s where s.task=delivery_task.id)
             """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),t.configuration(),task.id,merge.path("sha").asText())>0)
             status="新版已有核对任务";
-        var history=data.db.query("select action,actor,assignee,occurred from delivery_task_event where task=? order by seq",
-            (r,i)->new Event(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),task.id);
         return new View(task.id,task.creator,task.owner,completed,canComplete,
-            !completed && membership.creator().equals(account) && !member(project,task.owner),status,history,snapshots);
+            !completed && membership.creator().equals(account) && !member(project,task.owner),status,events(task.id),snapshots,
+            task.status(),visible?t:null,null,visible && !snapshots.isEmpty()?snapshots.get(snapshots.size()-1).sha:null);
+    }
+    private List<Event> events(String id) {
+        return data.db.query("select action,actor,assignee,occurred from delivery_task_event where task=? order by seq",
+            (r,i)->new Event(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),id);
     }
     private class Reader {
         final RepositorySync.Access access;

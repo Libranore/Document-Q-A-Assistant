@@ -260,10 +260,43 @@ form('search',async data=>{
   }));
 });
 
+const taskLabels={DRAFT:'草稿',IN_PROGRESS:'进行中',COMPLETED:'已完成'};
+function taskFields(data) {
+  return {...data,issue:Number(data.issue),mr:Number(data.mr),sha:data.sha.trim()||null};
+}
+function draftEditor(panel,task,url) {
+  const editor=$('newTask').cloneNode(true);
+  editor.removeAttribute('id');
+  const fields=editor.elements;
+  fields.issue.readOnly=true;
+  for(const name of ['issue','mr','environment','configuration']) fields[name].value=task.target[name]||'';
+  fields.sha.value=task.sha||'';
+  editor.querySelector('button').textContent='保存草稿';
+  const version=task.draftVersion;
+  const begin=button('确认并开始核对',async()=>{
+    begin.disabled=true;
+    try {
+      const result=await api(url+'/start','POST',{version});
+      await tasks();await openTask(task.id,result);
+    } catch(error) {
+      begin.disabled=false;
+      throw error;
+    }
+  });
+  begin.disabled=!task.target.mr || !task.target.environment;
+  const hint=node('p','保存修改后再确认。开始核对后，合并请求和目标环境将锁定。');
+  editor.addEventListener('input',()=>{begin.disabled=true;});
+  handle(editor,'submit',async()=>{
+    const data=taskFields(Object.fromEntries(new FormData(editor)));
+    const saved=await api(url+'/draft','PUT',{...data,version});
+    await openTask(task.id,saved);
+  });
+  panel.append(editor,hint,begin);
+}
 async function tasks() {
   const all=await api(path+'/tasks');
   $('taskList').replaceChildren(...all.map(t=>{
-    const li=node('li',t.owner+' · '+(t.completed?'已完成':'进行中')+' ');
+    const li=node('li',t.owner+' · '+taskLabels[t.status]+' ');
     li.append(button('查看交付任务',()=>openTask(t.id)));return li;
   }));
 }
@@ -280,7 +313,16 @@ async function openTask(id,created) {
       const link=node('a',ref.quote);link.href=ref.url;parent.append(node('br',''),link);
     }
   }
-  panel.append(node('h3',(task.completed?'已完成':'进行中')+' · '+task.owner),node('p',task.versionStatus));
+  panel.append(node('h3',taskLabels[task.status]+' · '+task.owner),node('p',task.versionStatus));
+  if(task.target) {
+    const t=task.target;
+    panel.append(node('p',[t.repository,'需求 #'+t.issue,t.mr?'MR !'+t.mr:'待选择 MR',t.environment,t.configuration].filter(Boolean).join(' · ')));
+  }
+  if(task.status==='DRAFT') {
+    if(!task.target) panel.append(node('p','当前没有可读的交付依据。'));
+    else if(task.owner===account) draftEditor(panel,task,url);
+    return;
+  }
   panel.append(node('p','运行标识 '+task.runId));
   for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee));
   if(!task.snapshots.length) panel.append(node('p','当前没有可读的交付依据。'));
@@ -316,6 +358,7 @@ async function openTask(id,created) {
   }
 }
 form('newTask',async data=>{
-  const t=await api(path+'/tasks','POST',{...data,issue:Number(data.issue),mr:Number(data.mr),sha:data.sha.trim()||null});
+  const t=await api(path+'/tasks/drafts','POST',taskFields(data));
+  $('newTask').reset();
   await tasks();await openTask(t.id,t);
 });

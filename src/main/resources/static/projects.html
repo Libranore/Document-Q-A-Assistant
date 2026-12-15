@@ -17,9 +17,9 @@
 <button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>
 <section><h2>交付任务</h2><form id="newTask">
 <label>交付票据 <input type="number" min="1" name="issue" required></label>
-<label>代码 MR <input type="number" min="1" name="mr" required></label>
+<label>代码 MR <input type="number" min="1" name="mr"></label>
 <label>目标提交 <input name="sha" placeholder="默认 MR 最新提交"></label>
-<label>目标环境 <input name="environment" required></label><label>测试配置 <input name="configuration" maxlength="120" placeholder="可选"></label><button>新建核对任务</button></form>
+<label>目标环境 <input name="environment" maxlength="120"></label><label>测试配置 <input name="configuration" maxlength="120" placeholder="可选"></label><button>新建任务草稿</button></form>
 <ul id="taskList"></ul><section id="taskReport" aria-live="polite"></section></section>
 <section><h2>项目资料</h2><form id="folderForm"><label>新文件夹 <input name="name" required maxlength="120"></label><button>创建文件夹</button></form>
 <form id="upload"><label>存放文件夹 <select name="folder" id="uploadFolder"></select></label>

@@ -105,6 +105,7 @@ create table if not exists delivery_task (
 );
 alter table delivery_task add column if not exists configuration varchar(120) default '' not null;
 alter table delivery_task add column if not exists observed_head varchar(64);
+alter table delivery_task add column if not exists draft_version integer;
 alter table delivery_task add column if not exists target_sha varchar(64);
 create table if not exists delivery_task_snapshot (
  task varchar(36) references delivery_task, revision integer, report text not null, recorded varchar(40) not null,

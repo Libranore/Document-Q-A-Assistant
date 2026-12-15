@@ -120,7 +120,19 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 
 ### 在项目内核对实际交付
 
-项目成员在「交付任务」选择 GitLab 票据、代码 MR 和 GitLab 环境名。可填写 MR 的完整提交号，留空时从当前头提交开始。进行中的任务随 MR 新提交复核，完成操作会冻结版本。项目创建者可在负责人离开后转交任务。API 与网页使用同一成员会话，入口为 `/api/projects/{project}/tasks`，详情、完成和转交分别使用 `GET /{id}`、`POST /{id}/complete` 和 `POST /{id}/transfer`。
+项目成员在「交付任务」填写 GitLab 票据编号，点击「新建任务草稿」。负责人可重新打开草稿，填写或修改单个代码 MR、目标环境和可选测试配置，保存后点击「确认并开始核对」。可指定 MR 的完整提交号，留空时从当前头提交开始。开始后核对范围锁定，任务随 MR 新提交及补测复核。完成后冻结报告。项目创建者可在负责人离开后转交进行中的任务。
+
+网页与 API 共用成员会话。以下路径以 `/api/projects/{project}/tasks` 为前缀。
+
+| 操作 | 请求 |
+| --- | --- |
+| 新建草稿 | `POST /drafts` 提交 `{"issue":17}`，可同时填写 mr、environment、configuration 和 sha |
+| 重新打开 | `GET /{id}` 返回 status、当前可见的 target、sha 和 draftVersion。状态依次为 DRAFT、IN_PROGRESS、COMPLETED |
+| 保存核对范围 | `PUT /{id}/draft` 提交 `{"version":1,"mr":8,"environment":"production","configuration":"","sha":null}`，version 取自最近一次读取的 draftVersion。清空 MR 时传 0 |
+| 确认并开始核对 | `POST /{id}/start` 提交 `{"version":2}`。清单未填完、版本过期或任务已开始时返回 409 |
+| 完成与转交 | `POST /{id}/complete` 和 `POST /{id}/transfer` 沿用原流程 |
+
+兼容旧客户端的 `POST /api/projects/{project}/tasks` 仍可按完整核对范围直接创建一项独立的进行中任务。该入口不能修改已有任务。
 
 完成时从已查看的最后一份快照取出 `revision`、`sha`，以 JSON 对象提交这两个字段。服务端以当前权限复核，快照已变化、字段缺失或仍有未核实事项时返回 409。请重新打开报告，核对更新后再确认。
 
