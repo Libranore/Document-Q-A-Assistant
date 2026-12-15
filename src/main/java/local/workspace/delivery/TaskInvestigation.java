@@ -86,7 +86,7 @@ class TaskInvestigation {
     }
     Report investigate(String project,String account,Target t,RepositorySync.Access access,JsonNode issue,JsonNode merge,
                        String selected,Report previous) {
-        String token=access.token(), mr=GitLab.mr(t.repository,t.mr);
+        var token=access.token(); String mr=GitLab.mr(t.repository,t.mr);
         String sha=selected==null?merge.path("sha").asText():selected;
         if(!sha.matches("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")) throw new ResponseStatusException(BAD_REQUEST);
         var revisions=git.list(token,mr+"/versions");
@@ -177,7 +177,7 @@ class TaskInvestigation {
         });
         return new Report(sha,List.copyOf(items),List.copyOf(tests),releases,deployments(t,token,sha),acceptance);
     }
-    private void collectTests(Target t,String token,JsonNode issue,String sha,Instant revisionAt,Instant nextRevision,
+    private void collectTests(Target t,GitLab.Token token,JsonNode issue,String sha,Instant revisionAt,Instant nextRevision,
                               Set<TestResult> tests,List<Source> releases) {
         readNotes(t,token,issue,t.issue,sha,revisionAt,nextRevision,true,tests,releases);
         for(var link:git.optionalList(token,issuePath(t)+"/links")) {
@@ -191,7 +191,7 @@ class TaskInvestigation {
 
     // A reader can contribute new evidence for this revision without replacing the owner's
     // approval history, implementation findings or reports that the reader cannot see.
-    Report refreshTests(Target t,String token,JsonNode issue,Report previous) {
+    Report refreshTests(Target t,GitLab.Token token,JsonNode issue,Report previous) {
         var tests=new LinkedHashSet<>(previous.tests);
         collectTests(t,token,issue,previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>());
         var additions=tests.stream().filter(r->!previous.tests.contains(r) && r.matches(t,previous.sha))
@@ -212,12 +212,12 @@ class TaskInvestigation {
         }
         return new Report(previous.sha,previous.items,all,previous.releases,previous.deployments,accepted);
     }
-    private boolean readableTest(String token,TestResult result) {
+    private boolean readableTest(GitLab.Token token,TestResult result) {
         var live=git.optional(token,result.source.endpoint);
         return !live.isNull() && (!result.source.endpoint.matches(".*/notes/[0-9]+") ||
             live.path("body").asText().strip().equals(result.source.quote));
     }
-    List<Source> deployments(Target t,String token,String sha) {
+    List<Source> deployments(Target t,GitLab.Token token,String sha) {
         var deployments=new ArrayList<Source>();
         for(var d:git.optionalList(token,GitLab.project(t.repository)+"/deployments?environment="+GitLab.encode(t.environment)+"&status=success&sha="+sha)) {
             if(sha.equals(d.path("sha").asText()) && t.environment.equals(d.path("environment").path("name").asText()) && "success".equals(d.path("status").asText())) {
@@ -230,7 +230,7 @@ class TaskInvestigation {
     private String codeUrl(Target t,String sha,String path) {
         return base(t)+"blob/"+sha+"/"+Arrays.stream(path.split("/")).map(GitLab::encode).collect(java.util.stream.Collectors.joining("/"));
     }
-    private void readNotes(Target t,String token,JsonNode issue,int iid,String sha,Instant revisionAt,Instant nextRevision,boolean primary,Set<TestResult> tests,List<Source> releases) {
+    private void readNotes(Target t,GitLab.Token token,JsonNode issue,int iid,String sha,Instant revisionAt,Instant nextRevision,boolean primary,Set<TestResult> tests,List<Source> releases) {
         String endpoint=GitLab.project(t.repository)+"/issues/"+iid+"/notes";
         for(var note:git.optionalList(token,endpoint)) {
             String body=note.path("body").asText().strip();
@@ -251,7 +251,7 @@ class TaskInvestigation {
                 releases.add(new Source(endpoint+"/"+id,url,body));
         }
     }
-    private void readJobs(Target t,String token,String sha,Set<TestResult> tests) {
+    private void readJobs(Target t,GitLab.Token token,String sha,Set<TestResult> tests) {
         String root=GitLab.project(t.repository);
         for(var pipeline:git.optionalList(token,root+"/pipelines?sha="+sha)) {
             if(!sha.equals(pipeline.path("sha").asText())) continue;

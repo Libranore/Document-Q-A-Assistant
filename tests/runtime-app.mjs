@@ -10,7 +10,7 @@ export function startApp(port,redisPort,overrides={}) {
     DELIVERY_MODEL_WINDOW_MS:'20000',DELIVERY_MODEL_LIMIT:'5',MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
     MANUAL_MODEL_KEY:'test-only',MANUAL_MODEL_NAME:'test-model',...overrides};
   const javaHome=spawnSync('java',['-XshowSettings:properties','-version'],{encoding:'utf8'}).stderr.match(/^\s*java\.home = (.+)$/m)[1].trim();
-  return spawn(resolve(javaHome,'bin',process.platform==='win32'?'java.exe':'java'),['-jar',resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar')],{env,stdio:'ignore',windowsHide:true});
+  return spawn(resolve(javaHome,'bin',process.platform==='win32'?'java.exe':'java'),['-jar',resolve(env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar')],{env,stdio:'ignore',windowsHide:true});
 }
 export async function stop(child) {
   if(child.exitCode===null && child.signalCode===null){const end=once(child,'exit');child.kill();await end;}

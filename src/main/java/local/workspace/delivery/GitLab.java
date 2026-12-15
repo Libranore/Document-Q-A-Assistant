@@ -33,8 +33,18 @@ class GitLab {
     static String project(String repository) { return "/projects/"+encode(repository); }
     static String mr(String repository,int iid) { return project(repository)+"/merge_requests/"+iid; }
     static String file(String repository,String path,String sha) { return project(repository)+"/repository/files/"+encode(path)+"?ref="+encode(sha); }
-    JsonNode get(String token,String endpoint) { return read(token,endpoint,false).body; }
-    JsonNode optional(String token,String endpoint) { return read(token,endpoint,true).body; }
+    // Stored references keep their original paths. Only send repository reads to the pinned ID.
+    record Token(String value,boolean oauth,String repository,long id) {
+        @Override public String toString() {return "[redacted]";}
+        String route(String endpoint) {
+            if(repository==null) return endpoint;
+            String root=project(repository);
+            if(!endpoint.equals(root) && !endpoint.startsWith(root+"/")) throw new ResponseStatusException(FORBIDDEN);
+            return project(Long.toString(id))+endpoint.substring(root.length());
+        }
+    }
+    JsonNode get(Token token,String endpoint) { return read(token,endpoint,false).body; }
+    JsonNode optional(Token token,String endpoint) { return read(token,endpoint,true).body; }
     private record Page(JsonNode body,String next) {}
     // Keep repository names, file paths, refs and search parameters out of the trace.
     private static String tool(String endpoint) {
@@ -51,12 +61,12 @@ class GitLab {
         if(path.contains("/merge_requests")) return "gitlab-mr";
         return "gitlab-project";
     }
-    private Page read(String token,String endpoint,boolean optional) {
+    private Page read(Token token,String endpoint,boolean optional) {
         long start=System.nanoTime();
         String step=DeliveryRuns.id()==null?"gitlab":tool(endpoint);
         DeliveryRuns.event(step,"start",0,1,-1);
-        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+endpoint)).timeout(timeout)
-            .header("PRIVATE-TOKEN",token).GET().build();
+        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+token.route(endpoint))).timeout(timeout)
+            .header(token.oauth?"Authorization":"PRIVATE-TOKEN",token.oauth?"Bearer "+token.value:token.value).GET().build();
         try {
             var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             int status=response.statusCode();
@@ -75,11 +85,11 @@ class GitLab {
             throw new ResponseStatusException(BAD_GATEWAY);
         }
     }
-    List<JsonNode> list(String token,String endpoint) {
+    List<JsonNode> list(Token token,String endpoint) {
         return pages(token,endpoint,false);
     }
-    List<JsonNode> optionalList(String token,String endpoint) {return pages(token,endpoint,true);}
-    private List<JsonNode> pages(String token,String endpoint,boolean optional) {
+    List<JsonNode> optionalList(Token token,String endpoint) {return pages(token,endpoint,true);}
+    private List<JsonNode> pages(Token token,String endpoint,boolean optional) {
         var rows=new ArrayList<JsonNode>();
         int page=1;
         while(true) {

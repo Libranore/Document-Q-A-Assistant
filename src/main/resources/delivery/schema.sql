@@ -21,6 +21,8 @@ create table if not exists delivery_project (
   id varchar(36) primary key, name varchar(120) not null, creator varchar(64) not null references delivery_account,
   repository varchar(540), hook_secret varchar(80)
 );
+alter table delivery_project add column if not exists gitlab_host text;
+alter table delivery_project add column if not exists repository_id bigint;
 alter table delivery_project add column if not exists index_revision bigint default 0 not null;
 create table if not exists delivery_member (
   project varchar(36) references delivery_project, account varchar(64) references delivery_account,

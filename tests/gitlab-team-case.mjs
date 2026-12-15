@@ -22,7 +22,7 @@ export function teamCase(req,url,token,send) {
   const visible=cases.filter(c=>!limited || c.iid===2);
   const issue={iid:41,id:141,project_id:12,title:'扣款异常处理',description:'财务核对暗号为银杏。',updated_at:'2026-03-01T01:00:00Z'};
   if(edits.has(token)) {issue.description='财务核对暗号为白杨。';issue.updated_at=edits.get(token);}
-  if(p==='') send({path_with_namespace:'team/collab'});
+  if(p==='') send({id:12,path_with_namespace:'team/collab'});
   else if(p==='/issues') send(limited?[]:[issue]);
   else if(p==='/issues/41') send(limited?{}:issue,limited?404:200);
   else if(p==='/repository/tree') send(['payments','orders','common'].map(name=>({type:'tree',name})));

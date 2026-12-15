@@ -19,10 +19,10 @@ import static local.workspace.delivery.GitLabTimeline.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class RepositorySync {
-    record Connection(String repository,boolean connected,String lastSuccess) {}
+    record Connection(String repository,Long repositoryId,boolean connected,String lastSuccess) {}
     record Link(String repository) {}
     record Credential(String token) {}
-    record Access(String repository,String token,String generation) {}
+    record Access(String repository,GitLab.Token token,String generation) {}
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
     final GitLab git;
@@ -49,12 +49,13 @@ class RepositorySync {
             Arrays.stream(repo.split("/")).anyMatch(s->s.equals(".") || s.equals(".."))) throw new ResponseStatusException(BAD_REQUEST);
         return data.tx.execute(status->{
             String old=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
-            if(!repo.equals(old)) {
+            if(old!=null && !repo.equals(old)) throw new ResponseStatusException(CONFLICT);
+            if(old==null) {
                 data.db.update("delete from delivery_connection where project=?",id);
                 data.db.update("delete from delivery_hook where project=?",id);
                 data.db.update("delete from delivery_business where project=?",id);
                 data.db.update("delete from delivery_dirty_mr where project=?",id);
-                data.db.update("update delivery_project set repository=?,hook_secret=? where id=?",repo,UUID.randomUUID().toString(),id);
+                data.db.update("update delivery_project set repository=?,hook_secret=?,gitlab_host=? where id=?",repo,UUID.randomUUID().toString(),git.host,id);
             }
             return Map.of("repository",repo,"hookSecret",data.db.queryForObject("select hook_secret from delivery_project where id=?",String.class,id));
         });
@@ -65,9 +66,9 @@ class RepositorySync {
     }
     Connection status(String id,String account) {
         return data.db.queryForObject("""
-            select p.repository,c.healthy,c.last_success from delivery_project p left join delivery_connection c
+            select p.repository,c.healthy,c.last_success,p.repository_id from delivery_project p left join delivery_connection c
             on p.id=c.project and c.account=? where p.id=?
-            """,(r,i)->new Connection(r.getString(1),r.getBoolean(2),r.getString(3)),account,id);
+            """,(r,i)->new Connection(r.getString(1),r.getObject(4,Long.class),r.getBoolean(2),r.getString(3)),account,id);
     }
     @PostMapping(value="/connection",consumes="application/json")
     Connection connect(@PathVariable String id,@RequestBody Credential input,HttpServletRequest request) {
@@ -76,7 +77,7 @@ class RepositorySync {
             throw new ResponseStatusException(BAD_REQUEST);
         String repository=status(id,account).repository;
         if(repository==null) throw new ResponseStatusException(CONFLICT);
-        git.get(input.token,GitLab.project(repository));
+        verify(id,repository,input.token,false);
         String sealed=tokens.seal(id+"/"+account,input.token);
         data.tx.executeWithoutResult(tx->{
             String current=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
@@ -97,12 +98,66 @@ class RepositorySync {
     void unavailable(String id,String account,Access access) {
         data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,access.generation);
     }
+    private GitLab.Token verify(String id,String repository,String value,boolean oauth) {
+        var row=data.db.queryForMap("select gitlab_host,repository_id from delivery_project where id=?",id);
+        var host=row.get("gitlab_host");
+        if(host!=null && !git.host.equals(host)) throw new ResponseStatusException(CONFLICT);
+        var remote=git.get(new GitLab.Token(value,oauth,null,0),GitLab.project(repository));
+        long number=remote.path("id").asLong();
+        if(number<=0 || !repository.equals(remote.path("path_with_namespace").asText()))
+            throw new ResponseStatusException(CONFLICT);
+        var token=new GitLab.Token(value,oauth,repository,number);
+        if(row.get("repository_id")==null) {
+            if(host==null) verifyLegacy(id,token);
+            data.db.update("""
+                update delivery_project set gitlab_host=?,repository_id=?
+                where id=? and repository=? and repository_id is null
+                """,git.host,number,id,repository);
+        }
+        if(data.db.queryForObject("select count(*) from delivery_project where id=? and gitlab_host=? and repository_id=?",
+                Integer.class,id,git.host,number)!=1) throw new ResponseStatusException(CONFLICT);
+        return token;
+    }
+    // Old installations stored no project ID. Check archived GitLab objects before first pin.
+    private void verifyLegacy(String id,GitLab.Token token) {
+        String path=token.repository();
+        var tickets=data.db.queryForList("select distinct iid,object_id from delivery_issue_version where project=? and repository=?",id,path);
+        for(var ticket:tickets) {
+            var issue=git.optional(token,GitLab.project(path)+"/issues/"+ticket.get("iid"));
+            if(issue.isNull()) continue;
+            if(!issue.path("id").asText().equals(ticket.get("object_id"))) throw new ResponseStatusException(CONFLICT);
+            return;
+        }
+        if(!tickets.isEmpty()) throw new ResponseStatusException(CONFLICT);
+        for(String payload:data.db.queryForList("select versions from delivery_history where project=?",String.class,id)) {
+            for(var version:decode(payload,new TypeReference<List<Version>>(){})) {
+                var file=git.optional(token,GitLab.file(path,version.path(),version.sha()));
+                if(!file.path("blob_id").asText().equals(version.blob())) throw new ResponseStatusException(CONFLICT);
+                return;
+            }
+        }
+        for(var task:data.db.queryForList("select mr,target_sha from delivery_task where project=? and repository=? and target_sha is not null",id,path)) {
+            var revisions=git.list(token,GitLab.mr(path,(Integer)task.get("mr"))+"/versions");
+            if(revisions.stream().noneMatch(v->v.path("head_commit_sha").asText().equals(task.get("target_sha"))))
+                throw new ResponseStatusException(CONFLICT);
+        }
+    }
     Access access(String id,String account) {
         projects.require(id,account);
-        return data.db.query("""
+        var rows=data.db.queryForList("""
             select p.repository,c.credential,c.generation from delivery_project p join delivery_connection c on c.project=p.id
             where p.id=? and c.account=?
-            """,(r,i)->new Access(r.getString(1),tokens.open(id+"/"+account,r.getString(2)),r.getString(3)),id,account).stream().findFirst().orElse(null);
+            """,id,account);
+        if(rows.isEmpty()) return null;
+        var row=rows.get(0);
+        String repository=(String)row.get("repository"),generation=(String)row.get("generation");
+        try {
+            var token=verify(id,repository,tokens.open(id+"/"+account,(String)row.get("credential")),false);
+            return new Access(repository,token,generation);
+        } catch(ResponseStatusException e) {
+            data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,generation);
+            return null;
+        }
     }
     @Scheduled(fixedDelayString="${delivery.sync-period-ms:120000}")
     void reconcileAll() {
@@ -182,11 +237,13 @@ class RepositorySync {
     @PostMapping(value="/gitlab-events",consumes="application/json")
     void webhook(@PathVariable String id,@RequestHeader("X-Gitlab-Token") String secret,@RequestBody JsonNode body) {
         data.tx.executeWithoutResult(tx->{
-            var rows=data.db.queryForList("select repository,hook_secret from delivery_project where id=? for update",id);
+            var rows=data.db.queryForList("select repository,hook_secret,repository_id,gitlab_host from delivery_project where id=? for update",id);
             if(rows.isEmpty() || !(rows.get(0).get("hook_secret") instanceof String expected) ||
                 !MessageDigest.isEqual(secret.getBytes(StandardCharsets.UTF_8),expected.getBytes(StandardCharsets.UTF_8)))
                 throw new ResponseStatusException(FORBIDDEN);
-            if(!body.path("project").path("path_with_namespace").asText().equals(rows.get(0).get("repository"))) throw new ResponseStatusException(BAD_REQUEST);
+            if(!git.host.equals(rows.get(0).get("gitlab_host")) ||
+                !Objects.equals(body.path("project").path("id").asLong(),rows.get(0).get("repository_id")) ||
+                !body.path("project").path("path_with_namespace").asText().equals(rows.get(0).get("repository"))) throw new ResponseStatusException(BAD_REQUEST);
             if(!"merge_request".equals(body.path("object_kind").asText())) return;
             var attrs=body.path("object_attributes"); String action=attrs.path("action").asText();
             int iid=attrs.path("iid").asInt();

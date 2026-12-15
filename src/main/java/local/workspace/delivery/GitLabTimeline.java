@@ -22,7 +22,7 @@ class GitLabTimeline {
         }
         return decision;
     }
-    History load(String repository,String token,Integer changedMr) {
+    History load(String repository,GitLab.Token token,Integer changedMr) {
         var versions=new ArrayList<Version>();
         var reviews=new ArrayList<Review>();
         var merges=changedMr==null ? git.list(token,GitLab.project(repository)+"/merge_requests?scope=all&state=all")

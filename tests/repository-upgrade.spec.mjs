@@ -1,0 +1,62 @@
+import {test,expect} from '@playwright/test';
+import {randomUUID} from 'node:crypto';
+import {startApp,stop} from './runtime-app.mjs';
+
+test('单仓库升级并再次启动后旧书签、审批、在办任务及冻结报告均可核实',async({browser},info)=>{
+  test.setTimeout(120000);
+  const baseURL='http://127.0.0.1:18189', repo='delivery/upgrade-'+randomUUID();
+  const env={DELIVERY_JDBC_URL:'jdbc:h2:file:'+info.outputPath('upgrade')+';MODE=PostgreSQL;WRITE_DELAY=0',
+    DELIVERY_DB_USER:'',DELIVERY_DB_PASSWORD:'',DELIVERY_MODEL_LIMIT:'1000'};
+  const owner={account:'legacy',password:'old-password'},guest={account:'reader',password:'guest-password'};
+  const page=await browser.newPage({baseURL}),api=page.request;
+  const get=async url=>(await api.get(url)).json();
+  async function post(url,data){
+    const r=await api.post(url,{data});
+    expect(r.status(),await r.text()).toBe(200);
+    return r.json();
+  }
+  let app;
+  async function launch(jar) {
+    if(app) await stop(app);
+    app=startApp(18189,18174,{...env,MANUAL_TEST_JAR:jar || process.env.MANUAL_TEST_JAR});
+    await expect.poll(async()=>(await api.get('/projects.html').catch(()=>null))?.status(),{timeout:30000}).toBe(200);
+  }
+  try {
+    await launch(process.env.DELIVERY_PREVIOUS_JAR);
+    await post('/api/accounts',guest);
+    await post('/api/accounts',owner);
+    const {id}=await post('/api/projects',{name:'旧项目'}),root='/api/projects/'+id;
+    await post(root+'/members',{account:guest.account});
+    await post(root+'/repository',{repository:repo});
+    await post(root+'/connection',{token:'full-'+repo});
+    const stage=stage=>api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage}});
+    await stage('passed');
+    const create=()=>post(root+'/tasks',{issue:17,mr:8,environment:'production'});
+    const done=await create(),{revision,sha}=done.snapshots.at(-1);
+    const frozen=await post(root+'/tasks/'+done.id+'/complete',{revision,sha});
+    const active=await create();
+    const chat=await post(root+'/questions',{question:'生产环境失败后最多重试几次？',scope:{mr:8}});
+    const citation=chat.citations.find(c=>c.path==='验收要求.md');
+    expect(citation).toBeTruthy();
+    const original=(await get(citation.href)).document;
+    expect(original.reviews.length).toBeGreaterThan(0);
+    await stage('new');
+    for(let i=0;i<2;i++) {
+      await launch();
+      await post('/api/account-session',owner);
+      await expect.poll(async()=>(await get(root+'/connection')).repositoryId).toBeGreaterThan(0);
+      expect(await get(root+'/tasks')).toHaveLength(2);
+      expect((await get(citation.href)).document).toEqual(original);
+      await page.goto('/projects.html?'+new URLSearchParams({project:id,conversation:chat.id,evidence:citation.href.split('/').at(-1)}));
+      await expect(page.locator('blockquote')).toContainText('重试 5 次');
+      expect(await get(root+'/tasks/'+done.id)).toMatchObject({completed:true,snapshots:frozen.snapshots});
+      const current=await get(root+'/tasks/'+active.id);
+      expect(current).toMatchObject({owner:owner.account,completed:false});
+      expect(current.snapshots.at(-1).sha).toBe('d'.repeat(40));
+    }
+    await post('/api/account-session',guest);
+    await post(root+'/accept',{});
+    expect((await api.get(citation.href)).status()).toBe(404);
+    expect((await get(root+'/tasks/'+done.id)).snapshots).toEqual([]);
+  } finally {if(app) await stop(app);await page.close();}
+});

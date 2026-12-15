@@ -76,6 +76,21 @@ test('成员查看自己的连接状态，连接失败时保留上次成功时�
   expect(await r.json()).toMatchObject({connected:false,lastSuccess:null});
 });
 
+test('同路径的新仓库不能接管原审批记录或连接',async({request})=>{
+  await post(request,'/api/accounts',credentials('pinned'));
+  const root=projectApi+'/'+(await post(request,projectApi,{name:'固定来源'})).id;
+  const {hookSecret}=await post(request,root+'/repository',{repository:'team/pay'});
+  const token=randomUUID();
+  const original=await post(request,root+'/connection',{token});
+  expect(original.repositoryId).toBe(21);
+  await request.post('http://127.0.0.1:18173/replace?token='+token);
+  expect(await post(request,root+'/sync',{})).toMatchObject({connected:false,lastSuccess:original.lastSuccess});
+  expect((await request.post(root+'/connection',{data:{token}})).status()).toBe(409);
+  expect((await request.post(root+'/gitlab-events',{headers:{'X-Gitlab-Token':hookSecret},data:{
+    project:{id:22,path_with_namespace:'team/pay'},object_kind:'merge_request',object_attributes:{iid:1,action:'update'}
+  }})).status()).toBe(400);
+});
+
 test('同一审批时间线通过 API 和网页回读，撤回、再批准和只改代码各有出处',async({page,request})=>{
   test.setTimeout(90000);
   const user=credentials('history');
@@ -88,7 +103,7 @@ test('同一审批时间线通过 API 和网页回读，撤回、再批准和只
   expect(connection.connected).toBe(true);
   const shaA='a'.repeat(40), shaB='b'.repeat(40);
   for(const [day,action,sha] of [[2,'approved',shaA],[5,'approved',shaB],[7,'unapproved',shaB],[9,'approved',shaB]]){
-    const payload={object_kind:'merge_request',project:{path_with_namespace:'team/pay'},user:{username:'lin'},
+    const payload={object_kind:'merge_request',project:{id:21,path_with_namespace:'team/pay'},user:{username:'lin'},
       object_attributes:{iid:1,action,actioned_at:'2026-04-0'+day+'T02:00:00Z',last_commit:{id:sha}}};
     for(let i=0;i<2;i++) expect((await request.post(root+'/gitlab-events',{headers:{'X-Gitlab-Token':hookSecret},data:payload})).ok()).toBe(true);
   }

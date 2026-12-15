@@ -10,11 +10,14 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
+const replaced=new Set();
+const repositories=new Map([['team/pay',21],['team/collab',12]]);
 const slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
   if(url.pathname==='/health') return send({});
+  if(url.pathname==='/replace') {replaced.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/deny' && req.method==='POST') {denied.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
@@ -37,10 +40,22 @@ createServer(async(req,res)=>{
     readingIssues.delete(token);
     if(res.destroyed) return;
   }
+  const match=url.pathname.match(/^\/api\/v4\/projects\/([^/]+)/);
+  if(match) {
+    const key=decodeURIComponent(match[1]);
+    if(/^\d+$/.test(key)) {
+      const path=[...repositories].find(([,id])=>id===Number(key))?.[0];
+      if(!path || replaced.has(token)) return send({},404);
+      url.pathname=url.pathname.replace('/projects/'+key,'/projects/'+encodeURIComponent(path));
+    } else if(key.startsWith('delivery/') && match[0]===url.pathname) {
+      if(!repositories.has(key)) repositories.set(key,100+repositories.size);
+      return send({id:repositories.get(key),path_with_namespace:key});
+    }
+  }
   if(deliveryCase(url,token,send)) return;
   if(teamCase(req,url,token,send)) return;
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');
-  if(p==='') return send({id:21,path_with_namespace:'team/pay'});
+  if(p==='') return send({id:replaced.has(token)?22:21,path_with_namespace:'team/pay'});
   if(p==='/issues/51') return send({iid:51,description:'- [ ] 正式环境支付失败后最多重试 5 次。'});
   if(p==='/merge_requests') return send([{iid:1}]);
   const mr='/merge_requests/1';
