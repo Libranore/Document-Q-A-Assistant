@@ -38,6 +38,8 @@ export default defineConfig({
       DELIVERY_MODEL_LIMIT:'1000',
       DELIVERY_REDIS_URL:'redis://127.0.0.1:18174/0',
       DELIVERY_GITLAB_URL: 'http://127.0.0.1:18173',
+      DELIVERY_OAUTH_CLIENT_ID:'test-client', DELIVERY_OAUTH_CLIENT_SECRET:'test-client-secret',
+      DELIVERY_OAUTH_REDIRECT_URI:'http://127.0.0.1:18085/api/gitlab/callback',
       DELIVERY_SYNC_PERIOD_MS: '3000',
       DELIVERY_TOKEN_KEY: Buffer.alloc(32, 47).toString('base64'),
       DELIVERY_JDBC_URL: process.env.DELIVERY_TEST_JDBC_URL || 'jdbc:h2:mem:delivery;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',

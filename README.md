@@ -5,15 +5,20 @@
 从首页进入「私有项目」。在下节所列 PostgreSQL、Python 和模型配置基础上，设置服务端密钥 `DELIVERY_TOKEN_KEY`（32 个随机字节的 Base64 编码）。可用 PowerShell 7 的 `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` 生成，保存到部署环境的密钥存储。各次启动使用同一密钥。GitLab 默认使用 gitlab.com，自托管实例通过 `DELIVERY_GITLAB_URL` 指定 HTTPS 根地址。
 
 1. 创建者注册、创建项目，并邀请已注册的同事。成员在自己的「我的项目」页接受邀请。项目内问答链接只能由当前仍在项目中的提问者打开。
-2. 创建者输入已有仓库的完整路径，例如 `group/subgroup/project`。每位成员各自连接拥有 `read_api` 读取权限的个人令牌。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
+2. 创建者输入已有仓库的完整路径，例如 `group/subgroup/project`。成员在项目页点击「连接 GitLab」，在 GitLab 同意只读授权后返回原项目。未配置 OAuth 时，仍可填写拥有 `read_api` 权限的项目级个人令牌。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
 3. 创建者将页面给出的接收地址和 Secret token 配置到 GitLab 项目的 Merge request events Webhook。该地址必须能从 GitLab 访问。项目页显示个人连接状态及上次成功时间。收到变更后会按 MR 更新，默认每两分钟完整对账；失败保留上次成功时间。
 4. 输入问题并按需选择日期，例如「2026-04-08支付失败时重试几次」。日期框使用上海时区，也支持在问题中写完整年月日。点击答案中的文档链接可以核对指定提交及审批人员，展开后可阅读可访问的其他版本。
+
+管理员在指定 GitLab 实例注册 OAuth 应用，仅勾选 `read_api`。将应用 ID、密钥和精确回调地址分别配置到 `DELIVERY_OAUTH_CLIENT_ID`、`DELIVERY_OAUTH_CLIENT_SECRET`、`DELIVERY_OAUTH_REDIRECT_URI`。例如 `https://assistant.example.org/api/gitlab/callback`，本机可使用 `http://127.0.0.1:8088/api/gitlab/callback`。回调须与登录助手的站点一致。非机密应用留空密钥。授权使用 PKCE，十分钟内仅最新一次操作有效。账号一对一绑定，到期后需用相同身份重新授权。退出助手保留授权。
+
+升级时保持原 GitLab 实例和加密密钥。首次有效访问时从原路径核实仓库 ID，利用旧票据标识或可用的版本记录核对来源。核对不通过时保留历史并停止读取。已固定的关联不允许换成其他仓库。旧令牌保持原项目范围。可设置 `DELIVERY_PREVIOUS_JAR` 指向升级前的 JAR，运行 `npx playwright test tests/repository-upgrade.spec.mjs` 重放升级。
 
 API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/account-session` 登录，请求体均为 `{"account":"账号","password":"密码"}`。创建项目使用 `POST /api/projects`。以下路径均以 `/api/projects/{id}` 为前缀。
 
 | 操作 | 路径及参数 |
 | --- | --- |
 | 邀请、接受、移除 | `POST /members` 提交 account，`POST /accept` 提交空对象，`DELETE /members/{account}` 移除 |
+| GitLab 只读授权 | `POST /gitlab/authorize` 提交空对象，浏览器跳转至返回的 url。回调后通过 `GET /connection` 核对 gitlab 身份和 repositoryId |
 | 仓库与成员连接 | `POST /repository` 提交 repository，`POST /connection` 提交本人的 token，`GET /connection` 查状态 |
 | 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，追问时将上一轮的 id 作为 conversationId 传入，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
 

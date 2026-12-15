@@ -163,11 +163,19 @@ function renderDoc(doc) {
   if(!doc.reviews.length) block.append(node('p','未查到该版本在查询时点的可读审批记录。'));
   return block;
 }
+handle($('authorize'),'click',async()=>{
+  const {url}=await api(path+'/gitlab/authorize','POST',{});
+  location.assign(url);
+});
 async function connection() {
   const state=await api(path+'/connection');
-  $('connectionState').textContent=(state.repository || '尚未关联仓库')+' · '+(state.connected?'已连接':'未连接或同步失败')+
+  $('authorize').hidden=!state.oauthConfigured;
+  $('authorize').textContent=state.gitlab?'重新授权 GitLab':'连接 GitLab';
+  const message={cancelled:'已取消授权。',conflict:'账号已有其他绑定，请核对 GitLab 身份。',failed:'授权失败，请重新连接。'}[params.get('oauth')];
+  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username:'',message].filter(Boolean).join(' · ');
+  $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+(state.connected?'已连接':'未连接或同步失败')+
     ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
-  $('disconnect').hidden=!state.lastSuccess && !state.connected; $('connect').hidden=!state.repository; $('sync').hidden=!state.repository;
+  $('disconnect').hidden=!state.lastSuccess && !state.connected; $('connect').hidden=!state.associated || !!state.gitlab; $('sync').hidden=!state.associated;
 }
 form('link',async data=>{
   const linked=await api(path+'/repository','POST',data);

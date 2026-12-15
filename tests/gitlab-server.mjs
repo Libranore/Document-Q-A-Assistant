@@ -2,6 +2,8 @@
 import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
+import {createHash,randomUUID} from 'node:crypto';
+const grants=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
 const revisions=[first,second,code].map((sha,i)=>({id:i+1,head_commit_sha:sha,created_at:date([1,4,11][i])}));
@@ -28,7 +30,27 @@ createServer(async(req,res)=>{
     if(req.method==='DELETE') heldIssues.delete(token);
     return send({reading:readingIssues.has(token)});
   }
-  const token=req.headers['private-token'];
+  if(url.pathname==='/oauth/authorize'){
+    const q=url.searchParams,callback=new URL(q.get('redirect_uri'));
+    if(q.get('scope')!=='read_api' || q.get('client_id')!=='test-client' || q.get('code_challenge_method')!=='S256') return send({},400);
+    const code=randomUUID();
+    grants.set(code,{challenge:q.get('code_challenge'),id:Number(q.get('test_user')||101)});
+    callback.searchParams.set('state',q.get('state'));
+    callback.searchParams.set('code',code);
+    res.writeHead(200,{'content-type':'text/html;charset=utf-8'}).end('<a href="'+callback+'">同意授权</a>');
+    return;
+  }
+  if(url.pathname==='/oauth/token'){
+    let body=''; for await(const chunk of req) body+=chunk;
+    const q=new URLSearchParams(body),grant=grants.get(q.get('code'));
+    if(!grant || q.get('client_secret')!=='test-client-secret' || q.get('grant_type')!=='authorization_code' ||
+        grant.challenge!==createHash('sha256').update(q.get('code_verifier')||'').digest('base64url')) return send({},400);
+    grants.delete(q.get('code'));
+    return send({access_token:'oauth-secret-'+grant.id,token_type:'Bearer',scope:'read_api',expires_in:grant.id===304?0:7200,refresh_token:'refresh-secret'});
+  }
+  const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+))$/);
+  if(url.pathname==='/api/v4/user') return bearer?send({id:Number(bearer[2]),username:'reader'+bearer[2]}):send({},401);
+  const token=bearer?.[1] || req.headers['private-token'];
   if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
     await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;

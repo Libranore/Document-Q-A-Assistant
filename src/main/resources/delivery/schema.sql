@@ -38,6 +38,12 @@ create table if not exists delivery_connection (
   generation varchar(36) not null, primary key(project,account), foreign key(project,account) references delivery_member(project,account) on delete cascade
 );
 alter table delivery_connection add column if not exists generation varchar(36) default 'initial' not null;
+alter table delivery_connection add column if not exists oauth boolean default false not null;
+create table if not exists delivery_gitlab_binding (
+  account varchar(64) primary key references delivery_account, instance text not null, user_id bigint not null,
+  username text not null, credential text not null, refresh_credential text, expires_at bigint,
+  unique(instance,user_id)
+);
 create table if not exists delivery_history (
   project varchar(36), account varchar(64), versions text not null, reviews text not null,
   primary key(project,account), foreign key(project,account) references delivery_connection(project,account) on delete cascade

@@ -29,6 +29,19 @@ class GitLab {
         if (!"https".equals(uri.getScheme()) && !("http".equals(uri.getScheme()) && Set.of("localhost","127.0.0.1","[::1]").contains(uri.getHost())))
             throw new IllegalArgumentException("GitLab requires HTTPS");
     }
+    JsonNode exchange(String form) {
+        var request=HttpRequest.newBuilder(URI.create(host+"/oauth/token")).timeout(timeout)
+            .header("Content-Type","application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString(form)).build();
+        try {
+            var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if(response.statusCode()!=200) throw new ResponseStatusException(BAD_GATEWAY);
+            return json.readTree(response.body());
+        } catch(InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE);
+        } catch(IOException e) {throw new ResponseStatusException(BAD_GATEWAY);}
+    }
     static String encode(String s) { return URLEncoder.encode(s,StandardCharsets.UTF_8).replace("+","%20"); }
     static String project(String repository) { return "/projects/"+encode(repository); }
     static String mr(String repository,int iid) { return project(repository)+"/merge_requests/"+iid; }

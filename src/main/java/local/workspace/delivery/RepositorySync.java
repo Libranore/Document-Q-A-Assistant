@@ -19,18 +19,22 @@ import static local.workspace.delivery.GitLabTimeline.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class RepositorySync {
-    record Connection(String repository,Long repositoryId,boolean connected,String lastSuccess) {}
+    record Identity(long id,String username) {}
+    record Connection(String repository,Long repositoryId,boolean connected,String lastSuccess,
+                      Identity gitlab,boolean oauthConfigured,boolean associated) {}
     record Link(String repository) {}
     record Credential(String token) {}
     record Access(String repository,GitLab.Token token,String generation) {}
     private final DeliveryDatabase data;
+    private final OAuthSettings settings;
     private final PrivateProjects projects;
     final GitLab git;
     private final GitLabTimeline timeline;
     private final IssueEvidence issues;
     private final MemberTokens tokens;
     private final ObjectMapper json;
-    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues) {
+    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings) {
+        this.settings=settings;
         this.issues=issues;
         this.data=data; this.projects=projects; this.git=git; this.tokens=tokens; this.json=json;
         timeline=new GitLabTimeline(git);
@@ -66,16 +70,22 @@ class RepositorySync {
     }
     Connection status(String id,String account) {
         return data.db.queryForObject("""
-            select p.repository,c.healthy,c.last_success,p.repository_id from delivery_project p left join delivery_connection c
-            on p.id=c.project and c.account=? where p.id=?
-            """,(r,i)->new Connection(r.getString(1),r.getObject(4,Long.class),r.getBoolean(2),r.getString(3)),account,id);
+            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator
+            from delivery_project p left join delivery_connection c on p.id=c.project and c.account=?
+            left join delivery_gitlab_binding b on b.account=? and b.instance=? where p.id=?
+            """,(r,i)->{
+                boolean visible=r.getBoolean(2) || account.equals(r.getString(7));
+                var identity=r.getObject(5)==null?null:new Identity(r.getLong(5),r.getString(6));
+                return new Connection(visible?r.getString(1):null,visible?r.getObject(4,Long.class):null,
+                    r.getBoolean(2),r.getString(3),identity,settings.enabled(),r.getString(1)!=null);
+            },account,account,git.host,id);
     }
     @PostMapping(value="/connection",consumes="application/json")
     Connection connect(@PathVariable String id,@RequestBody Credential input,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account);
         if(input.token==null || input.token.isBlank() || input.token.length()>2048 || input.token.chars().anyMatch(c->c<33 || c>126))
             throw new ResponseStatusException(BAD_REQUEST);
-        String repository=status(id,account).repository;
+        String repository=data.db.queryForObject("select repository from delivery_project where id=?",String.class,id);
         if(repository==null) throw new ResponseStatusException(CONFLICT);
         verify(id,repository,input.token,false);
         String sealed=tokens.seal(id+"/"+account,input.token);
@@ -83,11 +93,19 @@ class RepositorySync {
             String current=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
             if(!repository.equals(current)) throw new ResponseStatusException(CONFLICT);
             projects.require(id,account);
-            if(data.db.update("update delivery_connection set credential=?,generation=?,healthy=false where project=? and account=?",sealed,UUID.randomUUID().toString(),id,account)==0)
-                data.db.update("insert into delivery_connection(project,account,credential,generation,healthy) values(?,?,?,?,false)",id,account,sealed,UUID.randomUUID().toString());
+            data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
+            if(status(id,account).gitlab()!=null) throw new ResponseStatusException(CONFLICT);
+            storeConnection(id,account,sealed,false);
         });
         reconcile(id,account);
         return status(id,account);
+    }
+    void storeConnection(String id,String account,String sealed,boolean oauth) {
+        String generation=UUID.randomUUID().toString();
+        if(data.db.update("update delivery_connection set credential=?,generation=?,oauth=?,healthy=false where project=? and account=?",
+                sealed,generation,oauth,id,account)==0)
+            data.db.update("insert into delivery_connection(project,account,credential,generation,oauth,healthy) values(?,?,?,?,?,false)",
+                id,account,sealed,generation,oauth);
     }
     @DeleteMapping("/connection")
     Connection disconnect(@PathVariable String id,HttpServletRequest request) {
@@ -145,14 +163,20 @@ class RepositorySync {
     Access access(String id,String account) {
         projects.require(id,account);
         var rows=data.db.queryForList("""
-            select p.repository,c.credential,c.generation from delivery_project p join delivery_connection c on c.project=p.id
+            select p.repository,c.credential,c.generation,c.oauth,b.credential as personal,b.expires_at
+            from delivery_project p join delivery_connection c on c.project=p.id
+            left join delivery_gitlab_binding b on b.account=c.account and b.instance=?
             where p.id=? and c.account=?
-            """,id,account);
+            """,git.host,id,account);
         if(rows.isEmpty()) return null;
         var row=rows.get(0);
         String repository=(String)row.get("repository"),generation=(String)row.get("generation");
         try {
-            var token=verify(id,repository,tokens.open(id+"/"+account,(String)row.get("credential")),false);
+            boolean oauth=(boolean)row.get("oauth");
+            if(oauth && (row.get("personal")==null || row.get("expires_at") instanceof Long expiry && expiry<=Instant.now().getEpochSecond()))
+                throw new ResponseStatusException(FORBIDDEN);
+            String scope=oauth?settings.scope(account):id+"/"+account;
+            var token=verify(id,repository,tokens.open(scope,(String)row.get(oauth?"personal":"credential")),oauth);
             return new Access(repository,token,generation);
         } catch(ResponseStatusException e) {
             data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,generation);
@@ -167,7 +191,7 @@ class RepositorySync {
     @PostMapping(value="/sync",consumes="application/json") Connection sync(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account); reconcile(id,account); return status(id,account);
     }
-    private boolean reconcile(String id,String account) {
+    boolean reconcile(String id,String account) {
         return reconcile(id,account,null,false);
     }
     boolean reconcileForCompletion(String id,String account) {
