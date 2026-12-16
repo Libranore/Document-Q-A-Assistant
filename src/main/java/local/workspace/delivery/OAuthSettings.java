@@ -27,6 +27,9 @@ class OAuthSettings {
                 throw new IllegalArgumentException("Check DELIVERY_OAUTH_CLIENT_ID and DELIVERY_OAUTH_REDIRECT_URI");
         }
     }
+    String clientParameters() {
+        return "client_id="+GitLab.encode(client)+"&redirect_uri="+GitLab.encode(redirect);
+    }
     boolean enabled() {return !client.isBlank();}
     String scope(String account) {return "oauth/"+instance+"/"+account;}
 }

@@ -242,3 +242,32 @@ test('逐项目迁移旧令牌，取消和冲突保留原连接，迁移后不�
   }
   expect((await api.get(href)).status()).toBe(404);
 });
+
+test('退出后自动续期同步，续期失败保留身份并在两个入口提示重新授权',async({page,request})=>{
+  const {root:userRoot,user}=await project(request),api=page.request,{id,root}=await project(api);
+  await receive(request,await callback(request,userRoot,706));
+  await receive(api,await callback(api,root,707));
+  const before=await get(request,userRoot+'/connection');
+  await request.delete('/api/account-session');
+  await request.post(gitlab+'/add-note?token=oauth-secret-706-renewed');
+  await expect.poll(async()=>(await get(api,'/api/gitlab')).expired,{timeout:16000}).toBe(true);
+  // Allow a complete scheduled pass after the three-second grant has expired.
+  await new Promise(resolve=>setTimeout(resolve,4000));
+  const login=Date.now();
+  await post(request,'/api/account-session',user);
+  const after=await get(request,userRoot+'/connection');
+  expect(Date.parse(after.lastSuccess)).toBeGreaterThan(Date.parse(before.lastSuccess));
+  expect(Date.parse(after.lastSuccess)).toBeLessThan(login);
+  const updated=await post(request,userRoot+'/questions',{question:'支付失败后重试几次？'});
+  const doc=await get(request,updated.citations.at(-1).href+'?expand=true');
+  expect(doc.history.some(d=>d.reviews.some(r=>r.note==='35'))).toBe(true);
+  for(const query of ['?account','?project='+id]) {
+    await page.goto('/projects.html'+query);
+    await expect(page.locator('#oauthState')).toContainText('授权已失效，请重新授权');
+    await expect(page.locator('#oauthState')).toContainText('@reader707');
+  }
+  expect((await api.post('/api/gitlab/token',{data:{token:'pat-708'}})).status()).toBe(409);
+  expect(await post(api,root+'/sync')).toMatchObject({connected:false,expired:true});
+  await post(api,'/api/gitlab/token',{token:'pat-707'});
+  expect(await get(api,root+'/connection')).toMatchObject({connected:true,expired:false,gitlab:{id:707}});
+});

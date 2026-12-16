@@ -19,14 +19,14 @@ import static local.workspace.delivery.GitLabTimeline.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class RepositorySync {
-    record Authorization(GitLab.Identity gitlab,boolean oauthConfigured,String method) {}
+    record Authorization(GitLab.Identity gitlab,boolean oauthConfigured,String method,boolean expired) {}
     Authorization authorization(String account) {
-        return data.db.query("select user_id,username,method from delivery_gitlab_binding where account=? and instance=?",
-            (r,i)->new Authorization(new GitLab.Identity(r.getLong(1),r.getString(2)),settings.enabled(),r.getString(3)),account,git.host)
-            .stream().findFirst().orElse(new Authorization(null,settings.enabled(),null));
+        return data.db.query("select user_id,username,method,expires_at=0 from delivery_gitlab_binding where account=? and instance=?",
+            (r,i)->new Authorization(new GitLab.Identity(r.getLong(1),r.getString(2)),settings.enabled(),r.getString(3),r.getBoolean(4)),account,git.host)
+            .stream().findFirst().orElse(new Authorization(null,settings.enabled(),null,false));
     }
     record Connection(String repository,Long repositoryId,boolean connected,String lastSuccess,
-                      GitLab.Identity gitlab,boolean oauthConfigured,boolean associated,boolean legacyConnection,String method,boolean paused) {}
+                      GitLab.Identity gitlab,boolean oauthConfigured,boolean associated,boolean legacyConnection,String method,boolean paused,boolean expired) {}
     record Link(String repository) {}
     record Credential(String token) {
         GitLab.Token personalToken() {
@@ -41,15 +41,16 @@ class RepositorySync {
     private final Map<String,Long> legacyIds;
     private final PrivateProjects projects;
     final GitLab git;
+    final PersonalAuthorization personal;
     private final GitLabTimeline timeline;
     private final IssueEvidence issues;
     private final MemberTokens tokens;
     private final ObjectMapper json;
-    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings,
+    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings,PersonalAuthorization personal,
             @org.springframework.beans.factory.annotation.Value("${delivery.legacy-repository-ids:}") String legacy) {
         this.json=json;
         legacyIds=legacy.isBlank()?Map.of():decode(legacy,new TypeReference<Map<String,Long>>(){});
-        this.settings=settings;
+        this.settings=settings; this.personal=personal;
         this.issues=issues;
         this.data=data; this.projects=projects; this.git=git; this.tokens=tokens;
         timeline=new GitLabTimeline(git);
@@ -88,21 +89,21 @@ class RepositorySync {
     }
     Connection initialize(String id,String account) {
         var state=status(id,account);
-        if(state.connected() || state.paused() || state.gitlab()==null || !state.associated() || state.legacyConnection()) return state;
+        if(state.connected() || state.paused() || state.gitlab()==null || state.expired() || !state.associated() || state.legacyConnection()) return state;
         reconcile(id,account);
         return status(id,account);
     }
     Connection status(String id,String account) {
         return data.db.queryForObject("""
-            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth,b.method,c.paused
+            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth,b.method,c.paused,b.expires_at=0
             from delivery_project p left join delivery_connection c on p.id=c.project and c.account=?
             left join delivery_gitlab_binding b on b.account=? and b.instance=? where p.id=?
             """,(r,i)->{
-                boolean visible=r.getBoolean(2) || account.equals(r.getString(7));
+                boolean visible=r.getBoolean(2) && (!r.getBoolean(8) || r.getObject(5)!=null && !r.getBoolean(11));
                 var identity=r.getObject(5)==null?null:new GitLab.Identity(r.getLong(5),r.getString(6));
                 return new Connection(visible?r.getString(1):null,visible?r.getObject(4,Long.class):null,
-                    r.getBoolean(2),r.getString(3),identity,settings.enabled(),r.getString(1)!=null,
-                    Boolean.FALSE.equals(r.getObject(8)),r.getString(9),r.getBoolean(10));
+                    visible,r.getString(3),identity,settings.enabled(),r.getString(1)!=null,
+                    Boolean.FALSE.equals(r.getObject(8)),r.getString(9),r.getBoolean(10),r.getBoolean(11));
             },account,account,git.host,id);
     }
     @PostMapping(value="/connection",consumes="application/json")
@@ -116,7 +117,7 @@ class RepositorySync {
                 String.class,git.host,identity.id()).isEmpty()) throw new ResponseStatusException(CONFLICT);
         String repository=data.db.queryForObject("select repository from delivery_project where id=?",String.class,id);
         if(repository==null) throw new ResponseStatusException(CONFLICT);
-        verify(id,repository,input.token,false);
+        verify(id,repository,token);
         String sealed=tokens.seal(id+"/"+account,input.token);
         data.tx.executeWithoutResult(tx->{
             String current=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
@@ -172,17 +173,17 @@ class RepositorySync {
             select p.repository from delivery_project p join delivery_connection c on c.project=p.id
             where p.id=? and c.account=? and c.oauth=false
             """,String.class,project,account);
-        if(!previous.isEmpty()) verify(project,previous.get(0),token.value(),token.oauth());
+        if(!previous.isEmpty()) verify(project,previous.get(0),token);
     }
-    private GitLab.Token verify(String id,String repository,String value,boolean oauth) {
+    private GitLab.Token verify(String id,String repository,GitLab.Token credential) {
         var row=data.db.queryForMap("select gitlab_host,repository_id from delivery_project where id=?",id);
         var host=row.get("gitlab_host");
         if(host!=null && !git.host.equals(host)) throw new ResponseStatusException(CONFLICT);
-        var remote=git.get(new GitLab.Token(value,oauth,null,0),GitLab.project(repository));
+        var remote=git.get(credential,GitLab.project(repository));
         long number=remote.path("id").asLong();
         if(number<=0 || !repository.equals(remote.path("path_with_namespace").asText()))
             throw new ResponseStatusException(CONFLICT);
-        var token=new GitLab.Token(value,oauth,repository,number);
+        var token=credential.pin(repository,number);
         if(row.get("repository_id")==null) {
             if(host==null) verifyLegacy(id,token);
             data.db.update("""
@@ -228,7 +229,8 @@ class RepositorySync {
         from delivery_member m join delivery_project p on p.id=m.project
         left join delivery_connection c on c.project=m.project and c.account=m.account
         left join delivery_gitlab_binding b on b.account=m.account and b.instance=?
-        where m.accepted=true and p.repository is not null and (c.paused=false or (c.project is null and b.account is not null))
+        where m.accepted=true and p.repository is not null and (c.paused=false or c.project is null)
+        and (c.oauth=false or (b.account is not null and (b.expires_at is null or b.expires_at<>0)))
         """;
     Access access(String id,String account) {
         return access(id,account,true);
@@ -236,7 +238,7 @@ class RepositorySync {
     private Access access(String id,String account,boolean initialize) {
         projects.require(id,account);
         var rows=data.db.queryForList("""
-            select p.repository,c.credential,c.generation,c.oauth as personal,b.credential as binding,b.expires_at,c.healthy,b.method
+            select p.repository,c.credential,c.generation,c.oauth as personal,c.healthy
             """+ELIGIBLE+" and p.id=? and m.account=?",git.host,id,account);
         if(rows.isEmpty()) return null;
         var row=rows.get(0);
@@ -251,19 +253,12 @@ class RepositorySync {
             return access(id,account,false);
         }
         try {
-            if(personal && (row.get("binding")==null || row.get("expires_at") instanceof Long expiry && expiry<=Instant.now().getEpochSecond()))
-                throw new ResponseStatusException(FORBIDDEN);
-            String scope=personal?settings.scope(account):id+"/"+account;
-            boolean bearer=personal && "OAUTH".equals(row.get("method"));
-            var token=verify(id,repository,tokens.open(scope,(String)row.get(personal?"binding":"credential")),bearer);
+            var credential=personal?this.personal.current(account):
+                new GitLab.Token(tokens.open(id+"/"+account,(String)row.get("credential")),false,null,0);
+            if(credential==null) return null;
+            var token=verify(id,repository,credential);
             return new Access(repository,token,generation,(boolean)row.get("healthy"));
         } catch(ResponseStatusException e) {
-            if(personal && e instanceof GitLab.InvalidCredential) {
-                // A late 401 must never invalidate a newer grant. A repository 403 only affects that project.
-                data.db.update("""
-                    update delivery_gitlab_binding set expires_at=0 where account=? and instance=? and credential=?
-                    """,account,git.host,row.get("binding"));
-            }
             unavailable(id,account,generation);
             if(e.getStatusCode().is5xxServerError()) throw e;
             return null;

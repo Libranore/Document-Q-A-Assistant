@@ -47,7 +47,9 @@ class GitLab {
     static String mr(String repository,int iid) { return project(repository)+"/merge_requests/"+iid; }
     static String file(String repository,String path,String sha) { return project(repository)+"/repository/files/"+encode(path)+"?ref="+encode(sha); }
     // Stored references keep their original paths. Only send repository reads to the pinned ID.
-    record Token(String value,boolean oauth,String repository,long id) {
+    record Token(String value,boolean oauth,String repository,long id,PersonalAuthorization.Lease lease) {
+        Token(String value,boolean oauth,String repository,long id) {this(value,oauth,repository,id,null);}
+        Token pin(String path,long number) {return new Token(value,oauth,path,number,lease);}
         @Override public String toString() {return "[redacted]";}
         String route(String endpoint) {
             if(repository==null) return endpoint;
@@ -118,7 +120,10 @@ class GitLab {
             DeliveryRuns.event(step,status==200?"ok":"http-"+status,DeliveryRuns.elapsed(start),1,-1);
             if(status==504) throw new ResponseStatusException(GATEWAY_TIMEOUT);
             if (optional && (status==403 || status==404)) return new Page(json.nullNode(),"");
-            if(status==401) throw new InvalidCredential();
+            if(status==401) {
+                if(token.lease!=null) token.lease.invalidate();
+                throw new InvalidCredential();
+            }
             if (status!=200) throw new ResponseStatusException(status==403 || status==404 ? FORBIDDEN : BAD_GATEWAY);
             return new Page(json.readTree(response.body()),response.headers().firstValue("x-next-page").orElse(""));
         } catch (InterruptedException e) {

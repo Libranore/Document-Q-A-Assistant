@@ -35,12 +35,11 @@ class GitLabOAuth {
         RANDOM.nextBytes(bytes);
         return BASE64.encodeToString(bytes);
     }
-    private String clientParameters() {
-        return "client_id="+encode(settings.client)+"&redirect_uri="+encode(settings.redirect);
-    }
     @GetMapping("/api/gitlab")
     RepositorySync.Authorization authorization(HttpServletRequest request) {
-        return sync.authorization(Accounts.current(request));
+        String account=Accounts.current(request);
+        sync.personal.check(account);
+        return sync.authorization(account);
     }
     @PostMapping(value={"/api/gitlab/authorize","/api/projects/{project}/gitlab/authorize"},consumes="application/json")
     Map<String,String> authorize(@PathVariable(required=false) String project,@RequestParam(defaultValue="false") boolean migrate,
@@ -52,7 +51,7 @@ class GitLabOAuth {
         var challenge=MessageDigest.getInstance("SHA-256").digest(pending.verifier.getBytes(StandardCharsets.US_ASCII));
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending);}
-        return Map.of("url",sync.git.host+"/oauth/authorize?"+clientParameters()+
+        return Map.of("url",sync.git.host+"/oauth/authorize?"+settings.clientParameters()+
             "&response_type=code&scope=read_api&state="+pending.state+
             "&code_challenge_method=S256&code_challenge="+BASE64.encodeToString(challenge));
     }
@@ -111,16 +110,8 @@ class GitLabOAuth {
         return sync.authorization(account);
     }
     private void bind(Pending pending,String code,HttpServletRequest request) {
-        var git=sync.git;
-        var grant=git.exchange(clientParameters()+"&grant_type=authorization_code&code="+encode(code)+
-            "&code_verifier="+pending.verifier+(settings.secret.isBlank()?"":"&client_secret="+encode(settings.secret)));
-        String value=grant.path("access_token").asText("");
-        if(!value.matches("[!-~]{1,2048}") || !"read_api".equals(grant.path("scope").asText()) ||
-            !"bearer".equalsIgnoreCase(grant.path("token_type").asText())) throw new ResponseStatusException(BAD_GATEWAY);
-        long now=Instant.now().getEpochSecond();
-        Long expiry=grant.hasNonNull("expires_in")?grant.path("created_at").asLong(now)+grant.get("expires_in").asLong():null;
-        if(expiry!=null && expiry<=now) throw new ResponseStatusException(BAD_GATEWAY);
-        save(pending,new GitLab.Token(value,true,null,0),grant.path("refresh_token").asText(null),expiry,request);
+        var grant=sync.personal.exchange("grant_type=authorization_code&code="+encode(code)+"&code_verifier="+pending.verifier);
+        save(pending,grant.token(),grant.refresh(),grant.expiry(),request);
     }
     private void save(Pending pending,GitLab.Token token,String refreshToken,Long expiry,HttpServletRequest request) {
         var git=sync.git;

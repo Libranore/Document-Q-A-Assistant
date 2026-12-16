@@ -55,12 +55,18 @@ createServer(async(req,res)=>{
   if(url.pathname==='/oauth/token'){
     let body=''; for await(const chunk of req) body+=chunk;
     const q=new URLSearchParams(body),grant=grants.get(q.get('code'));
+    if(q.get('grant_type')==='refresh_token') {
+      if(q.get('client_id')!=='test-client' || q.get('client_secret')!=='test-client-secret' ||
+          q.get('refresh_token')!=='refresh-secret-706') return send({error:'invalid_grant'},400);
+      denied.add('oauth-secret-706');
+      return send({access_token:'oauth-secret-706-renewed',token_type:'Bearer',scope:'read_api',expires_in:7200,refresh_token:'rotated'});
+    }
     if(!grant || q.get('client_secret')!=='test-client-secret' || q.get('grant_type')!=='authorization_code' ||
         grant.challenge!==createHash('sha256').update(q.get('code_verifier')||'').digest('base64url')) return send({},400);
     grants.delete(q.get('code'));
-    return send({access_token:'oauth-secret-'+grant.id,token_type:'Bearer',scope:'read_api',expires_in:grant.id===304?0:7200,refresh_token:'refresh-secret'});
+    return send({access_token:'oauth-secret-'+grant.id,token_type:'Bearer',scope:'read_api',expires_in:grant.id===304?0:[706,707].includes(grant.id)?3:7200,refresh_token:'refresh-secret-'+grant.id});
   }
-  const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+))$/);
+  const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+)(?:-renewed)?)$/);
   const token=bearer?.[1] || req.headers['private-token'];
   if(denied.has(token)) return send({},401);
   if(offline.has(token)) return send({},503);
