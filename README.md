@@ -5,15 +5,17 @@
 从首页进入「私有项目」。在下节所列 PostgreSQL、Python 和模型配置基础上，设置服务端密钥 `DELIVERY_TOKEN_KEY`（32 个随机字节的 Base64 编码）。可用 PowerShell 7 的 `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` 生成，保存到部署环境的密钥存储。各次启动使用同一密钥。GitLab 默认使用 gitlab.com，自托管实例通过 `DELIVERY_GITLAB_URL` 指定 HTTPS 根地址。
 
 1. 创建者注册、创建项目，并邀请已注册的同事。成员在自己的「我的项目」页接受邀请。项目内问答链接只能由当前仍在项目中的提问者打开。
-2. 创建者输入已有仓库的完整路径，例如 `group/subgroup/project`。成员可在「个人中心 → 账号设置 → GitLab 绑定」或项目页的「GitLab 仓库」点击「连接 GitLab」，授权后返回发起页面。各项目按成员本人当前的 GitLab 权限读取资料，接受邀请后即可复用个人授权。移除成员只停止该成员在本项目的访问和同步。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
-3. 创建者将页面给出的接收地址和 Secret token 配置到 GitLab 项目的 Merge request events Webhook。该地址必须能从 GitLab 访问。项目页显示个人连接状态及上次成功时间。收到变更后会按 MR 更新，默认每两分钟完整对账；失败保留上次成功时间。
+2. 成员可在「个人中心 → 账号设置 → GitLab 绑定」或项目页的「GitLab 仓库」点击「连接 GitLab」，授权后返回发起页面。项目创建者点击「选择仓库」，从本人有权读取的 GitLab 仓库中勾选一个或多个，点击「关联所选仓库」。所有成员都能打开自己有权读取的关联仓库。缺少权限时仅提示部分资料不可用。当前的同步、检索、问答和任务仍沿用首个仓库。各项目按成员本人当前的 GitLab 权限读取资料，接受邀请后即可复用个人授权。移除成员只停止该成员在本项目的访问和同步。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
+3. 创建者将页面给出的接收地址和 Secret token 配置到首个 GitLab 仓库的 Merge request events Webhook。该地址必须能从 GitLab 访问。项目页显示个人连接状态及上次成功时间。收到变更后会按 MR 更新，默认每两分钟完整对账；失败保留上次成功时间。
 4. 输入问题并按需选择日期，例如「2026-04-08支付失败时重试几次」。日期框使用上海时区，也支持在问题中写完整年月日。点击答案中的文档链接可以核对指定提交及审批人员，展开后可阅读可访问的其他版本。
 
-管理员在指定 GitLab 实例注册 OAuth 应用，仅勾选 `read_api`。将应用 ID、密钥和精确回调地址分别配置到 `DELIVERY_OAUTH_CLIENT_ID`、`DELIVERY_OAUTH_CLIENT_SECRET`、`DELIVERY_OAUTH_REDIRECT_URI`。例如 `https://assistant.example.org/api/gitlab/callback`，本机可使用 `http://127.0.0.1:8088/api/gitlab/callback`。回调须与登录助手的站点一致。非机密应用留空密钥。授权使用 PKCE，十分钟内仅最新一次操作有效。账号一对一绑定，到期后需用相同身份重新授权。退出助手保留授权。
+管理员在指定 GitLab 实例注册 OAuth 应用，仅勾选 `read_api`。将应用 ID、密钥和精确回调地址分别配置到 `DELIVERY_OAUTH_CLIENT_ID`、`DELIVERY_OAUTH_CLIENT_SECRET`、`DELIVERY_OAUTH_REDIRECT_URI`。例如 `https://assistant.example.org/api/gitlab/callback`，本机可使用 `http://127.0.0.1:8088/api/gitlab/callback`。回调须与登录助手的站点一致。非机密应用留空密钥。授权使用 PKCE，十分钟内仅最新一次操作有效。账号一对一绑定，助手在 OAuth 凭据到期后自动续期。退出助手不会停止后台同步。授权被撤销或无法续期时显示「授权已失效，请重新授权」，暂停本人的个人授权访问，保留绑定，须由原 GitLab 身份重新授权。单个仓库拒绝访问不影响其他项目。
+
+在任一管理入口点击「解绑 GitLab」并确认，或调用 `DELETE /api/gitlab`，即可更换账号。解绑停止使用本人的个人授权，保留仓库关联、问答、审批记录、任务与报告。重新连接时，按新身份当前可核实的权限显示。
 
 两个入口的「高级选项」都可以提交个人只读令牌。建议只勾选 `read_api`。助手通过 GitLab 的 `/user` 和 [令牌自查接口](https://docs.gitlab.com/api/personal_access_tokens/#self-inform) 核实用户 ID、有效状态及只读范围。无法核实时保留原授权。切换成功后所有使用个人授权的项目只用当前凭据，失效时须重新授权。个人中心通过 `GET /api/gitlab` 查看绑定，使用 `POST /api/gitlab/authorize` 或 `POST /api/gitlab/token` 授权，无需先加入项目。
 
-升级时保持原 GitLab 实例和加密密钥。首次有效访问时从原路径核实仓库 ID，利用归档票据 ID 或 MR 留言 ID 和时间核对来源。核对不通过时保留历史并停止读取。旧库没有可核实的记录时，管理员可根据升级前的可信记录，将 `DELIVERY_LEGACY_REPOSITORY_IDS` 设为助手项目 ID 到原 GitLab 项目数字 ID 的 JSON 映射，例如 `{"项目UUID":123}`。该配置仅用于首次固定身份，切勿根据当前路径猜测原 ID。已固定的关联不允许换成其他仓库。旧令牌保持原项目范围。可设置 `DELIVERY_PREVIOUS_JAR` 指向升级前的 JAR，运行 `npx playwright test tests/repository-upgrade.spec.mjs` 重放升级。
+升级时保持原 GitLab 实例和加密密钥。首次有效访问时从原路径核实仓库 ID，利用归档票据 ID 或 MR 留言 ID 和时间核对来源。核对不通过时保留历史并停止读取。旧库没有可核实的记录时，管理员可根据升级前的可信记录，将 `DELIVERY_LEGACY_REPOSITORY_IDS` 设为助手项目 ID 到原 GitLab 项目数字 ID 的 JSON 映射，例如 `{"项目UUID":123}`。该配置仅用于首次固定身份，切勿根据当前路径猜测原 ID。已固定的关联不允许换成其他仓库。旧令牌只在原项目及原仓库使用。逐个进入需要迁移的项目，点击「迁移到 OAuth」或在高级选项中选择「迁移到个人令牌」。确认身份后清除该项目的旧凭据，无权访问的资料随即隐藏。取消或验证失败仍可使用旧连接。个人中心授权不会迁移项目。可设置 `DELIVERY_PREVIOUS_JAR` 指向升级前的 JAR，运行 `npx playwright test tests/repository-upgrade.spec.mjs` 重放升级。
 
 API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/account-session` 登录，请求体均为 `{"account":"账号","password":"密码"}`。创建项目使用 `POST /api/projects`。以下路径均以 `/api/projects/{id}` 为前缀。
 
@@ -22,7 +24,9 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 | 邀请、接受、移除 | `POST /members` 提交 account，`POST /accept` 提交空对象，`DELETE /members/{account}` 移除 |
 | GitLab 只读授权 | `POST /gitlab/authorize` 提交空对象，浏览器跳转至返回的 url。回调后通过 `GET /connection` 核对 gitlab 身份和 repositoryId |
 | 个人令牌 | `POST /gitlab/token` 提交 token。通过 `GET /connection` 核对 method（OAUTH 或 TOKEN）、gitlab 和 connected |
-| 仓库与成员连接 | `POST /repository` 提交 repository。旧客户端的 `POST /connection` 对新提交的 token 同样核实身份与只读权限，但只连接当前项目，不能覆盖个人绑定 |
+| 迁移与解绑 | 旧项目在上述两种授权请求中附加 `?migrate=true`，明确按新身份的权限迁移。用 `DELETE /gitlab` 解绑本人所有项目的个人授权 |
+| 仓库关联 | `GET /repository-candidates` 返回可选仓库，创建者用 `POST /repositories` 提交 `{"repositoryIds":[21,31]}`。按实例和数字 ID 去重。`GET /repositories` 返回本人可读的 repositories 和部分不可用标记 partial |
+| 旧客户端 | `POST /repository` 提交 repository。未授权时仅暂存首个仓库路径，需创建者核权后才生效。旧客户端的 `POST /connection` 对新提交的 token 同样核实身份与只读权限，但只连接当前项目，不能覆盖个人绑定 |
 | 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，追问时将上一轮的 id 作为 conversationId 传入，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
 
 同一对话的每轮都有独立链接。简短追问沿用上一轮的检索问题和历史时点，明确更正环境时重新查证。网页可通过「查看上一轮」回到先前的回答。询问理由时，系统查找同一文档版本的 MR 留言。作者或经办人明确标注「采纳理由：」「采纳原因：」「决定理由：」且有正式批准依据时才引用为采纳理由。「讨论意见：」「讨论：」「建议：」「个人意见：」仅作为讨论引用。

@@ -25,6 +25,13 @@ create table if not exists delivery_project (
 alter table delivery_project add column if not exists gitlab_host text;
 alter table delivery_project add column if not exists repository_id bigint;
 alter table delivery_project add column if not exists index_revision bigint default 0 not null;
+create table if not exists delivery_repository (
+  project varchar(36) references delivery_project, instance text not null, repository_id bigint not null,
+  path varchar(540) not null, primary key(project,instance,repository_id)
+);
+insert into delivery_repository(project,instance,repository_id,path)
+  select id,gitlab_host,repository_id,repository from delivery_project
+  where gitlab_host is not null and repository_id is not null on conflict do nothing;
 create table if not exists delivery_member (
   project varchar(36) references delivery_project, account varchar(64) references delivery_account,
   accepted boolean not null, primary key(project,account)

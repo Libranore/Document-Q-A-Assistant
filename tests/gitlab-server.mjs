@@ -13,7 +13,7 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
 const replaced=new Set(), hiddenMrs=new Set(), offline=new Set();
-const repositories=new Map([['team/pay',21],['team/collab',12]]);
+const repositories=new Map([['team/pay',21],['team/collab',12],['team/frontend',31],['team/docs',32],['team/hidden',33]]);
 const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -98,6 +98,10 @@ createServer(async(req,res)=>{
     readingIssues.delete(token);
     if(res.destroyed) return;
   }
+  const allowed=path=>userId===802?path==='team/frontend':path!=='team/hidden';
+  if(url.pathname==='/api/v4/projects') return send([...repositories]
+    .filter(([path])=>allowed(path) && path.startsWith('team/'))
+    .map(([path_with_namespace,id])=>({id,path_with_namespace})));
   const match=url.pathname.match(/^\/api\/v4\/projects\/([^/]+)/);
   if(match) {
     const key=decodeURIComponent(match[1]);
@@ -109,6 +113,13 @@ createServer(async(req,res)=>{
       if(!repositories.has(key)) repositories.set(key,100+repositories.size);
       return send({id:repositories.get(key),path_with_namespace:key});
     }
+  }
+  const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
+  if(match && !allowed(projectPath)) return send({},403);
+  if(match && url.pathname.endsWith('/repository/tree') && projectPath!=='team/collab') return send([]);
+  if(['team/docs','team/frontend'].includes(projectPath)) {
+    if(url.pathname.endsWith('/issues') || url.pathname.endsWith('/merge_requests')) return send([]);
+    return send({id:repositories.get(projectPath),path_with_namespace:projectPath});
   }
   if(deliveryCase(url,token,send)) return;
   if(teamCase(req,url,token,send)) return;

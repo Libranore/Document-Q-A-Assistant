@@ -17,7 +17,10 @@
 <p>请使用本人拥有 read_api 权限的只读令牌。切换后，所有使用个人授权的项目都会改用新凭据。</p>
 <form id="connect" autocomplete="off"><label>个人只读令牌 <input name="token" type="password" maxlength="2048" autocomplete="off" required></label><button>使用个人令牌</button></form>
 </details></div><p id="connectionState"></p>
-<form id="link" hidden><label>仓库路径 <input name="repository" placeholder="group/project" required></label><button>关联仓库</button></form>
+<ul id="sources" hidden></ul><p id="partial" hidden>部分资料不可用</p>
+<button id="chooseRepositories" hidden>选择仓库</button>
+<form id="link" hidden><fieldset><legend>选择本人可读的 GitLab 仓库</legend><div id="candidates"></div></fieldset>
+<button type="submit">关联所选仓库</button> <button id="cancelLink" type="button">取消</button></form>
 <p id="hook" hidden></p>
 <button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>
 <section><h2>交付任务</h2><form id="newTask">

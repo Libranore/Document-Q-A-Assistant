@@ -304,3 +304,47 @@ test('跨会话解绑使旧操作、在途读取和书签失效，换号后按�
   await post(api,'/api/account-session',user);
   expect(await get(api,href)).toEqual(original);
 });
+
+test('创建者从可读候选多选，成员仅见本人可读的关联，旧来源和关联不重复',async({page,request})=>{
+  const api=page.request,{root,id}=await project(api),guest=await project(request);
+  await post(api,root+'/gitlab/token',{token:'pat-801'});
+  const before=await get(api,root+'/search?q=重试'),href=before.hits[0].href;
+  await post(api,root+'/members',{account:guest.user.account});
+  await post(request,root+'/accept');
+  await page.goto('/projects.html?project='+id);
+  await page.getByRole('button',{name:'选择仓库'}).click({timeout:4000});
+  await page.getByLabel('team/frontend').check();
+  await page.getByLabel('team/docs').check();
+  await expect(page.locator('#link')).not.toContainText('team/hidden');
+  await page.getByRole('button',{name:'关联所选仓库'}).click();
+  await expect(page.locator('#sources a')).toHaveCount(3);
+  await page.reload();
+  await expect(page.locator('#sources a')).toHaveCount(3);
+  await expect(page.locator('#sources').getByText('team/frontend')).toHaveAttribute('href',gitlab+'/team/frontend');
+  const list=()=>get(api,root+'/repositories');
+  await post(api,root+'/repositories',{repositoryIds:[21,31,31]});
+  expect((await list()).repositories.map(r=>r.id).sort()).toEqual([21,31,32]);
+  expect((await api.get(href)).ok()).toBe(true);
+  expect((await api.post(root+'/repositories',{data:{repositoryIds:[12,33]}})).status()).toBe(403);
+  expect((await list()).repositories).toHaveLength(3);
+  expect(await get(request,root+'/repositories')).toEqual({repositories:[],partial:true});
+  await post(request,'/api/gitlab/token',{token:'pat-802'});
+  expect((await request.post(root+'/repositories',{data:{repositoryIds:[31]}})).status()).toBe(403);
+  for(const route of ['/repositories','/repository-candidates']) {
+    const view=await get(request,root+route);
+    expect(view.repositories.map(r=>r.path)).toEqual(['team/frontend']);
+    expect(JSON.stringify(view)).not.toMatch(/team\/(pay|docs)/);
+  }
+  expect(await get(request,root+'/connection')).toMatchObject({repository:null,connected:false,expired:false});
+  const fresh='/api/projects/'+(await post(request,'/api/projects',{name:'隔离项目'})).id;
+  expect((await request.post(fresh+'/repository',{data:{repository:'team/docs'}})).status()).toBe(403);
+  expect(await get(request,fresh+'/repositories')).toEqual({repositories:[],partial:false});
+  await post(request,fresh+'/repositories',{repositoryIds:[31]});
+  expect((await get(request,fresh+'/repositories')).repositories.map(r=>r.id)).toEqual([31]);
+  await post(api,'/api/account-session',guest.user);
+  await page.reload();
+  await expect(page.locator('#sources')).toContainText('team/frontend');
+  await expect(page.locator('#repository')).toContainText('部分资料不可用');
+  await expect(page.locator('#project')).not.toContainText(/team\/(pay|docs)/);
+  await expect(page.getByRole('button',{name:'选择仓库'})).toBeHidden();
+});

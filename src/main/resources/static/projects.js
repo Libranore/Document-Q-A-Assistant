@@ -3,7 +3,7 @@ const node = (tag,text) => Object.assign(document.createElement(tag),{textConten
 const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
-let account, migrating=false;
+let account, migrating=false, owner=false;
 async function api(url, method='GET', data) {
   const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
@@ -140,7 +140,8 @@ async function start() {
   }
   if(params.has('conversation')) showChat(await api(path+'/conversations/'+encodeURIComponent(params.get('conversation'))));
   $('title').textContent=project.name; $('project').hidden=false;
-  await tasks(); await unfinished(); await connection(); await library(); await businessList(project.creator===account); $('link').hidden=project.creator!==account;
+  owner=project.creator===account;
+  await tasks(); await unfinished(); await connection(); await library(); await businessList(owner);
   if(project.creator===account) { await members(); $('owner').hidden=false; }
 }
 form('auth',async(data,submitter)=>{
@@ -201,11 +202,42 @@ async function connection() {
     ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
   $('disconnect').hidden=state.paused || (!state.lastSuccess && !state.connected);
   $('sync').hidden=state.paused || !state.associated;
+  $('link').hidden=true;
+  $('candidates').replaceChildren();
+  $('chooseRepositories').hidden=!owner || !state.gitlab || state.expired;
+  const {repositories,partial}=await api(path+'/repositories');
+  $('partial').hidden=!partial;
+  $('sources').hidden=!repositories.length;
+  $('sources').replaceChildren(...repositories.map(repo=>{
+    const item=node('li',''),link=node('a',repo.path);
+    link.href=repo.url;
+    link.rel='noreferrer';
+    item.append(link);
+    return item;
+  }));
 }
-form('link',async data=>{
-  const linked=await api(path+'/repository','POST',data);
-  $('hook').hidden=false;
-  $('hook').textContent='GitLab 合并请求 Webhook 地址 '+location.origin+path+'/gitlab-events · Secret token '+linked.hookSecret;
+handle($('chooseRepositories'),'click',async()=>{
+  const {repositories}=await api(path+'/repository-candidates');
+  const linked=new Set([...$('sources').querySelectorAll('a')].map(a=>a.href));
+  const options=repositories.filter(repo=>!linked.has(repo.url)).map(repo=>{
+    const label=node('label',''),input=document.createElement('input');
+    input.type='checkbox';input.name='repository';input.value=repo.id;
+    label.append(input,' '+repo.path);
+    return label;
+  });
+  $('candidates').replaceChildren(...(options.length?options:[node('p','没有可新增的仓库。')]));
+  $('link').querySelector('[type=submit]').disabled=!options.length;
+  $('link').hidden=false;
+});
+handle($('cancelLink'),'click',()=>{$('link').hidden=true;});
+form('link',async()=>{
+  const repositoryIds=new FormData($('link')).getAll('repository').map(Number);
+  if(!repositoryIds.length) { $('error').textContent='请先选择仓库。';return; }
+  const linked=await api(path+'/repositories','POST',{repositoryIds});
+  if(linked.hookSecret) {
+    $('hook').hidden=false;
+    $('hook').textContent='首个仓库的合并请求 Webhook 地址 '+location.origin+path+'/gitlab-events · Secret token '+linked.hookSecret;
+  }
   await connection();
 });
 form('connect',async(data,submitter)=>{
