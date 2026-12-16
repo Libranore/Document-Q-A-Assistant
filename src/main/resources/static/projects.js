@@ -282,7 +282,7 @@ form('search',async data=>{
   }));
 });
 
-const taskLabels={DRAFT:'草稿',IN_PROGRESS:'进行中',COMPLETED:'已完成'};
+const taskLabels={DRAFT:'草稿',IN_PROGRESS:'进行中',COMPLETED:'已完成',CANCELLED:'已取消'};
 function taskFields(data) {
   return {...data,issue:Number(data.issue),mr:Number(data.mr),sha:data.sha.trim()||null};
 }
@@ -317,10 +317,38 @@ function draftEditor(panel,task,url) {
 }
 async function tasks() {
   const all=await api(path+'/tasks');
-  $('taskList').replaceChildren(...all.map(t=>{
+  $('taskList').replaceChildren();
+  $('taskHistory').replaceChildren();
+  for(const t of all) {
     const li=node('li',t.owner+' · '+taskLabels[t.status]+' ');
-    li.append(button('查看交付任务',()=>openTask(t.id)));return li;
-  }));
+    li.append(button('查看交付任务',()=>openTask(t.id)));
+    const archived=t.status==='CANCELLED' || t.status==='COMPLETED';
+    $(archived?'taskHistory':'taskList').append(li);
+  }
+  $('noTasks').hidden=!!$('taskList').childElementCount;
+  $('archive').hidden=!$('taskHistory').childElementCount;
+}
+function cancellationForm(id,url) {
+  const form=node('form',''), label=node('label','取消原因 ');
+  const reason=node('input',''),submit=node('button','取消交付任务');
+  reason.required=true;
+  submit.disabled=true;
+  reason.addEventListener('input',()=>{submit.disabled=!reason.value.trim();});
+  label.append(reason);
+  form.append(label,submit);
+  handle(form,'submit',async()=>{
+    if(!reason.value.trim()) return;
+    submit.disabled=true;
+    try {
+      const result=await api(url+'/cancel','POST',{reason:reason.value});
+      await tasks();await openTask(id,result);
+    } catch(error) {
+      if(error.status===409) {await tasks();await openTask(id);}
+      submit.disabled=false;
+      throw error;
+    }
+  });
+  return form;
 }
 async function openTask(id,created) {
   const panel=$('taskReport');
@@ -346,7 +374,7 @@ async function openTask(id,created) {
     return;
   }
   panel.append(node('p','运行标识 '+task.runId));
-  for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee));
+  for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee+(e.reason?' · 取消原因：'+e.reason:'')));
   if(!task.snapshots.length) panel.append(node('p','当前没有可读的交付依据。'));
   for(const s of [...task.snapshots].reverse()) {
     const block=node('details','');block.open=s===task.snapshots.at(-1);
@@ -361,7 +389,7 @@ async function openTask(id,created) {
     }
     panel.append(block);
   }
-  if(!task.completed) panel.append(button('重新核对',()=>openTask(id)));
+  if(task.status==='IN_PROGRESS') panel.append(button('重新核对',()=>openTask(id)));
   if(task.canComplete) panel.append(button('完成交付任务',async()=>{
     const {revision,sha}=task.snapshots.at(-1);
     try {
@@ -369,10 +397,11 @@ async function openTask(id,created) {
       await tasks();await openTask(id,result);
     } catch(error) {
       if(error.status!==409) throw error;
-      await openTask(id);
+      await tasks();await openTask(id);
       $('error').textContent='任务或报告已更新，请核实最新结果后重新确认。';
     }
   }));
+  if(task.canCancel) panel.append(cancellationForm(id,url));
   if(task.canTransfer) {
     const select=node('select','');select.setAttribute('aria-label','接手成员');
     for(const member of await api(path+'/members')) if(member.accepted) select.append(option(member.account,member.account));

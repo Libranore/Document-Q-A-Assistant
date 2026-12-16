@@ -109,6 +109,7 @@ alter table delivery_task add column if not exists configuration varchar(120) de
 alter table delivery_task add column if not exists observed_head varchar(64);
 alter table delivery_task add column if not exists draft_version integer;
 alter table delivery_task add column if not exists target_sha varchar(64);
+alter table delivery_task add column if not exists cancellation_reason text;
 create table if not exists delivery_task_snapshot (
  task varchar(36) references delivery_task, revision integer, report text not null, recorded varchar(40) not null,
  primary key(task,revision)
