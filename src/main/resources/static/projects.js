@@ -182,9 +182,11 @@ async function connection() {
   const message={cancelled:'已取消授权。',conflict:'账号已有其他绑定，请核对 GitLab 身份。',failed:'授权失败，请重新连接。'}[params.get('oauth')];
   $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username+(manual?' · 个人令牌':' · OAuth 2.0'):'尚未绑定 GitLab',state.legacyConnection?'本项目使用项目级令牌':'',message].filter(Boolean).join(' · ');
   if(!id) return;
-  $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+(state.connected?'已连接':'未连接或同步失败')+
+  const connectionLabel=state.paused?'已断开本项目连接，可在此重新授权':state.connected?'已连接':'未连接或同步失败';
+  $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+connectionLabel+
     ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
-  $('disconnect').hidden=!state.lastSuccess && !state.connected; $('sync').hidden=!state.associated;
+  $('disconnect').hidden=state.paused || (!state.lastSuccess && !state.connected);
+  $('sync').hidden=state.paused || !state.associated;
 }
 form('link',async data=>{
   const linked=await api(path+'/repository','POST',data);
@@ -328,6 +330,16 @@ async function tasks() {
   $('noTasks').hidden=!!$('taskList').childElementCount;
   $('archive').hidden=!$('taskHistory').childElementCount;
 }
+async function finishTask(id,url,data) {
+  try {
+    const result=await api(url,'POST',data);
+    await tasks();await openTask(id,result);
+  } catch(error) {
+    if(error.status!==409) throw error;
+    await tasks();await openTask(id);
+    $('error').textContent='任务或报告已更新，请核实最新结果后重新确认。';
+  }
+}
 function cancellationForm(id,url) {
   const form=node('form',''), label=node('label','取消原因 ');
   const reason=node('input',''),submit=node('button','取消交付任务');
@@ -339,14 +351,8 @@ function cancellationForm(id,url) {
   handle(form,'submit',async()=>{
     if(!reason.value.trim()) return;
     submit.disabled=true;
-    try {
-      const result=await api(url+'/cancel','POST',{reason:reason.value});
-      await tasks();await openTask(id,result);
-    } catch(error) {
-      if(error.status===409) {await tasks();await openTask(id);}
-      submit.disabled=false;
-      throw error;
-    }
+    try {await finishTask(id,url+'/cancel',{reason:reason.value});}
+    finally {submit.disabled=!reason.value.trim();}
   });
   return form;
 }
@@ -392,14 +398,7 @@ async function openTask(id,created) {
   if(task.status==='IN_PROGRESS') panel.append(button('重新核对',()=>openTask(id)));
   if(task.canComplete) panel.append(button('完成交付任务',async()=>{
     const {revision,sha}=task.snapshots.at(-1);
-    try {
-      const result=await api(url+'/complete','POST',{revision,sha});
-      await tasks();await openTask(id,result);
-    } catch(error) {
-      if(error.status!==409) throw error;
-      await tasks();await openTask(id);
-      $('error').textContent='任务或报告已更新，请核实最新结果后重新确认。';
-    }
+    await finishTask(id,url+'/complete',{revision,sha});
   }));
   if(task.canCancel) panel.append(cancellationForm(id,url));
   if(task.canTransfer) {

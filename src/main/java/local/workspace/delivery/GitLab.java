@@ -56,6 +56,35 @@ class GitLab {
             return project(Long.toString(id))+endpoint.substring(root.length());
         }
     }
+    record Identity(long id,String username) {}
+    Identity identify(Token token) {
+        var user=get(token,"/user");
+        long id=userId(user.path("id"));
+        String name=user.path("username").textValue();
+        if(name==null || name.isBlank() || user.path("bot").asBoolean())
+            throw new ResponseStatusException(FORBIDDEN);
+        if(!token.oauth()) verifyReadOnly(token,id);
+        return new Identity(id,name);
+    }
+    private static long userId(JsonNode value) {
+        if(!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue()<=0)
+            throw new ResponseStatusException(FORBIDDEN);
+        return value.longValue();
+    }
+    private void verifyReadOnly(Token token,long id) {
+        var info=get(token,"/personal_access_tokens/self");
+        var scopes=info.path("scopes");
+        if(!info.path("active").booleanValue() || !info.path("revoked").isBoolean() || info.path("revoked").booleanValue() ||
+           userId(info.path("user_id"))!=id || !scopes.isArray())
+            throw new ResponseStatusException(FORBIDDEN);
+        boolean readApi=false;
+        for(var scope:scopes) {
+            if(!Set.of("read_api","read_user","read_repository","read_registry").contains(scope.asText()))
+                throw new ResponseStatusException(FORBIDDEN);
+            if("read_api".equals(scope.asText())) readApi=true;
+        }
+        if(!readApi) throw new ResponseStatusException(FORBIDDEN);
+    }
     JsonNode get(Token token,String endpoint) { return read(token,endpoint,false).body; }
     JsonNode optional(Token token,String endpoint) { return read(token,endpoint,true).body; }
     private record Page(JsonNode body,String next) {}
@@ -74,6 +103,9 @@ class GitLab {
         if(path.contains("/merge_requests")) return "gitlab-mr";
         return "gitlab-project";
     }
+    static final class InvalidCredential extends ResponseStatusException {
+        InvalidCredential() {super(FORBIDDEN);}
+    }
     private Page read(Token token,String endpoint,boolean optional) {
         long start=System.nanoTime();
         String step=DeliveryRuns.id()==null?"gitlab":tool(endpoint);
@@ -86,7 +118,8 @@ class GitLab {
             DeliveryRuns.event(step,status==200?"ok":"http-"+status,DeliveryRuns.elapsed(start),1,-1);
             if(status==504) throw new ResponseStatusException(GATEWAY_TIMEOUT);
             if (optional && (status==403 || status==404)) return new Page(json.nullNode(),"");
-            if (status!=200) throw new ResponseStatusException(status==403 || status==404 || status==401 ? FORBIDDEN : BAD_GATEWAY);
+            if(status==401) throw new InvalidCredential();
+            if (status!=200) throw new ResponseStatusException(status==403 || status==404 ? FORBIDDEN : BAD_GATEWAY);
             return new Page(json.readTree(response.body()),response.headers().firstValue("x-next-page").orElse(""));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); throw new ResponseStatusException(SERVICE_UNAVAILABLE);

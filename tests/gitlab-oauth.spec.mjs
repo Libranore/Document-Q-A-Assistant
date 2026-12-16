@@ -65,6 +65,9 @@ test('个人中心授权可在两个项目读取，接受邀请前后和被移�
   expect(await state(request,other.root)).toMatchObject({id:501});
   await post(request,other.root+'/members',{account:mine.user.account});
   await post(api,other.root+'/accept');
+  const first=await post(api,other.root+'/questions',{question:'支付失败后重试几次？'});
+  expect(first.run.status).toBe('complete');
+  expect(first.citations.some(c=>c.path==='Spec.md')).toBeTruthy();
   expect(await search(other.root)).toContain('Spec.md');
 });
 
@@ -94,6 +97,8 @@ test('网页双向切换同一身份的授权方式，刷新可见且失效不�
   const revoke=token=>api.post('http://127.0.0.1:18173/deny',{params:{token}});
   await revoke('pat-603');
   expect(await post(api,root+'/sync')).toMatchObject({connected:false,method:'TOKEN'});
+  await api.delete('http://127.0.0.1:18173/deny?token=pat-603');
+  expect(await post(api,root+'/sync')).toMatchObject({connected:false,method:'TOKEN'});
   await page.getByRole('button',{name:'改用 OAuth'}).click();
   await page.waitForURL(/\/oauth\/authorize\?/);
   await page.goto(page.url()+'&test_user=603');
@@ -116,8 +121,12 @@ test('手动授权须核实只读权限和本人身份，拒绝时保留当前�
   expect(result.status()).toBe(200);
   expect(await result.json()).toMatchObject({gitlab:{id:601,username:'reader601'},method:'TOKEN'});
   expect((await page.request.post(other.root+'/gitlab/token',{data:{token:'pat-601'}})).status()).toBe(409);
+  for(const token of ['pat-601','pat-612-unknown','pat-612-write','invalid']) {
+    const rejected=await page.request.post(other.root+'/connection',{data:{token}});
+    expect(rejected.status()).toBe(token==='pat-601'?409:403);
+  }
   expect(await state(page.request,other.root)).toBeNull();
-  for(const token of ['bad-pat','pat-601-write','pat-601-unknown','pat-601-mismatch','pat-602']) {
+  for(const token of ['bad-pat','pat-601-write','pat-601-unknown','pat-601-mismatch','pat-601-fraction','pat-602']) {
     const response=await submit(token);
     expect([400,403,409]).toContain(response.status());
     expect(await response.text()).not.toContain(token);
@@ -126,6 +135,11 @@ test('手动授权须核实只读权限和本人身份，拒绝时保留当前�
   expect(current).toMatchObject({connected:true,method:'TOKEN',repositoryId:21,gitlab:{id:601}});
   expect(search.hits.some(h=>h.path==='Spec.md')).toBeTruthy();
   expect(JSON.stringify([current,search])).not.toContain('pat-601');
+  const next='/api/projects/'+(await post(request,'/api/projects',{name:'新关联'})).id;
+  await post(request,next+'/repository',{repository:'team/collab'});
+  const nextState=await (await request.get(next+'/connection')).json();
+  expect(nextState).toMatchObject({connected:true,method:'TOKEN',repositoryId:12,gitlab:{id:601}});
+  expect((await (await request.get(next+'/search?q=银杏')).json()).hits.length).toBeGreaterThan(0);
 });
 test('同一 GitLab 身份并发绑定只有一方成功，换号和重复回调不能覆盖',async({page,request})=>{
   const clients=[page.request,request];
@@ -172,4 +186,9 @@ test('无权读取原仓库的 OAuth 身份不能覆盖项目旧连接',async({r
   const response=await receive(request,await callback(request,root,401));
   expect(response.headers().location).toContain('oauth=failed');
   expect(await post(request,root+'/sync')).toMatchObject({connected:true,repositoryId:21,gitlab:null});
+  await post(request,'/api/gitlab/token',{token:'pat-604'});
+  expect((await request.delete(root+'/connection')).ok()).toBeTruthy();
+  expect(await post(request,root+'/sync')).toMatchObject({connected:false,paused:true,gitlab:{id:604}});
+  await post(request,root+'/gitlab/token',{token:'pat-604'});
+  expect(await post(request,root+'/sync')).toMatchObject({connected:true,paused:false,gitlab:{id:604}});
 });

@@ -106,11 +106,12 @@ class DeliveryTasks {
         var sources=new LinkedHashSet<Citation>();
         for(var ref:refs) data.tx.executeWithoutResult(tx->{
             var task=task(project,ref.task);
-            if(task.status()==Status.CANCELLED) return;
             var view=report(project,task,account,false,null);
+            if(view.snapshots.isEmpty()) return;
             var access=sync.access(project,account);
             var reader=new Reader(project,account,access!=null && task.target.repository().equals(access.repository())?access:null);
             for(var s:view.snapshots) if(s.revision==ref.revision) {
+                if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
                 lines.add(s.environment+" · "+s.sha);
                 if(!ref.versionStatus.isEmpty()) lines.add(ref.versionStatus);
                 if(!s.release.isEmpty()) lines.add("负责人已同意上线");
@@ -262,7 +263,7 @@ class DeliveryTasks {
             var task=task(project,id);
             if(task.status()!=Status.IN_PROGRESS) throw new ResponseStatusException(CONFLICT);
             if(!task.canCancel(account,membership.creator())) throw new ResponseStatusException(FORBIDDEN);
-            if(input.reason==null || input.reason.isBlank()) throw new ResponseStatusException(BAD_REQUEST);
+            if(input.reason==null || input.reason.matches("(?U)[\\s\\uFEFF]*")) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set cancellation_reason=? where id=?",input.reason.strip(),id);
             event(id,"取消",account,task.owner);
             return report(project,task(project,id),account,false,null);
@@ -283,6 +284,16 @@ class DeliveryTasks {
     private View report(String project,Task task,String account,boolean refresh,String selected) {
         var membership=projects.require(project,account);
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
+        try {
+            return readableReport(project,task,account,membership,refresh,selected);
+        } catch(ResponseStatusException failure) {
+            // Cancellation is local. If GitLab is unavailable, expose only the project event history.
+            if(task.status()!=Status.CANCELLED || !failure.getStatusCode().is5xxServerError()) throw failure;
+            return new View(task.id,task.creator,task.owner,false,false,false,false,"",events(task),List.of(),
+                Status.CANCELLED,null,null,null);
+        }
+    }
+    private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected) {
         var t=task.target;
         var access=sync.access(project,account);
         var reader=new Reader(project,account,access!=null && access.repository().equals(t.repository())?access:null);

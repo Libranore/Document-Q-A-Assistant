@@ -91,39 +91,22 @@ class GitLabOAuth {
         return ResponseEntity.status(SEE_OTHER).location(URI.create(path)).header("Cache-Control","no-store")
             .header("Referrer-Policy","no-referrer").build();
     }
-    record ManualToken(String token) {
-        @Override public String toString() {return "[redacted]";}
-    }
     @PostMapping(value={"/api/gitlab/token","/api/projects/{project}/gitlab/token"},consumes="application/json")
-    RepositorySync.Authorization manual(@PathVariable(required=false) String project,@RequestBody ManualToken input,
+    RepositorySync.Authorization manual(@PathVariable(required=false) String project,@RequestBody RepositorySync.Credential input,
                                          HttpServletRequest request) {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
-        if(input.token==null || !input.token.matches("[!-~]{1,2048}")) throw new ResponseStatusException(BAD_REQUEST);
+        var token=input.personalToken();
         var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600));
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending.state);}
         try {
-            save(pending,new GitLab.Token(input.token,false,null,0),null,null,request);
+            save(pending,token,null,null,request);
         } catch(DuplicateKeyException e) {
             throw new ResponseStatusException(CONFLICT);
         }
         if(project!=null) sync.reconcile(project,account);
         return sync.authorization(account);
-    }
-    private void verifyReadOnly(GitLab.Token token,long id) {
-        var info=sync.git.get(token,"/personal_access_tokens/self");
-        var scopes=info.path("scopes");
-        if(!info.path("active").asBoolean() || info.path("revoked").asBoolean(true) ||
-           info.path("user_id").asLong()!=id || !scopes.isArray())
-            throw new ResponseStatusException(FORBIDDEN);
-        boolean readApi=false;
-        for(var scope:scopes) {
-            if(!Set.of("read_api","read_user","read_repository","read_registry").contains(scope.asText()))
-                throw new ResponseStatusException(FORBIDDEN);
-            if("read_api".equals(scope.asText())) readApi=true;
-        }
-        if(!readApi) throw new ResponseStatusException(FORBIDDEN);
     }
     private void bind(Pending pending,String code,HttpServletRequest request) {
         var git=sync.git;
@@ -139,12 +122,7 @@ class GitLabOAuth {
     }
     private void save(Pending pending,GitLab.Token token,String refreshToken,Long expiry,HttpServletRequest request) {
         var git=sync.git;
-        var user=git.get(token,"/user");
-        long id=user.path("id").longValue();
-        String name=user.path("username").textValue();
-        if(!user.path("id").isIntegralNumber() || !user.path("id").canConvertToLong() || id<=0 || name==null || name.isBlank())
-            throw new ResponseStatusException(FORBIDDEN);
-        if(!token.oauth()) verifyReadOnly(token,id);
+        var user=git.identify(token);
         String method=token.oauth()?"OAUTH":"TOKEN";
         String account=pending.account,project=pending.project,scope=settings.scope(account);
         String credential=tokens.seal(scope,token.value());
@@ -165,11 +143,11 @@ class GitLabOAuth {
             if(data.db.update("""
                 update delivery_gitlab_binding set username=?,credential=?,refresh_credential=?,expires_at=?,method=?
                 where account=? and instance=? and user_id=?
-                """,name,credential,refresh,expiry,method,account,git.host,id)==0)
+                """,user.username(),credential,refresh,expiry,method,account,git.host,user.id())==0)
                 data.db.update("""
                     insert into delivery_gitlab_binding(account,instance,user_id,username,credential,refresh_credential,expires_at,method)
                     values(?,?,?,?,?,?,?,?)
-                    """,account,git.host,id,name,credential,refresh,expiry,method);
+                    """,account,git.host,user.id(),user.username(),credential,refresh,expiry,method);
             sync.activatePersonal(project,account);
         });
     }

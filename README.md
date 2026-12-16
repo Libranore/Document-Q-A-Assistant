@@ -22,7 +22,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 | 邀请、接受、移除 | `POST /members` 提交 account，`POST /accept` 提交空对象，`DELETE /members/{account}` 移除 |
 | GitLab 只读授权 | `POST /gitlab/authorize` 提交空对象，浏览器跳转至返回的 url。回调后通过 `GET /connection` 核对 gitlab 身份和 repositoryId |
 | 个人令牌 | `POST /gitlab/token` 提交 token。通过 `GET /connection` 核对 method（OAUTH 或 TOKEN）、gitlab 和 connected |
-| 仓库与成员连接 | `POST /repository` 提交 repository。旧客户端的 `POST /connection` 只用于项目级连接，不能覆盖个人绑定 |
+| 仓库与成员连接 | `POST /repository` 提交 repository。旧客户端的 `POST /connection` 对新提交的 token 同样核实身份与只读权限，但只连接当前项目，不能覆盖个人绑定 |
 | 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，追问时将上一轮的 id 作为 conversationId 传入，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
 
 同一对话的每轮都有独立链接。简短追问沿用上一轮的检索问题和历史时点，明确更正环境时重新查证。网页可通过「查看上一轮」回到先前的回答。询问理由时，系统查找同一文档版本的 MR 留言。作者或经办人明确标注「采纳理由：」「采纳原因：」「决定理由：」且有正式批准依据时才引用为采纳理由。「讨论意见：」「讨论：」「建议：」「个人意见：」仅作为讨论引用。

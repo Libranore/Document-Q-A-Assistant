@@ -81,7 +81,7 @@ class InquiryRuns {
         String token=UUID.randomUUID().toString();
         var attempt=new Attempt(project,account,key,token);
         try {
-            if(sync.status(project,account).connected()) {
+            if(sync.initialize(project,account).connected()) {
                 String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
                     projects.require(project,account);
                     charge(key,token,n);

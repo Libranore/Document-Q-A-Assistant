@@ -12,20 +12,27 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
-const replaced=new Set(), hiddenMrs=new Set();
+const replaced=new Set(), hiddenMrs=new Set(), offline=new Set();
 const repositories=new Map([['team/pay',21],['team/collab',12]]);
 const slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
   if(url.pathname==='/health') return send({});
+  if(url.pathname==='/offline') {
+    if(req.method==='DELETE') offline.delete(url.searchParams.get('token')); else offline.add(url.searchParams.get('token'));
+    return send({});
+  }
   if(url.pathname==='/hide-mr') {
     const token=url.searchParams.get('token');
     if(req.method==='DELETE') hiddenMrs.delete(token); else hiddenMrs.add(token);
     return send({});
   }
   if(url.pathname==='/replace') {replaced.add(url.searchParams.get('token'));return send({});}
-  if(url.pathname==='/deny' && req.method==='POST') {denied.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/deny') {
+    if(req.method==='DELETE') denied.delete(url.searchParams.get('token')); else denied.add(url.searchParams.get('token'));
+    return send({});
+  }
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
@@ -55,22 +62,26 @@ createServer(async(req,res)=>{
   }
   const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+))$/);
   const token=bearer?.[1] || req.headers['private-token'];
-  const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-alt)?$/);
+  if(denied.has(token)) return send({},401);
+  if(offline.has(token)) return send({},503);
+  const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-fraction|-alt)?$/);
+  // Existing project-scoped fixtures represent different read-only users.
+  const legacy=token && /^(?:[0-9a-f-]{36}$|full|limited|task-|private-)/.test(token);
+  const userId=legacy?1000+createHash('sha256').update(token).digest().readUInt32BE():Number(bearer?.[2] || pat?.[1]);
   if(url.pathname==='/api/v4/user') {
-    const id=Number(bearer?.[2] || pat?.[1]);
-    if(!id || denied.has(token)) return send({},401);
-    return send(pat?.[2]==='-unknown'?{username:'reader'+id}:{id,username:'reader'+id});
+    if(!userId) return send({},401);
+    return send(pat?.[2]==='-unknown'?{username:'reader'+userId}:{id:userId,username:'reader'+userId});
   }
-  if(url.pathname==='/api/v4/personal_access_tokens/self') return pat?send({
-    user_id:Number(pat[1])+(pat[2]==='-mismatch'?1:0),active:true,revoked:false,
-    scopes:pat[2]==='-write'?['read_api','api']:['read_api']
+  if(url.pathname==='/api/v4/personal_access_tokens/self') return pat || legacy?send({
+    user_id:userId+(pat?.[2]==='-mismatch'?1:pat?.[2]==='-fraction'?0.5:0),active:true,revoked:false,
+    scopes:pat?.[2]==='-write'?['read_api','api']:['read_api']
   }):send({},401);
   if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
     await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
-  if(!token || denied.has(token)) return send({},403);
+  if(!token) return send({},403);
   if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
     readingIssues.add(token);
     while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));

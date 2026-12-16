@@ -27,6 +27,7 @@ test('成员明确创建共享交付任务，个人问答保持私有',async({pa
   await expect(page.getByRole('button',{name:'查看交付任务'})).toBeVisible();
   await page.getByRole('button',{name:'查看交付任务'}).click();
   await expect(page.locator('#taskReport')).toContainText('进行中');
+  await expect(page.getByRole('button',{name:'取消交付任务'})).toHaveCount(0);
   expect(await page.locator('#taskReport').innerText()).not.toContain('支付失败');
   expect(await (await page.request.get(root+'/conversations')).json()).toEqual([]);
 });
@@ -58,6 +59,7 @@ test('只有现任负责人或项目创建者可填写原因取消进行中任�
   const original=await post(api,url+'/start',{version:draft.draftVersion});
   expect((await cancel(request,reason)).status()).toBe(403);
   expect((await cancel(api,'  \n')).status()).toBe(400);
+  expect((await cancel(api,'\u00a0')).status()).toBe(400);
   const response=await cancel(api,' '+reason+' ');
   expect(response.status()).toBe(200);
   expect(response.headers()['x-delivery-run']).toBeTruthy();
@@ -77,6 +79,22 @@ test('只有现任负责人或项目创建者可填写原因取消进行中任�
   expect(await (await api.get(tasks)).json()).toMatchObject([{status:'CANCELLED',completed:false}]);
   const answer=await post(api,f.root+'/questions',{question:'上线了吗？',scope:{mr:8}});
   expect(answer.answer).not.toContain('负责人已同意上线');
+});
+test('GitLab 故障时取消仍生效，恢复后可重开取消前的问答与依据',async({page})=>{
+  const f=await fixture(page,'cancel-offline'),api=page.request;
+  const task=await f.create(api),url=f.root+'/tasks/'+task.id;
+  const chat=await post(api,f.root+'/questions',{question:'上线了吗？',scope:{mr:8}});
+  expect(chat.deliverySources.length).toBeGreaterThan(0);
+  const fault='http://127.0.0.1:18173/offline?token=full-'+f.repo;
+  await api.put(fault);
+  try {
+    const cancelled=await post(api,url+'/cancel',{reason:'需求已撤销'});
+    expect(cancelled).toMatchObject({status:'CANCELLED',target:null,snapshots:[]});
+    expect(cancelled.history.at(-1).reason).toBe('需求已撤销');
+  } finally {await api.delete(fault);}
+  const reopened=await (await api.get(f.root+'/conversations/'+chat.id)).json();
+  expect(reopened.answer).toContain('已取消');
+  expect(reopened.deliverySources).toEqual(chat.deliverySources);
 });
 test('网页负责人和项目创建者都可取消，普通成员只读，历史与待办分开',async({page,request,browser,baseURL})=>{
   test.setTimeout(60000);
