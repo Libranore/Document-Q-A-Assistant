@@ -170,6 +170,14 @@ function renderDoc(doc) {
   if(!doc.reviews.length) block.append(node('p','未查到该版本在查询时点的可读审批记录。'));
   return block;
 }
+const bindingChanges=new BroadcastChannel('gitlab-binding');
+bindingChanges.onmessage=()=>location.reload();
+handle($('unbind'),'click',async()=>{
+  if(!confirm('解绑后，所有使用个人授权的项目都将停止同步。项目关联和历史记录会保留。确认解绑？')) return;
+  await api((id?path:'/api')+'/gitlab','DELETE');
+  bindingChanges.postMessage('unbound');
+  location.replace(id?'/projects.html?project='+encodeURIComponent(id):'/projects.html?account');
+});
 function grantUrl(action) {
   return (id?path:'/api')+'/gitlab/'+action+(migrating?'?migrate=true':'');
 }
@@ -179,6 +187,7 @@ handle($('authorize'),'click',async()=>{
 });
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');
+  $('unbind').hidden=!state.gitlab;
   $('authorize').hidden=!state.oauthConfigured;
   const manual=state.method==='TOKEN';
   migrating=!!state.legacyConnection;

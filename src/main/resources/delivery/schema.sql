@@ -17,6 +17,7 @@ create table if not exists replay_turn (
 create table if not exists delivery_account (
   account varchar(64) primary key, salt varchar(50) not null, password_hash varchar(80) not null
 );
+alter table delivery_account add column if not exists gitlab_revision bigint default 0 not null;
 create table if not exists delivery_project (
   id varchar(36) primary key, name varchar(120) not null, creator varchar(64) not null references delivery_account,
   repository varchar(540), hook_secret varchar(80)

@@ -29,7 +29,7 @@ class GitLabOAuth {
     GitLabOAuth(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,MemberTokens tokens,OAuthSettings settings) {
         this.data=data; this.projects=projects; this.sync=sync; this.tokens=tokens; this.settings=settings;
     }
-    private record Pending(String project,String account,String state,String verifier,Instant expires,boolean migrate) {}
+    private record Pending(String project,String account,String state,String verifier,Instant expires,boolean migrate,long revision) {}
     private static String nonce() {
         byte[] bytes=new byte[32];
         RANDOM.nextBytes(bytes);
@@ -41,13 +41,26 @@ class GitLabOAuth {
         sync.personal.check(account);
         return sync.authorization(account);
     }
+    @DeleteMapping({"/api/gitlab","/api/projects/{project}/gitlab"})
+    void unbind(@PathVariable(required=false) String project,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(project!=null) projects.require(project,account);
+        long revision=sync.personal.revision(account);
+        data.tx.executeWithoutResult(tx->{
+            sync.personal.advance(account,revision);
+            data.db.update("delete from delivery_gitlab_binding where account=? and instance=?",account,sync.git.host);
+            sync.invalidatePersonalConnections(account);
+        });
+        request.getSession(false).removeAttribute(KEY);
+    }
+
     @PostMapping(value={"/api/gitlab/authorize","/api/projects/{project}/gitlab/authorize"},consumes="application/json")
     Map<String,String> authorize(@PathVariable(required=false) String project,@RequestParam(defaultValue="false") boolean migrate,
                                  HttpServletRequest request) throws NoSuchAlgorithmException {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
         if(!settings.enabled()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
-        var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600),migrate);
+        var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600),migrate,sync.personal.revision(account));
         var challenge=MessageDigest.getInstance("SHA-256").digest(pending.verifier.getBytes(StandardCharsets.US_ASCII));
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending);}
@@ -98,7 +111,7 @@ class GitLabOAuth {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
         var token=input.personalToken();
-        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600),migrate);
+        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600),migrate,sync.personal.revision(account));
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending.state);}
         try {
@@ -125,7 +138,7 @@ class GitLabOAuth {
         data.tx.executeWithoutResult(tx->{
             if(project!=null && data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
                     String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
-            data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
+            sync.personal.advance(account,pending.revision);
             // Explicit migration accepts the verified identity even if it cannot read the old repository.
             if(project!=null && !pending.migrate) sync.verifyReplacement(project,account,token);
             synchronized(session) {

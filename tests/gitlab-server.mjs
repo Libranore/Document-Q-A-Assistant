@@ -14,7 +14,7 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
 const replaced=new Set(), hiddenMrs=new Set(), offline=new Set();
 const repositories=new Map([['team/pay',21],['team/collab',12]]);
-const slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
+const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
@@ -82,8 +82,12 @@ createServer(async(req,res)=>{
     user_id:userId+(pat?.[2]==='-mismatch'?1:pat?.[2]==='-fraction'?0.5:0),active:true,revoked:false,
     scopes:pat?.[2]==='-write'?['read_api','api']:['read_api']
   }):send({},401);
-  if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
+  if(url.pathname==='/file-state') return send({reading:readingFiles.has(url.searchParams.get('token'))});
+  if(url.pathname.includes('/repository/files/') && slowReads.delete(token)) {
+    readingFiles.add(token);
     await new Promise(resolve=>setTimeout(resolve,1800));
+    readingFiles.delete(token);
+  }
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);

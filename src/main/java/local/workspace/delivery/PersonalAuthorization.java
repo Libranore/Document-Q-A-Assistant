@@ -25,6 +25,14 @@ class PersonalAuthorization {
         rotation.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
+    long revision(String account) {
+        return data.db.queryForObject("select gitlab_revision from delivery_account where account=?",Long.class,account);
+    }
+    void advance(String account,long expected) {
+        if(data.db.update("update delivery_account set gitlab_revision=gitlab_revision+1 where account=? and gitlab_revision=?",
+                account,expected)==0) throw new ResponseStatusException(CONFLICT);
+    }
+
     record Grant(GitLab.Token token,String refresh,Long expiry) {
         @Override public String toString() {return "[redacted]";}
     }

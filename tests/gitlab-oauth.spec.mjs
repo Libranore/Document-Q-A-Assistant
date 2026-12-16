@@ -271,3 +271,36 @@ test('退出后自动续期同步，续期失败保留身份并在两个入口�
   await post(api,'/api/gitlab/token',{token:'pat-707'});
   expect(await get(api,root+'/connection')).toMatchObject({connected:true,expired:false,gitlab:{id:707}});
 });
+
+test('跨会话解绑使旧操作、在途读取和书签失效，换号后按当前权限恢复',async({page,request})=>{
+  const api=page.request,{root,id,user}=await project(api);
+  await post(api,'/api/gitlab/token',{token:'pat-710'});
+  await post(request,'/api/account-session',user);
+  const pending=await callback(request,root,710);
+  const chat=await post(api,root+'/questions',{question:'支付失败后重试几次？'});
+  const href=chat.citations.find(c=>c.path==='Spec.md').href,original=await get(api,href);
+  await post(api,root+'/documents',{filename:'本地.md',text:'重试次数'});
+  await page.goto('/projects.html?project='+id);
+  await expect(page.getByRole('button',{name:'解绑 GitLab'})).toBeVisible();
+  await request.post(gitlab+'/delay-next-file?token=pat-710');
+  const reading=request.get(href);
+  await expect.poll(async()=>(await get(request,gitlab+'/file-state?token=pat-710')).reading).toBeTruthy();
+  page.on('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'解绑 GitLab'}).click();
+  await expect(page.locator('#oauthState')).toContainText('尚未绑定');
+  expect((await reading).ok()).toBeFalsy();
+  await receive(request,pending);
+  expect(await get(request,'/api/gitlab')).toMatchObject({gitlab:null});
+  expect(await post(api,root+'/sync')).toMatchObject({connected:false,associated:true,repository:null});
+  expect((await get(api,root+'/conversations/'+chat.id)).citations).toEqual([]);
+  expect((await get(api,root+'/search?q=重试')).hits.map(h=>h.path)).toEqual(['本地.md']);
+  await receive(api,await callback(api,root,401));
+  expect(await state(api,root)).toMatchObject({id:401});
+  expect((await api.get(href)).status()).toBe(404);
+  await page.goto('/projects.html?account');
+  await page.getByRole('button',{name:'解绑 GitLab'}).click();
+  await expect(page.locator('#oauthState')).toContainText('尚未绑定');
+  await post(api,'/api/gitlab/token',{token:'pat-711'});
+  await post(api,'/api/account-session',user);
+  expect(await get(api,href)).toEqual(original);
+});

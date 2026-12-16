@@ -131,9 +131,12 @@ class RepositorySync {
         return status(id,account);
     }
     // The original oauth flag distinguishes a reference to the personal binding from a legacy project secret.
-    void activatePersonal(String project,String account) {
+    void invalidatePersonalConnections(String account) {
         data.db.update("update delivery_connection set generation=?,healthy=false where account=? and oauth=true",
             UUID.randomUUID().toString(),account);
+    }
+    void activatePersonal(String project,String account) {
+        invalidatePersonalConnections(account);
         if(project!=null && status(project,account).associated()) storeConnection(project,account,"",true);
     }
     void storeConnection(String id,String account,String sealed,boolean personal) {
