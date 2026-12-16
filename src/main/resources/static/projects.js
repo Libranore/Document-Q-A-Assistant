@@ -118,6 +118,13 @@ async function start() {
   try { account=(await api('/api/account-session')).account; }
   catch(error) { if(error.status!==401) throw error; $('auth').hidden=false; return; }
   $('identity').textContent=account; $('session').hidden=false;
+  if(!id && params.has('account')) {
+    $('title').textContent='个人中心';
+    $('settings').append($('binding'));
+    $('settings').hidden=false;
+    await connection();
+    return;
+  }
   if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
   const project=await api(path);
   if(params.has('evidence')) {
@@ -164,15 +171,16 @@ function renderDoc(doc) {
   return block;
 }
 handle($('authorize'),'click',async()=>{
-  const {url}=await api(path+'/gitlab/authorize','POST',{});
+  const {url}=await api((id?path:'/api')+'/gitlab/authorize','POST',{});
   location.assign(url);
 });
 async function connection() {
-  const state=await api(path+'/connection');
+  const state=await api(id?path+'/connection':'/api/gitlab');
   $('authorize').hidden=!state.oauthConfigured;
   $('authorize').textContent=state.gitlab?'重新授权 GitLab':'连接 GitLab';
   const message={cancelled:'已取消授权。',conflict:'账号已有其他绑定，请核对 GitLab 身份。',failed:'授权失败，请重新连接。'}[params.get('oauth')];
   $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username:'',state.legacyConnection?'本项目使用项目级令牌':'',message].filter(Boolean).join(' · ');
+  if(!id) return;
   $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+(state.connected?'已连接':'未连接或同步失败')+
     ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
   $('disconnect').hidden=!state.lastSuccess && !state.connected; $('connect').hidden=!state.associated || !!state.gitlab; $('sync').hidden=!state.associated;

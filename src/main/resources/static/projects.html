@@ -7,11 +7,12 @@
 <form id="auth" hidden><label>账号 <input name="account" required maxlength="64" autocomplete="username"></label>
 <label>密码 <input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
 <button value="login">登录</button> <button value="register">注册</button></form>
-<div id="session" hidden><span id="identity"></span> <button id="logout">退出账号</button></div>
+<div id="session" hidden><span id="identity"></span> · <a href="/projects.html?account">个人中心</a> <button id="logout">退出账号</button></div>
+<section id="settings" hidden><h2>账号设置</h2><h3>GitLab 绑定</h3><p>授权可在你加入的项目中使用，仓库资料按你的 GitLab 权限读取。</p></section>
 <section id="home" hidden><form id="create"><label>项目名称 <input name="name" required maxlength="120"></label><button>创建项目</button></form><ul id="list"></ul></section>
 <section id="project" hidden><section id="owner" hidden><h2>项目成员</h2><ul id="members"></ul>
 <form id="invite"><label>受邀账号 <input name="account" required></label><button>邀请成员</button></form></section>
-<section id="repository"><h2>GitLab 仓库</h2><p id="oauthState" role="status"></p><button id="authorize" hidden>连接 GitLab</button><p id="connectionState"></p>
+<section id="repository"><h2>GitLab 仓库</h2><div id="binding"><p id="oauthState" role="status"></p><button id="authorize" hidden>连接 GitLab</button></div><p id="connectionState"></p>
 <form id="link" hidden><label>仓库路径 <input name="repository" placeholder="group/project" required></label><button>关联仓库</button></form>
 <p id="hook" hidden></p><form id="connect" hidden><label>个人只读令牌 <input name="token" type="password" autocomplete="off" required></label><button>连接我的 GitLab</button></form>
 <button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>

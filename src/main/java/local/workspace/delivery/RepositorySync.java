@@ -20,6 +20,12 @@ import static local.workspace.delivery.GitLabTimeline.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class RepositorySync {
     record Identity(long id,String username) {}
+    record Authorization(Identity gitlab,boolean oauthConfigured) {}
+    Authorization authorization(String account) {
+        var identity=data.db.query("select user_id,username from delivery_gitlab_binding where account=? and instance=?",
+            (r,i)->new Identity(r.getLong(1),r.getString(2)),account,git.host).stream().findFirst().orElse(null);
+        return new Authorization(identity,settings.enabled());
+    }
     record Connection(String repository,Long repositoryId,boolean connected,String lastSuccess,
                       Identity gitlab,boolean oauthConfigured,boolean associated,boolean legacyConnection) {}
     record Link(String repository) {}
@@ -68,7 +74,11 @@ class RepositorySync {
     @GetMapping("/connection") Connection status(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account);
         var state=status(id,account);
-        if(!state.connected()) return state;
+        if(!state.connected()) {
+            if(state.gitlab()==null || !state.associated() || state.legacyConnection()) return state;
+            reconcile(id,account);
+            return status(id,account);
+        }
         try {access(id,account);}
         catch(ResponseStatusException e) {
             if(!e.getStatusCode().is5xxServerError()) throw e;
@@ -107,9 +117,15 @@ class RepositorySync {
         reconcile(id,account);
         return status(id,account);
     }
+    // The original oauth flag distinguishes a reference to the personal binding from a legacy project secret.
+    void activatePersonal(String project,String account) {
+        data.db.update("update delivery_connection set generation=?,healthy=false where account=? and oauth=true",
+            UUID.randomUUID().toString(),account);
+        if(project!=null && status(project,account).associated()) storeConnection(project,account,"",true);
+    }
     void storeConnection(String id,String account,String sealed,boolean oauth) {
         String generation=UUID.randomUUID().toString();
-        if(data.db.update("update delivery_connection set credential=?,generation=?,oauth=?,healthy=false where project=? and account=?",
+        if(data.db.update("update delivery_connection set credential=?,generation=?,oauth=?,healthy=false,paused=false where project=? and account=?",
                 sealed,generation,oauth,id,account)==0)
             data.db.update("insert into delivery_connection(project,account,credential,generation,oauth,healthy) values(?,?,?,?,?,false)",
                 id,account,sealed,generation,oauth);
@@ -117,7 +133,11 @@ class RepositorySync {
     @DeleteMapping("/connection")
     Connection disconnect(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account);
-        data.db.update("delete from delivery_connection where project=? and account=?",id,account);
+        data.tx.executeWithoutResult(tx->{
+            data.db.update("delete from delivery_connection where project=? and account=? and oauth=false",id,account);
+            data.db.update("update delivery_connection set paused=true,healthy=false,generation=? where project=? and account=? and oauth=true",
+                UUID.randomUUID().toString(),id,account);
+        });
         return status(id,account);
     }
     void unavailable(String id,String account,Access access) {
@@ -182,17 +202,36 @@ class RepositorySync {
         }
         throw new ResponseStatusException(CONFLICT,"旧关联缺少可核实的 GitLab 标识");
     }
+    // A new membership or association may appear after the member granted access.
+    private static final String ELIGIBLE="""
+        from delivery_member m join delivery_project p on p.id=m.project
+        left join delivery_connection c on c.project=m.project and c.account=m.account
+        left join delivery_gitlab_binding b on b.account=m.account and b.instance=?
+        where m.accepted=true and p.repository is not null and (c.paused=false or (c.project is null and b.account is not null))
+        """;
     Access access(String id,String account) {
+        return access(id,account,true);
+    }
+    private Access access(String id,String account,boolean initialize) {
         projects.require(id,account);
         var rows=data.db.queryForList("""
-            select p.repository,c.credential,c.generation,c.oauth,b.credential as personal,b.expires_at
-            from delivery_project p join delivery_connection c on c.project=p.id
-            left join delivery_gitlab_binding b on b.account=c.account and b.instance=?
-            where p.id=? and c.account=?
-            """,git.host,id,account);
+            select p.repository,c.credential,c.generation,c.oauth,b.credential as personal,b.expires_at,c.healthy
+            """+ELIGIBLE+" and p.id=? and m.account=?",git.host,id,account);
         if(rows.isEmpty()) return null;
         var row=rows.get(0);
         String repository=(String)row.get("repository"),generation=(String)row.get("generation");
+        if(generation==null) {
+            data.db.update("""
+                insert into delivery_connection(project,account,credential,generation,oauth,healthy)
+                select project,account,'',?,true,false from delivery_member
+                where project=? and account=? and accepted=true on conflict do nothing
+                """,UUID.randomUUID().toString(),id,account);
+            return access(id,account,initialize);
+        }
+        if(initialize && (boolean)row.get("oauth") && !(boolean)row.get("healthy")) {
+            if(!reconcile(id,account)) return null;
+            return access(id,account,false);
+        }
         try {
             boolean oauth=(boolean)row.get("oauth");
             if(oauth && (row.get("personal")==null || row.get("expires_at") instanceof Long expiry && expiry<=Instant.now().getEpochSecond()))
@@ -208,7 +247,7 @@ class RepositorySync {
     }
     @Scheduled(fixedDelayString="${delivery.sync-period-ms:120000}")
     void reconcileAll() {
-        var entries=data.db.query("select project, account from delivery_connection",(r,i)->List.of(r.getString(1),r.getString(2)));
+        var entries=data.db.query("select m.project,m.account "+ELIGIBLE,(r,i)->List.of(r.getString(1),r.getString(2)),git.host);
         for(var entry:entries) reconcile(entry.get(0),entry.get(1));
     }
     @PostMapping(value="/sync",consumes="application/json") Connection sync(@PathVariable String id,HttpServletRequest request) {
@@ -222,7 +261,7 @@ class RepositorySync {
     }
     private boolean reconcile(String id,String account,Integer changedMr,boolean propagateToolErrors) {
         Access access;
-        try {access=access(id,account);}
+        try {access=access(id,account,false);}
         catch(ResponseStatusException e) {
             if(propagateToolErrors) throw e;
             return false;
@@ -270,7 +309,7 @@ class RepositorySync {
         var changes=data.db.query("select project,mr,revision from delivery_dirty_mr",
             (r,i)->new Dirty(r.getString(1),r.getInt(2),r.getString(3)));
         for(var change:changes) {
-            var accounts=data.db.queryForList("select account from delivery_connection where project=?",String.class,change.project);
+            var accounts=data.db.queryForList("select m.account "+ELIGIBLE+" and m.project=?",String.class,git.host,change.project);
             boolean success=true;
             for(String account:accounts) success &= reconcile(change.project,account,change.mr,false);
             if(success) data.db.update("delete from delivery_dirty_mr where project=? and mr=? and revision=?",

@@ -28,6 +28,44 @@ test('从项目只读授权，回到原项目按本人身份查看仓库资料',
   const search=await (await api.get(root+'/search?q=重试')).json();
   expect(search.hits.some(h=>h.path==='Spec.md')).toBeTruthy();
   expect(JSON.stringify([state,search])).not.toMatch(/oauth-secret|refresh-secret|test-client-secret/);
+  await page.goto('/projects.html');
+  await page.getByRole('link',{name:'个人中心'}).click();
+  await expect(page.getByRole('status')).toContainText('@reader101');
+});
+
+test('个人中心授权可在两个项目读取，接受邀请前后和被移除后按本人资格隔离',async({page,request})=>{
+  const api=page.request, mine=await project(api), other=await project(request);
+  await receive(request,await callback(request,other.root,501));
+  await post(request,other.root+'/members',{account:mine.user.account});
+  const search=async root=>(await (await api.get(root+'/search?q=重试')).json()).hits.map(h=>h.path);
+  await page.goto('/projects.html?project='+other.id);
+  await expect(page.getByRole('alert')).toContainText('无权查看');
+  expect((await api.get(other.root+'/connection')).status()).toBe(404);
+  await post(api,other.root+'/accept');
+  expect((await api.post(other.root+'/members',{data:{account:'someone'}})).status()).toBe(403);
+  await post(api,other.root+'/documents',{filename:'本地.md',text:'重试次数'});
+  expect(await search(other.root)).toEqual(['本地.md']);
+  await page.goto('/projects.html');
+  await page.getByRole('link',{name:'个人中心'}).click({timeout:4000});
+  await page.getByRole('button',{name:'连接 GitLab'}).click();
+  await page.waitForURL(/\/oauth\/authorize\?/);
+  await page.goto(page.url()+'&test_user=502');
+  await page.getByRole('link',{name:'同意授权'}).click();
+  await expect(page.getByRole('status')).toContainText('@reader502');
+  for(const {root,id} of [mine,other]) {
+    expect(await search(root)).toContain('Spec.md');
+    await page.goto('/projects.html?project='+id);
+    await expect(page.locator('#repository')).toContainText('@reader502');
+  }
+  expect((await request.delete(other.root+'/members/'+mine.user.account)).ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('无权查看');
+  expect((await api.post(other.root+'/sync',{data:{}})).status()).toBe(404);
+  expect(await search(mine.root)).toContain('Spec.md');
+  expect(await state(request,other.root)).toMatchObject({id:501});
+  await post(request,other.root+'/members',{account:mine.user.account});
+  await post(api,other.root+'/accept');
+  expect(await search(other.root)).toContain('Spec.md');
 });
 
 async function callback(api,root,id) {

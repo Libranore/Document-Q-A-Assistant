@@ -38,10 +38,14 @@ class GitLabOAuth {
     private String clientParameters() {
         return "client_id="+encode(settings.client)+"&redirect_uri="+encode(settings.redirect);
     }
-    @PostMapping(value="/api/projects/{project}/gitlab/authorize",consumes="application/json")
-    Map<String,String> authorize(@PathVariable String project,HttpServletRequest request) throws NoSuchAlgorithmException {
+    @GetMapping("/api/gitlab")
+    RepositorySync.Authorization authorization(HttpServletRequest request) {
+        return sync.authorization(Accounts.current(request));
+    }
+    @PostMapping(value={"/api/gitlab/authorize","/api/projects/{project}/gitlab/authorize"},consumes="application/json")
+    Map<String,String> authorize(@PathVariable(required=false) String project,HttpServletRequest request) throws NoSuchAlgorithmException {
         String account=Accounts.current(request);
-        projects.require(project,account);
+        if(project!=null) projects.require(project,account);
         if(!settings.enabled()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600));
         var challenge=MessageDigest.getInstance("SHA-256").digest(pending.verifier.getBytes(StandardCharsets.US_ASCII));
@@ -66,8 +70,8 @@ class GitLabOAuth {
     ResponseEntity<Void> callback(@RequestParam String state,@RequestParam(required=false) String code,
                                   @RequestParam(required=false) String error,HttpServletRequest request) {
         var pending=consume(request,state);
-        projects.require(pending.project,pending.account);
-        String back="/projects.html?project="+encode(pending.project);
+        if(pending.project!=null) projects.require(pending.project,pending.account);
+        String back=pending.project==null?"/projects.html?account":"/projects.html?project="+encode(pending.project);
         if(error!=null || code==null || code.isBlank()) return redirect(back+"&oauth=cancelled");
         try {
             bind(pending,code,request);
@@ -77,8 +81,10 @@ class GitLabOAuth {
             if(e.getStatusCode()==NOT_FOUND || e.getStatusCode()==UNAUTHORIZED) throw e;
             return redirect(back+(e.getStatusCode()==CONFLICT?"&oauth=conflict":"&oauth=failed"));
         }
-        sync.reconcile(pending.project,pending.account);
-        projects.require(pending.project,pending.account);
+        if(pending.project!=null) {
+            sync.reconcile(pending.project,pending.account);
+            projects.require(pending.project,pending.account);
+        }
         return redirect(back);
     }
     private ResponseEntity<Void> redirect(String path) {
@@ -105,10 +111,10 @@ class GitLabOAuth {
         var session=request.getSession(false);
         if(session==null) throw new ResponseStatusException(UNAUTHORIZED);
         data.tx.executeWithoutResult(tx->{
-            if(data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
+            if(project!=null && data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
                     String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
             data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
-            sync.verifyReplacement(project,account,value);
+            if(project!=null) sync.verifyReplacement(project,account,value);
             synchronized(session) {
                 if(!account.equals(Accounts.current(request)) || !pending.expires.isAfter(Instant.now()) ||
                    !pending.state.equals(session.getAttribute(KEY))) throw new ResponseStatusException(UNAUTHORIZED);
@@ -123,7 +129,7 @@ class GitLabOAuth {
                     insert into delivery_gitlab_binding(account,instance,user_id,username,credential,refresh_credential,expires_at)
                     values(?,?,?,?,?,?,?)
                     """,account,git.host,id,name,credential,refresh,expiry);
-            if(sync.status(project,account).associated()) sync.storeConnection(project,account,"",true);
+            sync.activatePersonal(project,account);
         });
     }
 }

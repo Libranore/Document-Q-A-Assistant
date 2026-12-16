@@ -39,6 +39,7 @@ create table if not exists delivery_connection (
 );
 alter table delivery_connection add column if not exists generation varchar(36) default 'initial' not null;
 alter table delivery_connection add column if not exists oauth boolean default false not null;
+alter table delivery_connection add column if not exists paused boolean default false not null;
 create table if not exists delivery_gitlab_binding (
   account varchar(64) primary key references delivery_account, instance text not null, user_id bigint not null,
   username text not null, credential text not null, refresh_credential text, expires_at bigint,
