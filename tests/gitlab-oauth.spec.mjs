@@ -76,3 +76,10 @@ test('取消、拒绝、旧操作、错误会话及移除成员后的回调均�
   expect((await receive(other,removed)).status()).toBe(404);
   expect(await state(other,guest.root)).toBeNull();
 });
+test('无权读取原仓库的 OAuth 身份不能覆盖项目旧连接',async({request})=>{
+  const {root}=await project(request);
+  await post(request,root+'/connection',{token:randomUUID()});
+  const response=await receive(request,await callback(request,root,401));
+  expect(response.headers().location).toContain('oauth=failed');
+  expect(await post(request,root+'/sync')).toMatchObject({connected:true,repositoryId:21,gitlab:null});
+});

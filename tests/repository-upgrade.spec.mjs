@@ -2,7 +2,8 @@ import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {startApp,stop} from './runtime-app.mjs';
 
-test('单仓库升级并再次启动后旧书签、审批、在办任务及冻结报告均可核实',async({browser},info)=>{
+const setup=process.env.DELIVERY_PREVIOUS_JAR?'单仓库升级':'单仓库重启';
+test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告均可核实',async({browser},info)=>{
   test.setTimeout(120000);
   const baseURL='http://127.0.0.1:18189', repo='delivery/upgrade-'+randomUUID();
   const env={DELIVERY_JDBC_URL:'jdbc:h2:file:'+info.outputPath('upgrade')+';MODE=PostgreSQL;WRITE_DELAY=0',
@@ -46,14 +47,19 @@ test('单仓库升级并再次启动后旧书签、审批、在办任务及冻�
       await post('/api/account-session',owner);
       await expect.poll(async()=>(await get(root+'/connection')).repositoryId).toBeGreaterThan(0);
       expect(await get(root+'/tasks')).toHaveLength(2);
+      expect((await get(root+'/connection')).legacyConnection).toBe(true);
       expect((await get(citation.href)).document).toEqual(original);
       await page.goto('/projects.html?'+new URLSearchParams({project:id,conversation:chat.id,evidence:citation.href.split('/').at(-1)}));
       await expect(page.locator('blockquote')).toContainText('重试 5 次');
       expect(await get(root+'/tasks/'+done.id)).toMatchObject({completed:true,snapshots:frozen.snapshots});
       const current=await get(root+'/tasks/'+active.id);
-      expect(current).toMatchObject({owner:owner.account,completed:false});
+      expect(current).toMatchObject({owner:owner.account,status:'IN_PROGRESS',target:{repository:repo,issue:17,mr:8}});
       expect(current.snapshots.at(-1).sha).toBe('d'.repeat(40));
     }
+    const other=await post('/api/projects',{name:'同仓库其他项目'});
+    const second='/api/projects/'+other.id;
+    await post(second+'/repository',{repository:repo});
+    expect(await post(second+'/sync',{})).toMatchObject({connected:false,legacyConnection:false});
     await post('/api/account-session',guest);
     await post(root+'/accept',{});
     expect((await api.get(citation.href)).status()).toBe(404);

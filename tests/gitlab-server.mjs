@@ -12,13 +12,18 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
-const replaced=new Set();
+const replaced=new Set(), hiddenMrs=new Set();
 const repositories=new Map([['team/pay',21],['team/collab',12]]);
 const slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
   if(url.pathname==='/health') return send({});
+  if(url.pathname==='/hide-mr') {
+    const token=url.searchParams.get('token');
+    if(req.method==='DELETE') hiddenMrs.delete(token); else hiddenMrs.add(token);
+    return send({});
+  }
   if(url.pathname==='/replace') {replaced.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/deny' && req.method==='POST') {denied.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
@@ -55,6 +60,7 @@ createServer(async(req,res)=>{
     await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
+  if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
   if(!token || denied.has(token)) return send({},403);
   if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
     readingIssues.add(token);

@@ -64,11 +64,11 @@ class ProjectEvidence {
         if(pinned==null || pinned.repository().equals("shared")) docs.addAll(library.readable(project,at,pinned));
         if(pinned==null || pinned.repository().equals("personal")) docs.addAll(library.personal(account,at,pinned));
         if(pinned!=null && local(pinned)) return new Sources(docs,false);
-        var access=sync.access(project,account);
-        if(access==null || !sync.status(project,account).connected()) return new Sources(docs,false);
-        String root=GitLab.project(access.repository());
+        RepositorySync.Access access=null;
         try {
-            if(sync.git.optional(access.token(),root).isNull()) {sync.unavailable(project,account,access);return new Sources(docs,false);}
+            access=sync.access(project,account);
+            if(access==null || !sync.status(project,account).connected()) return new Sources(docs,false);
+            String root=GitLab.project(access.repository());
             var remote=new ArrayList<Document>();
             if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path()));
             if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
@@ -80,7 +80,7 @@ class ProjectEvidence {
             return new Sources(docs,true,roots);
         } catch(ResponseStatusException e) {
             if(e.getStatusCode()==NOT_FOUND) throw e;
-            sync.unavailable(project,account,access);
+            if(access!=null) sync.unavailable(project,account,access);
             return new Sources(docs,false);
         }
     }

@@ -45,7 +45,8 @@ class GitLabOAuth {
         if(!settings.enabled()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600));
         var challenge=MessageDigest.getInstance("SHA-256").digest(pending.verifier.getBytes(StandardCharsets.US_ASCII));
-        request.getSession(false).setAttribute(KEY,pending);
+        var session=request.getSession(false);
+        synchronized(session) {session.setAttribute(KEY,pending);}
         return Map.of("url",sync.git.host+"/oauth/authorize?"+clientParameters()+
             "&response_type=code&scope=read_api&state="+pending.state+
             "&code_challenge_method=S256&code_challenge="+BASE64.encodeToString(challenge));
@@ -56,7 +57,7 @@ class GitLabOAuth {
         synchronized(session) {
             if(!(session.getAttribute(KEY) instanceof Pending pending) || !pending.state.equals(state) ||
                 !pending.account.equals(account)) throw new ResponseStatusException(BAD_REQUEST);
-            session.removeAttribute(KEY);
+            session.setAttribute(KEY,pending.state);
             if(!pending.expires.isAfter(Instant.now())) throw new ResponseStatusException(BAD_REQUEST);
             return pending;
         }
@@ -101,12 +102,18 @@ class GitLabOAuth {
         long now=Instant.now().getEpochSecond();
         Long expiry=grant.hasNonNull("expires_in")?grant.path("created_at").asLong(now)+grant.get("expires_in").asLong():null;
         if(expiry!=null && expiry<=now) throw new ResponseStatusException(BAD_GATEWAY);
+        var session=request.getSession(false);
+        if(session==null) throw new ResponseStatusException(UNAUTHORIZED);
         data.tx.executeWithoutResult(tx->{
-            if(!account.equals(Accounts.current(request)) || !pending.expires.isAfter(Instant.now()))
-                throw new ResponseStatusException(UNAUTHORIZED);
             if(data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
                     String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
             data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
+            sync.verifyReplacement(project,account,value);
+            synchronized(session) {
+                if(!account.equals(Accounts.current(request)) || !pending.expires.isAfter(Instant.now()) ||
+                   !pending.state.equals(session.getAttribute(KEY))) throw new ResponseStatusException(UNAUTHORIZED);
+                session.removeAttribute(KEY);
+            }
             // Both uniqueness constraints apply even when callbacks arrive on different servers.
             if(data.db.update("""
                 update delivery_gitlab_binding set username=?,credential=?,refresh_credential=?,expires_at=?

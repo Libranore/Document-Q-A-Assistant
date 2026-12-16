@@ -14,7 +14,7 @@ async function api(url, method='GET', data) {
   return result;
 }
 function fail(error) {
-  $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
+  $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。请重新打开并核对最新内容。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
   if(error.runId) $('error').textContent+=' 运行标识 '+error.runId;
 }
 function handle(element,event,action) {
@@ -172,7 +172,7 @@ async function connection() {
   $('authorize').hidden=!state.oauthConfigured;
   $('authorize').textContent=state.gitlab?'重新授权 GitLab':'连接 GitLab';
   const message={cancelled:'已取消授权。',conflict:'账号已有其他绑定，请核对 GitLab 身份。',failed:'授权失败，请重新连接。'}[params.get('oauth')];
-  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username:'',message].filter(Boolean).join(' · ');
+  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username:'',state.legacyConnection?'本项目使用项目级令牌':'',message].filter(Boolean).join(' · ');
   $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+(state.connected?'已连接':'未连接或同步失败')+
     ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
   $('disconnect').hidden=!state.lastSuccess && !state.connected; $('connect').hidden=!state.associated || !!state.gitlab; $('sync').hidden=!state.associated;

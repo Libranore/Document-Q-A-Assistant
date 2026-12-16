@@ -16,11 +16,10 @@ import static local.workspace.delivery.TaskInvestigation.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 @RequestMapping("/api/projects/{project}/tasks")
 class DeliveryTasks {
-    record Create(int issue,int mr,String environment,String sha,String configuration) {}
+    record TaskInput(int issue,int mr,String environment,String sha,String configuration,int version) {}
     record Confirmation(int revision,String sha) {}
     record Transfer(String account) {}
     enum Status { DRAFT, IN_PROGRESS, COMPLETED }
-    record Edit(int version,int mr,String environment,String sha,String configuration) {}
     record Start(int version) {}
     record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha) {
         Status status() {return state(completed,draftVersion);}
@@ -148,16 +147,17 @@ class DeliveryTasks {
             throw new ResponseStatusException(BAD_REQUEST);
     }
     private View savedDraft(String project,String id,String account) {
-        var view=report(project,task(project,id),account,false,null);
-        if(view.target==null) throw new ResponseStatusException(NOT_FOUND);
+        var draft=task(project,id);
+        var view=report(project,draft,account,false,null);
+        if(view.target==null || view.target.mr()!=draft.target.mr()) throw new ResponseStatusException(NOT_FOUND);
         return view;
     }
     @PostMapping("/drafts")
-    View draft(@PathVariable String project,@RequestBody Create input,HttpServletRequest request) {
+    View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
         validate(input.issue,input.mr,input.sha);
-        return data.tx.execute(tx->{
+        return runs.execute("draft",response,()->data.tx.execute(tx->{
             var access=sync.access(project,account);
             if(access==null) throw new ResponseStatusException(CONFLICT);
             String id=UUID.randomUUID().toString();
@@ -168,13 +168,13 @@ class DeliveryTasks {
                 field(input.configuration),input.sha);
             event(id,"创建草稿",account,account);
             return savedDraft(project,id,account);
-        });
+        }));
     }
     @PutMapping("/{id}/draft")
-    View edit(@PathVariable String project,@PathVariable String id,@RequestBody Edit input,HttpServletRequest request) {
+    View edit(@PathVariable String project,@PathVariable String id,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return data.tx.execute(tx->{
+        return runs.execute("edit-draft",response,()->data.tx.execute(tx->{
             var task=task(project,id);
             task.requireDraft(account,input.version);
             validate(task.target.issue(),input.mr,input.sha);
@@ -184,7 +184,7 @@ class DeliveryTasks {
                 """,input.mr,field(input.environment),field(input.configuration),input.sha,id);
             event(id,"修改草稿",account,account);
             return savedDraft(project,id,account);
-        });
+        }));
     }
     @PostMapping("/{id}/start")
     View start(@PathVariable String project,@PathVariable String id,@RequestBody Start input,
@@ -201,7 +201,7 @@ class DeliveryTasks {
             return report(project,task(project,id),account,true,draft.sha);
         }));
     }
-    @PostMapping View create(@PathVariable String project,@RequestBody Create input,HttpServletRequest request,HttpServletResponse response) {
+    @PostMapping View create(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
         if(input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120 || (input.configuration!=null && input.configuration.length()>120))
@@ -266,11 +266,14 @@ class DeliveryTasks {
         var reader=new Reader(project,account,access!=null && access.repository().equals(t.repository())?access:null);
         var issue=reader.read(issuePath(t));
         var merge=t.mr()==0?null:reader.read(GitLab.mr(t.repository(),t.mr()));
-        boolean visible=issue!=null && issue.path("iid").asInt()==t.issue() &&
-            (t.mr()==0 || merge!=null && merge.path("iid").asInt()==t.mr());
+        boolean readableIssue=issue!=null && issue.path("iid").asInt()==t.issue();
+        boolean visible=readableIssue && (t.mr()==0 || merge!=null && merge.path("iid").asInt()==t.mr());
         if(task.status()==Status.DRAFT) {
+            Target editable=visible?t:null;
+            if(!visible && readableIssue && task.owner.equals(account))
+                editable=new Target(t.repository(),t.issue(),0,t.environment(),t.configuration());
             return new View(task.id,task.creator,task.owner,false,false,false,"",events(task.id),List.of(),
-                Status.DRAFT,visible?t:null,task.draftVersion,visible?task.sha:null);
+                Status.DRAFT,editable,task.draftVersion,visible?task.sha:null);
         }
         var stored=new ArrayList<>(data.db.query("select revision,recorded,report from delivery_task_snapshot where task=? order by revision",
             (r,i)->new Stored(r.getInt(1),r.getString(2),sync.decode(r.getString(3),new TypeReference<Report>(){})),task.id));

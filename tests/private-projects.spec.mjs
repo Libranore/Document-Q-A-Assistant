@@ -79,6 +79,7 @@ test('成员查看自己的连接状态，连接失败时保留上次成功时�
 test('同路径的新仓库不能接管原审批记录或连接',async({request})=>{
   await post(request,'/api/accounts',credentials('pinned'));
   const root=projectApi+'/'+(await post(request,projectApi,{name:'固定来源'})).id;
+  await post(request,root+'/repository',{repository:'team/typo'});
   const {hookSecret}=await post(request,root+'/repository',{repository:'team/pay'});
   const token=randomUUID();
   const original=await post(request,root+'/connection',{token});

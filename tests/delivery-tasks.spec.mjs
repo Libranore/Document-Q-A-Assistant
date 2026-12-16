@@ -71,6 +71,13 @@ test('草稿可重开修改，旧页面和重复确认不能改动已锁定的�
   expect(await get()).toMatchObject({snapshots:[],target:{mr:8,environment:'production'}});
   expect((await request.get(url).then(r=>r.json())).target).toBeNull();
   expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
+  const hide='http://127.0.0.1:18173/hide-mr?token=full-'+f.repo;
+  await api.post(hide);
+  await f.open();
+  await expect(panel.getByLabel('代码 MR')).toHaveValue('');
+  await expect(panel.getByRole('button',{name:'确认并开始核对'})).toBeDisabled();
+  await api.delete(hide);
+  await f.open();
   await f.stage('passed');
   await panel.getByRole('button',{name:'确认并开始核对'}).click();
   await expect(panel).toContainText('进行中',{timeout:15000});
@@ -85,6 +92,23 @@ test('草稿可重开修改，旧页面和重复确认不能改动已锁定的�
   expect((await edit()).status()).toBe(409);
   expect((await start()).status()).toBe(409);
   expect((await get()).target).toEqual(active.target);
+});
+test('并发开始只有一次成功，锁定清单仍可补测和跟踪新提交',async({page})=>{
+  const f=await fixture(page,'reviewed-draft'),api=page.request;
+  const draft=await post(api,f.root+'/tasks/drafts',{issue:17,mr:8,environment:'production'});
+  const url=f.root+'/tasks/'+draft.id;
+  const start=()=>api.post(url+'/start',{data:{version:draft.draftVersion}});
+  const responses=await Promise.all([start(),start()]);
+  expect(responses.map(r=>r.status()).sort()).toEqual([200,409]);
+  const active=await responses.find(r=>r.ok()).json();
+  expect(active.snapshots.at(-1).items[0].test).toBe('待测试');
+  await f.stage('passed');
+  expect((await (await api.get(url)).json()).canComplete).toBe(true);
+  await f.stage('new');
+  const updated=await (await api.get(url)).json();
+  expect(updated.target).toEqual(active.target);
+  expect(updated.snapshots.at(-1).sha).toBe('d'.repeat(40));
+  expect(updated.history.filter(e=>e.action==='开始核对')).toHaveLength(1);
 });
 test('各项独立移交，未批准和依赖未决不阻塞代码核对',async({page})=>{
   const f=await fixture(page,'mixed');

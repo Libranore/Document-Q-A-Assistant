@@ -21,22 +21,26 @@ import static local.workspace.delivery.GitLabTimeline.*;
 class RepositorySync {
     record Identity(long id,String username) {}
     record Connection(String repository,Long repositoryId,boolean connected,String lastSuccess,
-                      Identity gitlab,boolean oauthConfigured,boolean associated) {}
+                      Identity gitlab,boolean oauthConfigured,boolean associated,boolean legacyConnection) {}
     record Link(String repository) {}
     record Credential(String token) {}
     record Access(String repository,GitLab.Token token,String generation) {}
     private final DeliveryDatabase data;
     private final OAuthSettings settings;
+    private final Map<String,Long> legacyIds;
     private final PrivateProjects projects;
     final GitLab git;
     private final GitLabTimeline timeline;
     private final IssueEvidence issues;
     private final MemberTokens tokens;
     private final ObjectMapper json;
-    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings) {
+    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings,
+            @org.springframework.beans.factory.annotation.Value("${delivery.legacy-repository-ids:}") String legacy) {
+        this.json=json;
+        legacyIds=legacy.isBlank()?Map.of():decode(legacy,new TypeReference<Map<String,Long>>(){});
         this.settings=settings;
         this.issues=issues;
-        this.data=data; this.projects=projects; this.git=git; this.tokens=tokens; this.json=json;
+        this.data=data; this.projects=projects; this.git=git; this.tokens=tokens;
         timeline=new GitLabTimeline(git);
     }
     String encode(Object value) {
@@ -52,13 +56,10 @@ class RepositorySync {
         if(repo==null || repo.length()>500 || !repo.matches("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+") ||
             Arrays.stream(repo.split("/")).anyMatch(s->s.equals(".") || s.equals(".."))) throw new ResponseStatusException(BAD_REQUEST);
         return data.tx.execute(status->{
-            String old=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
-            if(old!=null && !repo.equals(old)) throw new ResponseStatusException(CONFLICT);
-            if(old==null) {
-                data.db.update("delete from delivery_connection where project=?",id);
-                data.db.update("delete from delivery_hook where project=?",id);
-                data.db.update("delete from delivery_business where project=?",id);
-                data.db.update("delete from delivery_dirty_mr where project=?",id);
+            var current=data.db.queryForMap("select repository,repository_id,gitlab_host from delivery_project where id=? for update",id);
+            if(!repo.equals(current.get("repository"))) {
+                if(current.get("repository")!=null && (current.get("repository_id")!=null || current.get("gitlab_host")==null))
+                    throw new ResponseStatusException(CONFLICT);
                 data.db.update("update delivery_project set repository=?,hook_secret=?,gitlab_host=? where id=?",repo,UUID.randomUUID().toString(),git.host,id);
             }
             return Map.of("repository",repo,"hookSecret",data.db.queryForObject("select hook_secret from delivery_project where id=?",String.class,id));
@@ -66,18 +67,24 @@ class RepositorySync {
     }
     @GetMapping("/connection") Connection status(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account);
+        var state=status(id,account);
+        if(!state.connected()) return state;
+        try {access(id,account);}
+        catch(ResponseStatusException e) {
+            if(!e.getStatusCode().is5xxServerError()) throw e;
+        }
         return status(id,account);
     }
     Connection status(String id,String account) {
         return data.db.queryForObject("""
-            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator
+            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth
             from delivery_project p left join delivery_connection c on p.id=c.project and c.account=?
             left join delivery_gitlab_binding b on b.account=? and b.instance=? where p.id=?
             """,(r,i)->{
                 boolean visible=r.getBoolean(2) || account.equals(r.getString(7));
                 var identity=r.getObject(5)==null?null:new Identity(r.getLong(5),r.getString(6));
                 return new Connection(visible?r.getString(1):null,visible?r.getObject(4,Long.class):null,
-                    r.getBoolean(2),r.getString(3),identity,settings.enabled(),r.getString(1)!=null);
+                    r.getBoolean(2),r.getString(3),identity,settings.enabled(),r.getString(1)!=null,Boolean.FALSE.equals(r.getObject(8)));
             },account,account,git.host,id);
     }
     @PostMapping(value="/connection",consumes="application/json")
@@ -114,7 +121,17 @@ class RepositorySync {
         return status(id,account);
     }
     void unavailable(String id,String account,Access access) {
-        data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,access.generation);
+        unavailable(id,account,access.generation);
+    }
+    private void unavailable(String id,String account,String generation) {
+        data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,generation);
+    }
+    void verifyReplacement(String project,String account,String value) {
+        var previous=data.db.queryForList("""
+            select p.repository from delivery_project p join delivery_connection c on c.project=p.id
+            where p.id=? and c.account=? and c.oauth=false
+            """,String.class,project,account);
+        if(!previous.isEmpty()) verify(project,previous.get(0),value,true);
     }
     private GitLab.Token verify(String id,String repository,String value,boolean oauth) {
         var row=data.db.queryForMap("select gitlab_host,repository_id from delivery_project where id=?",id);
@@ -139,6 +156,10 @@ class RepositorySync {
     // Old installations stored no project ID. Check archived GitLab objects before first pin.
     private void verifyLegacy(String id,GitLab.Token token) {
         String path=token.repository();
+        if(legacyIds.containsKey(id)) {
+            if(!Objects.equals(legacyIds.get(id),token.id())) throw new ResponseStatusException(CONFLICT);
+            return;
+        }
         var tickets=data.db.queryForList("select distinct iid,object_id from delivery_issue_version where project=? and repository=?",id,path);
         for(var ticket:tickets) {
             var issue=git.optional(token,GitLab.project(path)+"/issues/"+ticket.get("iid"));
@@ -147,18 +168,19 @@ class RepositorySync {
             return;
         }
         if(!tickets.isEmpty()) throw new ResponseStatusException(CONFLICT);
-        for(String payload:data.db.queryForList("select versions from delivery_history where project=?",String.class,id)) {
-            for(var version:decode(payload,new TypeReference<List<Version>>(){})) {
-                var file=git.optional(token,GitLab.file(path,version.path(),version.sha()));
-                if(!file.path("blob_id").asText().equals(version.blob())) throw new ResponseStatusException(CONFLICT);
+        // A mirror can share every SHA and blob. GitLab note IDs, like issue IDs, belong to the instance.
+        for(String payload:data.db.queryForList("select reviews from delivery_history where project=?",String.class,id)) {
+            for(var review:decode(payload,new TypeReference<List<Review>>(){})) {
+                if(review.note().isEmpty()) continue;
+                var note=git.optional(token,GitLab.mr(path,review.mr())+"/notes/"+review.note());
+                if(note.isNull()) continue;
+                if(!review.note().equals(note.path("id").asText()) ||
+                    !review.at().equals(Instant.parse(note.required("created_at").asText())))
+                    throw new ResponseStatusException(CONFLICT);
                 return;
             }
         }
-        for(var task:data.db.queryForList("select mr,target_sha from delivery_task where project=? and repository=? and target_sha is not null",id,path)) {
-            var revisions=git.list(token,GitLab.mr(path,(Integer)task.get("mr"))+"/versions");
-            if(revisions.stream().noneMatch(v->v.path("head_commit_sha").asText().equals(task.get("target_sha"))))
-                throw new ResponseStatusException(CONFLICT);
-        }
+        throw new ResponseStatusException(CONFLICT,"旧关联缺少可核实的 GitLab 标识");
     }
     Access access(String id,String account) {
         projects.require(id,account);
@@ -179,7 +201,8 @@ class RepositorySync {
             var token=verify(id,repository,tokens.open(scope,(String)row.get(oauth?"personal":"credential")),oauth);
             return new Access(repository,token,generation);
         } catch(ResponseStatusException e) {
-            data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,generation);
+            unavailable(id,account,generation);
+            if(e.getStatusCode().is5xxServerError()) throw e;
             return null;
         }
     }
@@ -198,8 +221,13 @@ class RepositorySync {
         return reconcile(id,account,null,true);
     }
     private boolean reconcile(String id,String account,Integer changedMr,boolean propagateToolErrors) {
-        var access=access(id,account);
-        if(access==null) return true;
+        Access access;
+        try {access=access(id,account);}
+        catch(ResponseStatusException e) {
+            if(propagateToolErrors) throw e;
+            return false;
+        }
+        if(access==null) return false;
         try {
             // Network reads run outside the transaction. A newer sync or a relink invalidates this snapshot.
             var tickets=changedMr==null && !propagateToolErrors?issues.load(access):List.<IssueEvidence.Version>of();
@@ -225,7 +253,7 @@ class RepositorySync {
                 return true;
             }));
         } catch(RuntimeException e) {
-            data.db.update("update delivery_connection set healthy=false where project=? and account=? and generation=?",id,account,access.generation);
+            unavailable(id,account,access.generation);
             if(propagateToolErrors && e instanceof ResponseStatusException failure && failure.getStatusCode().is5xxServerError()) throw failure;
             return false;
         }
