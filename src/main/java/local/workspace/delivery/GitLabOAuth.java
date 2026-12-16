@@ -29,7 +29,7 @@ class GitLabOAuth {
     GitLabOAuth(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,MemberTokens tokens,OAuthSettings settings) {
         this.data=data; this.projects=projects; this.sync=sync; this.tokens=tokens; this.settings=settings;
     }
-    private record Pending(String project,String account,String state,String verifier,Instant expires) {}
+    private record Pending(String project,String account,String state,String verifier,Instant expires,boolean migrate) {}
     private static String nonce() {
         byte[] bytes=new byte[32];
         RANDOM.nextBytes(bytes);
@@ -43,11 +43,12 @@ class GitLabOAuth {
         return sync.authorization(Accounts.current(request));
     }
     @PostMapping(value={"/api/gitlab/authorize","/api/projects/{project}/gitlab/authorize"},consumes="application/json")
-    Map<String,String> authorize(@PathVariable(required=false) String project,HttpServletRequest request) throws NoSuchAlgorithmException {
+    Map<String,String> authorize(@PathVariable(required=false) String project,@RequestParam(defaultValue="false") boolean migrate,
+                                 HttpServletRequest request) throws NoSuchAlgorithmException {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
         if(!settings.enabled()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
-        var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600));
+        var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600),migrate);
         var challenge=MessageDigest.getInstance("SHA-256").digest(pending.verifier.getBytes(StandardCharsets.US_ASCII));
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending);}
@@ -93,11 +94,12 @@ class GitLabOAuth {
     }
     @PostMapping(value={"/api/gitlab/token","/api/projects/{project}/gitlab/token"},consumes="application/json")
     RepositorySync.Authorization manual(@PathVariable(required=false) String project,@RequestBody RepositorySync.Credential input,
+                                         @RequestParam(defaultValue="false") boolean migrate,
                                          HttpServletRequest request) {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
         var token=input.personalToken();
-        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600));
+        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600),migrate);
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending.state);}
         try {
@@ -133,7 +135,8 @@ class GitLabOAuth {
             if(project!=null && data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
                     String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
             data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
-            if(project!=null) sync.verifyReplacement(project,account,token);
+            // Explicit migration accepts the verified identity even if it cannot read the old repository.
+            if(project!=null && !pending.migrate) sync.verifyReplacement(project,account,token);
             synchronized(session) {
                 if(!account.equals(Accounts.current(request)) || !pending.expires.isAfter(Instant.now()) ||
                    !pending.state.equals(session.getAttribute(KEY))) throw new ResponseStatusException(UNAUTHORIZED);

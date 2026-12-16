@@ -3,7 +3,7 @@ const node = (tag,text) => Object.assign(document.createElement(tag),{textConten
 const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
-let account;
+let account, migrating=false;
 async function api(url, method='GET', data) {
   const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
@@ -170,17 +170,22 @@ function renderDoc(doc) {
   if(!doc.reviews.length) block.append(node('p','未查到该版本在查询时点的可读审批记录。'));
   return block;
 }
+function grantUrl(action) {
+  return (id?path:'/api')+'/gitlab/'+action+(migrating?'?migrate=true':'');
+}
 handle($('authorize'),'click',async()=>{
-  const {url}=await api((id?path:'/api')+'/gitlab/authorize','POST',{});
+  const {url}=await api(grantUrl('authorize'),'POST',{});
   location.assign(url);
 });
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');
   $('authorize').hidden=!state.oauthConfigured;
   const manual=state.method==='TOKEN';
-  $('authorize').textContent=manual?'改用 OAuth':state.gitlab?'重新授权 GitLab':'连接 GitLab';
+  migrating=!!state.legacyConnection;
+  $('connect').querySelector('button').textContent=migrating?'迁移到个人令牌':'使用个人令牌';
+  $('authorize').textContent=migrating?'迁移到 OAuth':manual?'改用 OAuth':state.gitlab?'重新授权 GitLab':'连接 GitLab';
   const message={cancelled:'已取消授权。',conflict:'账号已有其他绑定，请核对 GitLab 身份。',failed:'授权失败，请重新连接。'}[params.get('oauth')];
-  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username+(manual?' · 个人令牌':' · OAuth 2.0'):'尚未绑定 GitLab',state.legacyConnection?'本项目使用项目级令牌':'',message].filter(Boolean).join(' · ');
+  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username+(manual?' · 个人令牌':' · OAuth 2.0'):'尚未绑定 GitLab',migrating?'本项目使用旧令牌。迁移成功后仅按个人授权读取，未迁移的项目仍使用各自的旧令牌。':'',message].filter(Boolean).join(' · ');
   if(!id) return;
   const connectionLabel=state.paused?'已断开本项目连接，可在此重新授权':state.connected?'已连接':'未连接或同步失败';
   $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+connectionLabel+
@@ -198,7 +203,7 @@ form('connect',async(data,submitter)=>{
   $('connect').reset();
   submitter.disabled=true;
   try {
-    await api((id?path:'/api')+'/gitlab/token','POST',data);
+    await api(grantUrl('token'),'POST',data);
     $('advanced').open=false;
     params.delete('oauth');
     await connection();

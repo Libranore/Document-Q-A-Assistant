@@ -192,3 +192,53 @@ test('无权读取原仓库的 OAuth 身份不能覆盖项目旧连接',async({r
   await post(request,root+'/gitlab/token',{token:'pat-604'});
   expect(await post(request,root+'/sync')).toMatchObject({connected:true,paused:false,gitlab:{id:604}});
 });
+
+const gitlab='http://127.0.0.1:18173';
+const get=async(api,url)=>(await api.get(url)).json();
+test('逐项目迁移旧令牌，取消和冲突保留原连接，迁移后不再补读',async({page})=>{
+  const api=page.request,{id,root}=await project(api);
+  const other=(await post(api,'/api/projects',{name:'旧项目二'})).id,second='/api/projects/'+other;
+  await post(api,second+'/repository',{repository:'team/pay'});
+  for(const project of [root,second]) {
+    expect(await post(api,project+'/connection',{token:randomUUID()})).toMatchObject({connected:true,gitlab:null,legacyConnection:true});
+  }
+  const original=await post(api,root+'/questions',{question:'支付失败后重试几次？'});
+  const href=original.citations.find(c=>c.path==='Spec.md').href, evidence=await get(api,href);
+  const fresh='/api/projects/'+(await post(api,'/api/projects',{name:'新加入'})).id;
+  await post(api,fresh+'/repository',{repository:'team/pay'});
+  expect(await post(api,fresh+'/sync')).toMatchObject({connected:false,gitlab:null});
+  await page.goto('/projects.html?project='+id);
+  const migrate=page.getByRole('button',{name:'迁移到 OAuth'});
+  await migrate.click({timeout:4000});
+  await page.waitForURL(/oauth\/authorize/);
+  const cancel=new URL(await page.getByRole('link',{name:'同意授权'}).getAttribute('href'));
+  cancel.searchParams.delete('code');
+  cancel.searchParams.set('error','access_denied');
+  await page.goto(cancel.href);
+  await expect(page.locator('#oauthState')).toContainText('已取消授权');
+  expect(await post(api,root+'/sync')).toMatchObject({connected:true,legacyConnection:true});
+  await migrate.click();
+  await page.waitForURL(/oauth\/authorize/);
+  await page.goto(page.url()+'&test_user=705');
+  await page.getByRole('link',{name:'同意授权'}).click();
+  await expect(page.locator('#oauthState')).toContainText('@reader705');
+  expect(await get(api,href)).toEqual(evidence);
+  expect(await post(api,second+'/sync')).toMatchObject({connected:true,legacyConnection:true});
+  await page.goto('/projects.html?project='+other);
+  await page.locator('#advanced summary').click();
+  const submit=async token=>{
+    await page.getByLabel('个人只读令牌').fill(token);
+    await page.getByRole('button',{name:'迁移到个人令牌'}).click();
+  };
+  await submit('pat-706');
+  await expect(page.getByRole('alert')).toContainText('绑定冲突');
+  expect(await post(api,second+'/sync')).toMatchObject({connected:true,legacyConnection:true});
+  await submit('pat-705');
+  await expect(page.locator('#oauthState')).toContainText('已绑定 @reader705 · 个人令牌');
+  await api.post(gitlab+'/deny?token=pat-705');
+  for(const project of [root,second]) {
+    expect(await post(api,project+'/sync')).toMatchObject({connected:false,legacyConnection:false});
+    expect((await get(api,project+'/search?q=重试')).hits).toEqual([]);
+  }
+  expect((await api.get(href)).status()).toBe(404);
+});
