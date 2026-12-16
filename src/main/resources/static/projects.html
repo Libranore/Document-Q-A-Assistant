@@ -12,9 +12,13 @@
 <section id="home" hidden><form id="create"><label>项目名称 <input name="name" required maxlength="120"></label><button>创建项目</button></form><ul id="list"></ul></section>
 <section id="project" hidden><section id="owner" hidden><h2>项目成员</h2><ul id="members"></ul>
 <form id="invite"><label>受邀账号 <input name="account" required></label><button>邀请成员</button></form></section>
-<section id="repository"><h2>GitLab 仓库</h2><div id="binding"><p id="oauthState" role="status"></p><button id="authorize" hidden>连接 GitLab</button></div><p id="connectionState"></p>
+<section id="repository"><h2>GitLab 仓库</h2><div id="binding"><p id="oauthState" role="status"></p><button id="authorize" hidden>连接 GitLab</button>
+<details id="advanced"><summary>高级选项 · 个人访问令牌</summary>
+<p>请使用本人拥有 read_api 权限的只读令牌。切换后，所有使用个人授权的项目都会改用新凭据。</p>
+<form id="connect" autocomplete="off"><label>个人只读令牌 <input name="token" type="password" maxlength="2048" autocomplete="off" required></label><button>使用个人令牌</button></form>
+</details></div><p id="connectionState"></p>
 <form id="link" hidden><label>仓库路径 <input name="repository" placeholder="group/project" required></label><button>关联仓库</button></form>
-<p id="hook" hidden></p><form id="connect" hidden><label>个人只读令牌 <input name="token" type="password" autocomplete="off" required></label><button>连接我的 GitLab</button></form>
+<p id="hook" hidden></p>
 <button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>
 <section><h2>交付任务</h2><form id="newTask">
 <label>交付票据 <input type="number" min="1" name="issue" required></label>

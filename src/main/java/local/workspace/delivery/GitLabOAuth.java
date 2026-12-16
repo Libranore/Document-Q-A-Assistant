@@ -91,6 +91,40 @@ class GitLabOAuth {
         return ResponseEntity.status(SEE_OTHER).location(URI.create(path)).header("Cache-Control","no-store")
             .header("Referrer-Policy","no-referrer").build();
     }
+    record ManualToken(String token) {
+        @Override public String toString() {return "[redacted]";}
+    }
+    @PostMapping(value={"/api/gitlab/token","/api/projects/{project}/gitlab/token"},consumes="application/json")
+    RepositorySync.Authorization manual(@PathVariable(required=false) String project,@RequestBody ManualToken input,
+                                         HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(project!=null) projects.require(project,account);
+        if(input.token==null || !input.token.matches("[!-~]{1,2048}")) throw new ResponseStatusException(BAD_REQUEST);
+        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600));
+        var session=request.getSession(false);
+        synchronized(session) {session.setAttribute(KEY,pending.state);}
+        try {
+            save(pending,new GitLab.Token(input.token,false,null,0),null,null,request);
+        } catch(DuplicateKeyException e) {
+            throw new ResponseStatusException(CONFLICT);
+        }
+        if(project!=null) sync.reconcile(project,account);
+        return sync.authorization(account);
+    }
+    private void verifyReadOnly(GitLab.Token token,long id) {
+        var info=sync.git.get(token,"/personal_access_tokens/self");
+        var scopes=info.path("scopes");
+        if(!info.path("active").asBoolean() || info.path("revoked").asBoolean(true) ||
+           info.path("user_id").asLong()!=id || !scopes.isArray())
+            throw new ResponseStatusException(FORBIDDEN);
+        boolean readApi=false;
+        for(var scope:scopes) {
+            if(!Set.of("read_api","read_user","read_repository","read_registry").contains(scope.asText()))
+                throw new ResponseStatusException(FORBIDDEN);
+            if("read_api".equals(scope.asText())) readApi=true;
+        }
+        if(!readApi) throw new ResponseStatusException(FORBIDDEN);
+    }
     private void bind(Pending pending,String code,HttpServletRequest request) {
         var git=sync.git;
         var grant=git.exchange(clientParameters()+"&grant_type=authorization_code&code="+encode(code)+
@@ -98,23 +132,30 @@ class GitLabOAuth {
         String value=grant.path("access_token").asText("");
         if(!value.matches("[!-~]{1,2048}") || !"read_api".equals(grant.path("scope").asText()) ||
             !"bearer".equalsIgnoreCase(grant.path("token_type").asText())) throw new ResponseStatusException(BAD_GATEWAY);
-        var user=git.get(new GitLab.Token(value,true,null,0),"/user");
-        long id=user.path("id").asLong();
-        String name=user.path("username").asText("");
-        if(id<=0 || name.isBlank()) throw new ResponseStatusException(BAD_GATEWAY);
-        String account=pending.account,project=pending.project,scope=settings.scope(account);
-        String credential=tokens.seal(scope,value);
-        String refresh=grant.hasNonNull("refresh_token")?tokens.seal(scope+"/refresh",grant.get("refresh_token").asText()):null;
         long now=Instant.now().getEpochSecond();
         Long expiry=grant.hasNonNull("expires_in")?grant.path("created_at").asLong(now)+grant.get("expires_in").asLong():null;
         if(expiry!=null && expiry<=now) throw new ResponseStatusException(BAD_GATEWAY);
+        save(pending,new GitLab.Token(value,true,null,0),grant.path("refresh_token").asText(null),expiry,request);
+    }
+    private void save(Pending pending,GitLab.Token token,String refreshToken,Long expiry,HttpServletRequest request) {
+        var git=sync.git;
+        var user=git.get(token,"/user");
+        long id=user.path("id").longValue();
+        String name=user.path("username").textValue();
+        if(!user.path("id").isIntegralNumber() || !user.path("id").canConvertToLong() || id<=0 || name==null || name.isBlank())
+            throw new ResponseStatusException(FORBIDDEN);
+        if(!token.oauth()) verifyReadOnly(token,id);
+        String method=token.oauth()?"OAUTH":"TOKEN";
+        String account=pending.account,project=pending.project,scope=settings.scope(account);
+        String credential=tokens.seal(scope,token.value());
+        String refresh=refreshToken==null?null:tokens.seal(scope+"/refresh",refreshToken);
         var session=request.getSession(false);
         if(session==null) throw new ResponseStatusException(UNAUTHORIZED);
         data.tx.executeWithoutResult(tx->{
             if(project!=null && data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
                     String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
             data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
-            if(project!=null) sync.verifyReplacement(project,account,value);
+            if(project!=null) sync.verifyReplacement(project,account,token);
             synchronized(session) {
                 if(!account.equals(Accounts.current(request)) || !pending.expires.isAfter(Instant.now()) ||
                    !pending.state.equals(session.getAttribute(KEY))) throw new ResponseStatusException(UNAUTHORIZED);
@@ -122,13 +163,13 @@ class GitLabOAuth {
             }
             // Both uniqueness constraints apply even when callbacks arrive on different servers.
             if(data.db.update("""
-                update delivery_gitlab_binding set username=?,credential=?,refresh_credential=?,expires_at=?
+                update delivery_gitlab_binding set username=?,credential=?,refresh_credential=?,expires_at=?,method=?
                 where account=? and instance=? and user_id=?
-                """,name,credential,refresh,expiry,account,git.host,id)==0)
+                """,name,credential,refresh,expiry,method,account,git.host,id)==0)
                 data.db.update("""
-                    insert into delivery_gitlab_binding(account,instance,user_id,username,credential,refresh_credential,expires_at)
-                    values(?,?,?,?,?,?,?)
-                    """,account,git.host,id,name,credential,refresh,expiry);
+                    insert into delivery_gitlab_binding(account,instance,user_id,username,credential,refresh_credential,expires_at,method)
+                    values(?,?,?,?,?,?,?,?)
+                    """,account,git.host,id,name,credential,refresh,expiry,method);
             sync.activatePersonal(project,account);
         });
     }

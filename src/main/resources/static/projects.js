@@ -177,13 +177,14 @@ handle($('authorize'),'click',async()=>{
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');
   $('authorize').hidden=!state.oauthConfigured;
-  $('authorize').textContent=state.gitlab?'重新授权 GitLab':'连接 GitLab';
+  const manual=state.method==='TOKEN';
+  $('authorize').textContent=manual?'改用 OAuth':state.gitlab?'重新授权 GitLab':'连接 GitLab';
   const message={cancelled:'已取消授权。',conflict:'账号已有其他绑定，请核对 GitLab 身份。',failed:'授权失败，请重新连接。'}[params.get('oauth')];
-  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username:'',state.legacyConnection?'本项目使用项目级令牌':'',message].filter(Boolean).join(' · ');
+  $('oauthState').textContent=[state.gitlab?'已绑定 @'+state.gitlab.username+(manual?' · 个人令牌':' · OAuth 2.0'):'尚未绑定 GitLab',state.legacyConnection?'本项目使用项目级令牌':'',message].filter(Boolean).join(' · ');
   if(!id) return;
   $('connectionState').textContent=(state.repository || (state.associated?'仓库暂不可读':'尚未关联仓库'))+' · '+(state.connected?'已连接':'未连接或同步失败')+
     ' · 上次成功同步 '+(state.lastSuccess || '暂无')+' · '+(state.connected?'可查本人有权读取的 GitLab、个人与共享资料':'当前可查个人手册和项目共享文档');
-  $('disconnect').hidden=!state.lastSuccess && !state.connected; $('connect').hidden=!state.associated || !!state.gitlab; $('sync').hidden=!state.associated;
+  $('disconnect').hidden=!state.lastSuccess && !state.connected; $('sync').hidden=!state.associated;
 }
 form('link',async data=>{
   const linked=await api(path+'/repository','POST',data);
@@ -191,7 +192,20 @@ form('link',async data=>{
   $('hook').textContent='GitLab 合并请求 Webhook 地址 '+location.origin+path+'/gitlab-events · Secret token '+linked.hookSecret;
   await connection();
 });
-form('connect',async data=>{await api(path+'/connection','POST',data);$('connect').reset();await connection();});
+form('connect',async(data,submitter)=>{
+  $('connect').reset();
+  submitter.disabled=true;
+  try {
+    await api((id?path:'/api')+'/gitlab/token','POST',data);
+    $('advanced').open=false;
+    params.delete('oauth');
+    await connection();
+  } catch(error) {
+    if(error.status===403) $('error').textContent='无法核实 GitLab 身份或只读权限，请检查个人令牌。';
+    else if(error.status===409) $('error').textContent='绑定冲突，请使用原 GitLab 账号的个人令牌。';
+    else throw error;
+  } finally {submitter.disabled=false;}
+});
 handle($('sync'),'click',async()=>{await api(path+'/sync','POST',{});await connection();});
 
 function option(value,label) { return Object.assign(node('option',label),{value}); }

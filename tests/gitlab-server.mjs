@@ -54,8 +54,17 @@ createServer(async(req,res)=>{
     return send({access_token:'oauth-secret-'+grant.id,token_type:'Bearer',scope:'read_api',expires_in:grant.id===304?0:7200,refresh_token:'refresh-secret'});
   }
   const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+))$/);
-  if(url.pathname==='/api/v4/user') return bearer?send({id:Number(bearer[2]),username:'reader'+bearer[2]}):send({},401);
   const token=bearer?.[1] || req.headers['private-token'];
+  const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-alt)?$/);
+  if(url.pathname==='/api/v4/user') {
+    const id=Number(bearer?.[2] || pat?.[1]);
+    if(!id || denied.has(token)) return send({},401);
+    return send(pat?.[2]==='-unknown'?{username:'reader'+id}:{id,username:'reader'+id});
+  }
+  if(url.pathname==='/api/v4/personal_access_tokens/self') return pat?send({
+    user_id:Number(pat[1])+(pat[2]==='-mismatch'?1:0),active:true,revoked:false,
+    scopes:pat[2]==='-write'?['read_api','api']:['read_api']
+  }):send({},401);
   if(url.pathname.includes('/repository/files/') && slowReads.delete(token))
     await new Promise(resolve=>setTimeout(resolve,1800));
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;

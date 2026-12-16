@@ -74,7 +74,59 @@ async function callback(api,root,id) {
   return new URL(html.match(/href="([^"]+)"/)[1]);
 }
 const receive=(api,url)=>api.get(url.href,{maxRedirects:0});
+test('网页双向切换同一身份的授权方式，刷新可见且失效不回退',async({page})=>{
+  const api=page.request,{root,id}=await project(api);
+  await receive(api,await callback(api,root,603));
+  const stale=await callback(api,root,603);
+  await page.goto('/projects.html?project='+id);
+  const status=page.locator('#oauthState');
+  await expect(status).toContainText('OAuth');
+  await page.getByText('高级选项',{exact:false}).click();
+  const input=page.getByLabel('个人只读令牌');
+  await input.fill('pat-603');
+  await page.getByRole('button',{name:'使用个人令牌'}).click();
+  await expect(status).toContainText('个人令牌');
+  await expect(input).toHaveValue('');
+  expect((await receive(api,stale)).status()).toBe(400);
+  await page.reload();
+  await expect(status).toContainText('个人令牌');
+  expect(await page.content()).not.toContain('pat-603');
+  const revoke=token=>api.post('http://127.0.0.1:18173/deny',{params:{token}});
+  await revoke('pat-603');
+  expect(await post(api,root+'/sync')).toMatchObject({connected:false,method:'TOKEN'});
+  await page.getByRole('button',{name:'改用 OAuth'}).click();
+  await page.waitForURL(/\/oauth\/authorize\?/);
+  await page.goto(page.url()+'&test_user=603');
+  await page.getByRole('link',{name:'同意授权'}).click();
+  await expect(status).toContainText('OAuth');
+  await expect(page.locator('#connectionState')).toContainText('已连接');
+  await page.getByRole('link',{name:'个人中心'}).click();
+  await expect(status).toContainText('OAuth');
+  await post(api,'/api/gitlab/token',{token:'pat-603-alt'});
+  await receive(api,await callback(api,root,603));
+  await revoke('oauth-secret-603');
+  expect(await post(api,root+'/sync')).toMatchObject({connected:false,method:'OAUTH'});
+  expect((await (await api.get(root+'/search?q=重试')).json()).hits).toEqual([]);
+});
 const state=async(api,root)=>(await (await api.get(root+'/connection')).json()).gitlab;
+test('手动授权须核实只读权限和本人身份，拒绝时保留当前绑定和连接',async({page,request})=>{
+  const {root}=await project(request),other=await project(page.request);
+  const submit=token=>request.post(root+'/gitlab/token',{data:{token}});
+  const result=await submit('pat-601');
+  expect(result.status()).toBe(200);
+  expect(await result.json()).toMatchObject({gitlab:{id:601,username:'reader601'},method:'TOKEN'});
+  expect((await page.request.post(other.root+'/gitlab/token',{data:{token:'pat-601'}})).status()).toBe(409);
+  expect(await state(page.request,other.root)).toBeNull();
+  for(const token of ['bad-pat','pat-601-write','pat-601-unknown','pat-601-mismatch','pat-602']) {
+    const response=await submit(token);
+    expect([400,403,409]).toContain(response.status());
+    expect(await response.text()).not.toContain(token);
+  }
+  const current=await post(request,root+'/sync'),search=await (await request.get(root+'/search?q=重试')).json();
+  expect(current).toMatchObject({connected:true,method:'TOKEN',repositoryId:21,gitlab:{id:601}});
+  expect(search.hits.some(h=>h.path==='Spec.md')).toBeTruthy();
+  expect(JSON.stringify([current,search])).not.toContain('pat-601');
+});
 test('同一 GitLab 身份并发绑定只有一方成功，换号和重复回调不能覆盖',async({page,request})=>{
   const clients=[page.request,request];
   const roots=await Promise.all(clients.map(async api=>(await project(api)).root));

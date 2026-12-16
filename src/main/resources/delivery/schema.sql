@@ -45,6 +45,7 @@ create table if not exists delivery_gitlab_binding (
   username text not null, credential text not null, refresh_credential text, expires_at bigint,
   unique(instance,user_id)
 );
+alter table delivery_gitlab_binding add column if not exists method varchar(12) default 'OAUTH' not null;
 create table if not exists delivery_history (
   project varchar(36), account varchar(64), versions text not null, reviews text not null,
   primary key(project,account), foreign key(project,account) references delivery_connection(project,account) on delete cascade
