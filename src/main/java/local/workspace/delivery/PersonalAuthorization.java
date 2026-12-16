@@ -28,6 +28,13 @@ class PersonalAuthorization {
     long revision(String account) {
         return data.db.queryForObject("select gitlab_revision from delivery_account where account=?",Long.class,account);
     }
+    record ReadVersion(long revision,boolean expired) {}
+    ReadVersion readVersion(String account) {
+        return data.db.queryForObject("""
+            select a.gitlab_revision,b.expires_at=0 from delivery_account a
+            left join delivery_gitlab_binding b on b.account=a.account and b.instance=? where a.account=?
+            """,(r,i)->new ReadVersion(r.getLong(1),r.getBoolean(2)),git.host,account);
+    }
     void advance(String account,long expected) {
         if(data.db.update("update delivery_account set gitlab_revision=gitlab_revision+1 where account=? and gitlab_revision=?",
                 account,expected)==0) throw new ResponseStatusException(CONFLICT);
@@ -71,7 +78,13 @@ class PersonalAuthorization {
     }
     record Lease(PersonalAuthorization owner,String account,String credential) {
         void invalidate() {
-            owner.rotation.executeWithoutResult(tx->owner.expire(account,credential));
+            owner.rotation.executeWithoutResult(tx->{
+                var current=owner.binding(account,true);
+                if(current==null || !credential.equals(current.credential)) return;
+                // A paginated read can cross the expiry instant after receiving its token.
+                if(current.due()) owner.renew(account);
+                else owner.expire(account,credential);
+            });
         }
         @Override public String toString() {return "[redacted]";}
     }

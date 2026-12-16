@@ -63,6 +63,10 @@ class RepositorySync {
     @GetMapping("/connection") Connection status(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account);
         var state=initialize(id,account);
+        if(state.gitlab()!=null && !state.expired() && (state.paused() || state.legacyConnection() || !state.associated())) {
+            personal.check(account);
+            state=status(id,account);
+        }
         if(!state.connected()) return state;
         try {access(id,account);}
         catch(ResponseStatusException e) {
@@ -168,14 +172,15 @@ class RepositorySync {
         var host=row.get("gitlab_host");
         if(host!=null && !git.host.equals(host)) throw new ResponseStatusException(CONFLICT);
         var remote=git.get(credential,GitLab.project(repository));
-        long number=remote.path("id").asLong();
-        if(!remote.path("id").isIntegralNumber() || !remote.path("id").canConvertToLong() || number<=0 || !repository.equals(remote.path("path_with_namespace").asText()))
+        if(row.get("repository_id") instanceof Long pinned && pinned!=remote.path("id").asLong())
             throw new ResponseStatusException(CONFLICT);
+        var readable=git.readable(credential,remote);
+        if(readable==null) throw new ResponseStatusException(FORBIDDEN);
+        long number=readable.id();
+        if(!repository.equals(readable.path())) throw new ResponseStatusException(CONFLICT);
         var token=credential.pin(repository,number);
         if(row.get("repository_id")==null) {
             if(host==null) verifyLegacy(id,token);
-            else if(!git.get(token,GitLab.project(repository)+"/repository/tree?per_page=1").isArray())
-                throw new ResponseStatusException(FORBIDDEN);
             data.db.update("""
                 update delivery_project set gitlab_host=?,repository_id=?
                 where id=? and repository=? and repository_id is null

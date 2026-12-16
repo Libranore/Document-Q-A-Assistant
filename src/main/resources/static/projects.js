@@ -184,8 +184,13 @@ function grantUrl(action) {
 }
 handle($('authorize'),'click',async()=>{
   const {url}=await api(grantUrl('authorize'),'POST',{});
+  sessionStorage.setItem('gitlab-return','pending');
   location.assign(url);
 });
+if(sessionStorage.getItem('gitlab-return')) {
+  sessionStorage.removeItem('gitlab-return');
+  if(!params.has('oauth')) bindingChanges.postMessage('authorized');
+}
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');
   $('unbind').hidden=!state.gitlab;
@@ -245,16 +250,22 @@ form('connect',async(data,submitter)=>{
   submitter.disabled=true;
   try {
     await api(grantUrl('token'),'POST',data);
-    $('advanced').open=false;
+    bindingChanges.postMessage('authorized');
     params.delete('oauth');
-    await connection();
+    location.replace('/projects.html?'+params);
   } catch(error) {
     if(error.status===403) $('error').textContent='无法核实 GitLab 身份或只读权限，请检查个人令牌。';
     else if(error.status===409) $('error').textContent='绑定冲突，请使用原 GitLab 账号的个人令牌。';
     else throw error;
   } finally {submitter.disabled=false;}
 });
-handle($('sync'),'click',async()=>{await api(path+'/sync','POST',{});await connection();});
+handle($('sync'),'click',async()=>{
+  const state=await api(path+'/sync','POST',{});
+  if(!state.connected) {
+    if(state.expired) bindingChanges.postMessage('expired');
+    location.reload();
+  } else await connection();
+});
 
 function option(value,label) { return Object.assign(node('option',label),{value}); }
 function queryScope() {

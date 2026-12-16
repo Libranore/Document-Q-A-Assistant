@@ -12,7 +12,7 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:33,created_at:date(7),body:'unapproved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
-const replaced=new Set(), hiddenMrs=new Set(), offline=new Set();
+const hiddenTrees=new Set(), replaced=new Set(), hiddenMrs=new Set(), offline=new Set();
 const repositories=new Map([['team/pay',21],['team/collab',12],['team/frontend',31],['team/docs',32],['team/hidden',33]]);
 const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
@@ -28,6 +28,8 @@ createServer(async(req,res)=>{
     if(req.method==='DELETE') hiddenMrs.delete(token); else hiddenMrs.add(token);
     return send({});
   }
+  if(url.pathname==='/hide-tree') {hiddenTrees.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname.endsWith('/repository/tree') && hiddenTrees.has(req.headers['private-token'])) return send({},403);
   if(url.pathname==='/replace') {replaced.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/deny') {
     if(req.method==='DELETE') denied.delete(url.searchParams.get('token')); else denied.add(url.searchParams.get('token'));
@@ -57,17 +59,22 @@ createServer(async(req,res)=>{
     const q=new URLSearchParams(body),grant=grants.get(q.get('code'));
     if(q.get('grant_type')==='refresh_token') {
       if(q.get('client_id')!=='test-client' || q.get('client_secret')!=='test-client-secret' ||
-          q.get('refresh_token')!=='refresh-secret-706') return send({error:'invalid_grant'},400);
-      denied.add('oauth-secret-706');
-      return send({access_token:'oauth-secret-706-renewed',token_type:'Bearer',scope:'read_api',expires_in:7200,refresh_token:'rotated'});
+          !['refresh-secret-706','refresh-secret-709'].includes(q.get('refresh_token'))) return send({error:'invalid_grant'},400);
+      const original='oauth-secret-'+q.get('refresh_token').split('-').at(-1);
+      denied.add(original);
+      return send({access_token:original+'-renewed',token_type:'Bearer',scope:'read_api',expires_in:7200,refresh_token:'rotated'});
     }
     if(!grant || q.get('client_secret')!=='test-client-secret' || q.get('grant_type')!=='authorization_code' ||
         grant.challenge!==createHash('sha256').update(q.get('code_verifier')||'').digest('base64url')) return send({},400);
     grants.delete(q.get('code'));
-    return send({access_token:'oauth-secret-'+grant.id,token_type:'Bearer',scope:'read_api',expires_in:grant.id===304?0:[706,707].includes(grant.id)?3:7200,refresh_token:'refresh-secret-'+grant.id});
+    return send({access_token:'oauth-secret-'+grant.id,token_type:'Bearer',scope:'read_api',expires_in:grant.id===304?0:[706,707,709].includes(grant.id)?3:7200,refresh_token:'refresh-secret-'+grant.id});
   }
   const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+)(?:-renewed)?)$/);
   const token=bearer?.[1] || req.headers['private-token'];
+  if(token==='oauth-secret-709' && url.pathname.endsWith('/merge_requests')) {
+    await new Promise(resolve=>setTimeout(resolve,3100));
+    return send({},401);
+  }
   if(denied.has(token)) return send({},401);
   if(offline.has(token)) return send({},503);
   const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-fraction|-alt)?$/);
@@ -98,7 +105,7 @@ createServer(async(req,res)=>{
     readingIssues.delete(token);
     if(res.destroyed) return;
   }
-  const allowed=path=>userId===802?path==='team/frontend':path!=='team/hidden';
+  const allowed=path=>[802,803].includes(userId)?path==='team/frontend':path!=='team/hidden';
   if(url.pathname==='/api/v4/projects') return send([...repositories]
     .filter(([path])=>allowed(path) && path.startsWith('team/'))
     .map(([path_with_namespace,id])=>({id,path_with_namespace})));
@@ -108,6 +115,7 @@ createServer(async(req,res)=>{
     if(/^\d+$/.test(key)) {
       const path=[...repositories].find(([,id])=>id===Number(key))?.[0];
       if(!path || replaced.has(token)) return send({},404);
+      if(path.startsWith('delivery/') && match[0]===url.pathname) return send({id:Number(key),path_with_namespace:path});
       url.pathname=url.pathname.replace('/projects/'+key,'/projects/'+encodeURIComponent(path));
     } else if(key.startsWith('delivery/') && match[0]===url.pathname) {
       if(!repositories.has(key)) repositories.set(key,100+repositories.size);

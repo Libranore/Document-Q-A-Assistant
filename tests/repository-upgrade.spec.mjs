@@ -60,6 +60,23 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
     const second='/api/projects/'+other.id;
     await post(second+'/repository',{repository:repo});
     expect(await post(second+'/sync',{})).toMatchObject({connected:false,legacyConnection:false});
+    // Reopen the frozen report and original approval timeline after migration and account change.
+    await post(root+'/gitlab/token?migrate=true',{token:'pat-910'});
+    await post(root+'/repositories',{repositoryIds:[31,32]});
+    const checkOriginal=async()=>{
+      expect((await get(root+'/repositories')).repositories).toHaveLength(3);
+      expect((await get(citation.href)).document).toEqual(original);
+      expect((await get(root+'/conversations/'+chat.id)).citations).toContainEqual(citation);
+      expect(await get(root+'/tasks/'+done.id)).toMatchObject({completed:true,snapshots:frozen.snapshots});
+      expect(await get(root+'/tasks/'+active.id)).toMatchObject({owner:owner.account,status:'IN_PROGRESS'});
+    };
+    await checkOriginal();
+    expect((await api.delete('/api/gitlab')).ok()).toBe(true);
+    expect((await get(root+'/tasks/'+done.id)).snapshots).toEqual([]);
+    expect((await api.get(citation.href)).status()).toBe(404);
+    await post('/api/gitlab/token',{token:'pat-911'});
+    await post('/api/account-session',owner);
+    await checkOriginal();
     await post('/api/account-session',guest);
     await post(root+'/accept',{});
     expect((await api.get(citation.href)).status()).toBe(404);

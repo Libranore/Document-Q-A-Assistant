@@ -115,7 +115,7 @@ class GitLabOAuth {
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending.state);}
         try {
-            save(pending,token,null,null,request);
+            save(pending,new PersonalAuthorization.Grant(token,null,null),request);
         } catch(DuplicateKeyException e) {
             throw new ResponseStatusException(CONFLICT);
         }
@@ -124,15 +124,16 @@ class GitLabOAuth {
     }
     private void bind(Pending pending,String code,HttpServletRequest request) {
         var grant=sync.personal.exchange("grant_type=authorization_code&code="+encode(code)+"&code_verifier="+pending.verifier);
-        save(pending,grant.token(),grant.refresh(),grant.expiry(),request);
+        save(pending,grant,request);
     }
-    private void save(Pending pending,GitLab.Token token,String refreshToken,Long expiry,HttpServletRequest request) {
+    private void save(Pending pending,PersonalAuthorization.Grant grant,HttpServletRequest request) {
+        var token=grant.token();
         var git=sync.git;
         var user=git.identify(token);
         String method=token.oauth()?"OAUTH":"TOKEN";
         String account=pending.account,project=pending.project,scope=settings.scope(account);
         String credential=tokens.seal(scope,token.value());
-        String refresh=refreshToken==null?null:tokens.seal(scope+"/refresh",refreshToken);
+        String refresh=grant.refresh()==null?null:tokens.seal(scope+"/refresh",grant.refresh());
         var session=request.getSession(false);
         if(session==null) throw new ResponseStatusException(UNAUTHORIZED);
         data.tx.executeWithoutResult(tx->{
@@ -150,11 +151,11 @@ class GitLabOAuth {
             if(data.db.update("""
                 update delivery_gitlab_binding set username=?,credential=?,refresh_credential=?,expires_at=?,method=?
                 where account=? and instance=? and user_id=?
-                """,user.username(),credential,refresh,expiry,method,account,git.host,user.id())==0)
+                """,user.username(),credential,refresh,grant.expiry(),method,account,git.host,user.id())==0)
                 data.db.update("""
                     insert into delivery_gitlab_binding(account,instance,user_id,username,credential,refresh_credential,expires_at,method)
                     values(?,?,?,?,?,?,?,?)
-                    """,account,git.host,user.id(),user.username(),credential,refresh,expiry,method);
+                    """,account,git.host,user.id(),user.username(),credential,refresh,grant.expiry(),method);
             sync.activatePersonal(project,account);
         });
     }

@@ -1,6 +1,6 @@
 package local.workspace.delivery;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import local.workspace.delivery.GitLab.Repository;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -12,7 +12,6 @@ import static org.springframework.http.HttpStatus.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectRepositories {
-    record Repository(long id,String path,String url) {}
     record Listing(List<Repository> repositories,boolean partial) {}
     record Selection(List<Long> repositoryIds) {}
     record Link(String repository) {}
@@ -24,25 +23,13 @@ class ProjectRepositories {
     ProjectRepositories(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,GitLab git) {
         this.data=data; this.projects=projects; this.sync=sync; this.git=git;
     }
-    static boolean validPath(String path) {
-        return path!=null && path.length()<=500 && path.matches("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+") &&
-            Arrays.stream(path.split("/")).noneMatch(part->part.equals(".") || part.equals(".."));
-    }
-    private Repository readable(GitLab.Token token,JsonNode project) {
-        var number=project.path("id");
-        String path=project.path("path_with_namespace").textValue();
-        if(!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue()<=0 || !validPath(path)) return null;
-        // Project metadata can be visible even when repository contents are private.
-        var tree=git.optional(token,GitLab.project(number.asText())+"/repository/tree?per_page=1");
-        return tree.isArray()?new Repository(number.longValue(),path,git.host+"/"+path):null;
-    }
     private Map<Long,Repository> candidates(GitLab.Token token,Set<Long> requested) {
         if(token==null) throw new ResponseStatusException(FORBIDDEN);
         var result=new LinkedHashMap<Long,Repository>();
         for(var project:git.list(token,"/projects?membership=true&simple=true")) {
             if(requested!=null && !requested.contains(project.path("id").asLong())) continue;
-            var repo=readable(token,project);
-            if(repo!=null) result.put(repo.id,repo);
+            var repo=git.readable(token,project);
+            if(repo!=null) result.put(repo.id(),repo);
         }
         return result;
     }
@@ -63,18 +50,19 @@ class ProjectRepositories {
             select repository_id from delivery_repository where project=? and instance=? order by repository_id
             """,Long.class,id,git.host);
         if(state.paused() || ids.isEmpty()) return new Listing(List.of(),state.associated());
-        if(state.legacyConnection()) {
-            var access=sync.access(id,account);
-            if(access==null) return new Listing(List.of(),true);
-            return new Listing(List.of(new Repository(access.token().id(),access.repository(),git.host+"/"+access.repository())),ids.size()>1);
-        }
+        var primary=data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,id);
         var token=sync.personal.current(account);
-        if(token==null) return new Listing(List.of(),true);
         var visible=new ArrayList<Repository>();
         for(long number:ids) {
             try {
-                var repo=readable(token,git.optional(token,GitLab.project(Long.toString(number))));
-                if(repo!=null && number==repo.id) visible.add(repo);
+                if(state.legacyConnection() && Objects.equals(primary,number)) {
+                    var original=sync.access(id,account);
+                    if(original!=null) visible.add(new Repository(number,original.repository(),git.host+"/"+original.repository()));
+                    continue;
+                }
+                if(token==null) continue;
+                var repo=git.readable(token,git.optional(token,GitLab.project(Long.toString(number))));
+                if(repo!=null && number==repo.id()) visible.add(repo);
             } catch(GitLab.InvalidCredential revoked) {
                 return new Listing(List.of(),true);
             } catch(ResponseStatusException unavailable) {
@@ -109,12 +97,12 @@ class ProjectRepositories {
                 var first=selection.get(0);
                 String secret=UUID.randomUUID().toString();
                 data.db.update("update delivery_project set repository=?,repository_id=?,gitlab_host=?,hook_secret=? where id=?",
-                    first.path,first.id,git.host,secret,id);
+                    first.path(),first.id(),git.host,secret,id);
                 response.put("hookSecret",secret);
             } else if(!git.host.equals(current.get("gitlab_host"))) throw new ResponseStatusException(CONFLICT);
-            else if(selection.stream().anyMatch(repo->Objects.equals(repo.id,current.get("repository_id"))))
+            else if(selection.stream().anyMatch(repo->Objects.equals(repo.id(),current.get("repository_id"))))
                 response.put("hookSecret",(String)current.get("hook_secret"));
-            for(var repo:selection) saveAssociation(data,id,git.host,repo.id,repo.path);
+            for(var repo:selection) saveAssociation(data,id,git.host,repo.id(),repo.path());
             return response;
         });
     }
@@ -131,10 +119,10 @@ class ProjectRepositories {
         String account=Accounts.current(request);
         projects.owner(id,account);
         String repo=input.repository;
-        if(!validPath(repo)) throw new ResponseStatusException(BAD_REQUEST);
+        if(!GitLab.validPath(repo)) throw new ResponseStatusException(BAD_REQUEST);
         if(sync.authorization(account).gitlab()!=null) {
             var token=sync.personal.current(account);
-            var candidate=candidates(token,null).values().stream().filter(r->repo.equals(r.path)).findFirst()
+            var candidate=candidates(token,null).values().stream().filter(r->repo.equals(r.path())).findFirst()
                 .orElseThrow(()->new ResponseStatusException(FORBIDDEN));
             var response=attach(id,account,token,List.of(candidate));
             response.put("repository",repo);

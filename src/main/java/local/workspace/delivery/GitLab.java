@@ -58,6 +58,19 @@ class GitLab {
             return project(Long.toString(id))+endpoint.substring(root.length());
         }
     }
+    record Repository(long id,String path,String url) {}
+    static boolean validPath(String path) {
+        return path!=null && path.length()<=500 && path.matches("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+") &&
+            Arrays.stream(path.split("/")).noneMatch(part->part.equals(".") || part.equals(".."));
+    }
+    Repository readable(GitLab.Token token,JsonNode project) {
+        var number=project.path("id");
+        String path=project.path("path_with_namespace").textValue();
+        if(!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue()<=0 || !validPath(path)) return null;
+        // Project metadata can be visible even when repository contents are private.
+        var tree=optional(token,project(number.asText())+"/repository/tree?per_page=1");
+        return tree.isArray()?new Repository(number.longValue(),path,host+"/"+path):null;
+    }
     record Identity(long id,String username) {}
     Identity identify(Token token) {
         var user=get(token,"/user");
@@ -125,6 +138,7 @@ class GitLab {
                 throw new InvalidCredential();
             }
             if (status!=200) throw new ResponseStatusException(status==403 || status==404 ? FORBIDDEN : BAD_GATEWAY);
+            if(token.lease!=null) GitLabReadGuard.receivedPersonalData();
             return new Page(json.readTree(response.body()),response.headers().firstValue("x-next-page").orElse(""));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); throw new ResponseStatusException(SERVICE_UNAVAILABLE);

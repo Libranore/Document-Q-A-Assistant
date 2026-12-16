@@ -7,6 +7,7 @@ import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.http.server.*;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.*;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
@@ -16,7 +17,12 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class GitLabReadGuard implements ResponseBodyAdvice<Object> {
     private static final String KEY=GitLabReadGuard.class.getName();
+    private static final String USED=KEY+".used";
     private final PersonalAuthorization personal;
+    static void receivedPersonalData() {
+        var request=RequestContextHolder.getRequestAttributes();
+        if(request!=null) request.setAttribute(USED,true,RequestAttributes.SCOPE_REQUEST);
+    }
 
     GitLabReadGuard(PersonalAuthorization personal) {this.personal=personal;}
 
@@ -30,8 +36,12 @@ class GitLabReadGuard implements ResponseBodyAdvice<Object> {
     @Override public Object beforeBodyWrite(Object body,MethodParameter method,MediaType type,
             Class<? extends HttpMessageConverter<?>> converter,ServerHttpRequest input,ServerHttpResponse output) {
         var request=((ServletServerHttpRequest)input).getServletRequest();
-        if(request.getAttribute(KEY) instanceof Long initial && initial!=personal.revision(Accounts.current(request)))
-            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if(request.getAttribute(KEY) instanceof Long initial) {
+            var current=personal.readVersion(Accounts.current(request));
+            // When the very first GitLab read fails, the local-only answer remains safe.
+            if(initial!=current.revision() || current.expired() && request.getAttribute(USED)!=null)
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
         output.getHeaders().setCacheControl(CacheControl.noStore());
         return body;
     }

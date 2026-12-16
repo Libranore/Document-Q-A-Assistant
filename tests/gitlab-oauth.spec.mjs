@@ -253,11 +253,14 @@ test('退出后自动续期同步，续期失败保留身份并在两个入口�
   await expect.poll(async()=>(await get(api,'/api/gitlab')).expired,{timeout:16000}).toBe(true);
   // Allow a complete scheduled pass after the three-second grant has expired.
   await new Promise(resolve=>setTimeout(resolve,4000));
-  const login=Date.now();
-  await post(request,'/api/account-session',user);
-  const after=await get(request,userRoot+'/connection');
-  expect(Date.parse(after.lastSuccess)).toBeGreaterThan(Date.parse(before.lastSuccess));
-  expect(Date.parse(after.lastSuccess)).toBeLessThan(login);
+  // Hold later reconciliation passes so that logging in cannot advance the timestamp.
+  const gate=gitlab+'/hold-task-tool?token=oauth-secret-706-renewed';
+  await request.put(gate);
+  try {
+    await post(request,'/api/account-session',user);
+    const after=await get(request,userRoot+'/connection');
+    expect(Date.parse(after.lastSuccess)).toBeGreaterThan(Date.parse(before.lastSuccess));
+  } finally {await request.delete(gate);}
   const updated=await post(request,userRoot+'/questions',{question:'支付失败后重试几次？'});
   const doc=await get(request,updated.citations.at(-1).href+'?expand=true');
   expect(doc.history.some(d=>d.reviews.some(r=>r.note==='35'))).toBe(true);
@@ -347,4 +350,54 @@ test('创建者从可读候选多选，成员仅见本人可读的关联，旧�
   await expect(page.locator('#repository')).toContainText('部分资料不可用');
   await expect(page.locator('#project')).not.toContainText(/team\/(pay|docs)/);
   await expect(page.getByRole('button',{name:'选择仓库'})).toBeHidden();
+});
+
+test('旧项目保留原令牌并用个人授权打开新增仓库，代码权限收回后隐藏路径',async({request})=>{
+  const {root}=await project(request);
+  const legacy=randomUUID();
+  await post(request,root+'/connection',{token:legacy});
+  await post(request,'/api/gitlab/token',{token:'pat-8020'});
+  await post(request,root+'/repositories',{repositoryIds:[31]});
+  const sources=()=>get(request,root+'/repositories');
+  expect((await sources()).repositories.map(r=>r.id)).toEqual([21,31]);
+  await request.post(gitlab+'/hide-tree?token='+legacy);
+  expect(await get(request,root+'/connection')).toMatchObject({legacyConnection:true,repository:null,connected:false});
+  const partial=await sources();
+  expect(partial.partial).toBe(true);
+  expect(partial.repositories.map(r=>r.id)).toEqual([31]);
+  expect(JSON.stringify(partial)).not.toContain('team/pay');
+  expect((await get(request,root+'/search?q=重试')).hits).toEqual([]);
+});
+
+test('同步读取中途到期的 OAuth 授权仍能续期',async({request})=>{
+  const {root}=await project(request);
+  await receive(request,await callback(request,root,709));
+  expect(await post(request,root+'/sync')).toMatchObject({connected:true,expired:false,gitlab:{id:709}});
+});
+
+test('首次读取发现撤权仍能检索本地文档，不返回缓存的仓库内容',async({request})=>{
+  const {root}=await project(request);
+  await post(request,root+'/documents',{filename:'值班.md',text:'支付重试次数'});
+  await post(request,root+'/gitlab/token',{token:'pat-712'});
+  const search=async()=>{
+    const result=await request.get(root+'/search?q=重试');
+    expect(result.status()).toBe(200);
+    return (await result.json()).hits.map(hit=>hit.path);
+  };
+  expect(await search()).toContain('Spec.md');
+  await request.post(gitlab+'/deny?token=pat-712');
+  expect(await search()).toEqual(['值班.md']);
+  expect(await get(request,'/api/gitlab')).toMatchObject({expired:true,gitlab:{id:712}});
+});
+
+test('明确迁移后按新身份权限隐藏原仓库，未关联仓库的项目也能提示失效',async({request})=>{
+  const {root}=await project(request);
+  await post(request,root+'/connection',{token:randomUUID()});
+  const hit=(await get(request,root+'/search?q=重试')).hits[0];
+  const empty='/api/projects/'+(await post(request,'/api/projects',{name:'独立项目'})).id;
+  await post(request,root+'/gitlab/token?migrate=true',{token:'pat-803'});
+  expect(await get(request,root+'/connection')).toMatchObject({legacyConnection:false,connected:false,expired:false,repository:null});
+  expect((await request.get(hit.href)).status()).toBe(404);
+  await request.post(gitlab+'/deny?token=pat-803');
+  expect(await get(request,empty+'/connection')).toMatchObject({expired:true,gitlab:{id:803}});
 });
