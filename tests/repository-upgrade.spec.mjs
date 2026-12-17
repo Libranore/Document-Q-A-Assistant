@@ -83,3 +83,33 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
     expect((await get(root+'/tasks/'+done.id)).snapshots).toEqual([]);
   } finally {if(app) await stop(app);await page.close();}
 });
+
+test('切换 GitLab 实例后，旧项目凭据和同号仓库内容均不可用',async({browser},info)=>{
+  test.setTimeout(60000);
+  const page=await browser.newPage({baseURL:'http://127.0.0.1:18189'}),api=page.request;
+  const user={account:'legacy-reader',password:'test-password'};
+  let app;
+  async function launch(host) {
+    if(app) await stop(app);
+    app=startApp(18189,18174,{DELIVERY_JDBC_URL:'jdbc:h2:file:'+info.outputPath('instance')+';MODE=PostgreSQL;WRITE_DELAY=0',
+      DELIVERY_DB_USER:'',DELIVERY_DB_PASSWORD:'',DELIVERY_GITLAB_URL:host});
+    await expect.poll(async()=>(await api.get('/projects.html').catch(()=>null))?.status(),{timeout:20000}).toBe(200);
+  }
+  const post=async (url,data)=>{
+    const response=await api.post(url,{data});
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+  try {
+    await launch('http://127.0.0.1:18173');
+    await post('/api/accounts',user);
+    const root='/api/projects/'+(await post('/api/projects',{name:'旧实例'})).id;
+    await post(root+'/repository',{repository:'team/pay'});
+    expect((await post(root+'/connection',{token:randomUUID()})).connected).toBe(true);
+    await launch('http://localhost:18173');
+    await post('/api/account-session',user);
+    expect(await (await api.get(root+'/connection')).json()).toMatchObject({repository:null,connected:false});
+    expect(await (await api.get(root+'/repositories')).json()).toEqual({repositories:[],partial:true});
+    expect((await (await api.get(root+'/search?q=重试')).json()).hits).toEqual([]);
+  } finally {if(app) await stop(app);await page.close();}
+});

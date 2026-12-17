@@ -84,14 +84,15 @@ class RepositorySync {
     }
     Connection status(String id,String account) {
         return data.db.queryForObject("""
-            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth,b.method,c.paused,b.expires_at=0
+            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth,b.method,c.paused,b.expires_at=0,p.gitlab_host
             from delivery_project p left join delivery_connection c on p.id=c.project and c.account=?
             left join delivery_gitlab_binding b on b.account=? and b.instance=? where p.id=?
             """,(r,i)->{
-                boolean visible=r.getBoolean(2) && (!r.getBoolean(8) || r.getObject(5)!=null && !r.getBoolean(11));
+                boolean sameInstance=r.getString(12)==null || git.host.equals(r.getString(12));
+                boolean visible=sameInstance && r.getBoolean(2) && (!r.getBoolean(8) || r.getObject(5)!=null && !r.getBoolean(11));
                 var identity=r.getObject(5)==null?null:new GitLab.Identity(r.getLong(5),r.getString(6));
                 return new Connection(visible?r.getString(1):null,visible?r.getObject(4,Long.class):null,
-                    visible,r.getString(3),identity,settings.enabled(),r.getString(1)!=null,
+                    visible,sameInstance?r.getString(3):null,identity,settings.enabled(),r.getString(1)!=null,
                     Boolean.FALSE.equals(r.getObject(8)),r.getString(9),r.getBoolean(10),r.getBoolean(11));
             },account,account,git.host,id);
     }
@@ -270,7 +271,7 @@ class RepositorySync {
         projects.require(id,account);
         var rows=data.db.queryForList("""
             select p.repository,p.repository_id,c.credential,c.generation,c.oauth as personal
-            """+ELIGIBLE+" and p.id=? and m.account=?",git.host,id,account);
+            """+ELIGIBLE+" and p.id=? and m.account=? and (p.gitlab_host is null or p.gitlab_host=?)",git.host,id,account,git.host);
         if(rows.isEmpty()) return null;
         var row=rows.get(0);
         if(row.get("generation")==null) {
