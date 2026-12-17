@@ -33,6 +33,9 @@ insert into delivery_repository(project,instance,repository_id,path)
   select id,gitlab_host,repository_id,repository from delivery_project
   where gitlab_host is not null and repository_id is not null on conflict do nothing;
 alter table delivery_repository add column if not exists hook_secret varchar(80);
+alter table delivery_repository add column if not exists attached boolean default true not null;
+-- Upgraded associations must continue to resolve the original path-only bookmark digests.
+alter table delivery_repository add column if not exists legacy_references boolean default true not null;
 create table if not exists delivery_member (
   project varchar(36) references delivery_project, account varchar(64) references delivery_account,
   accepted boolean not null, primary key(project,account)

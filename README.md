@@ -26,6 +26,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 | 个人令牌 | `POST /gitlab/token` 提交 token。通过 `GET /connection` 核对 method（OAUTH 或 TOKEN）、gitlab 和 connected |
 | 迁移与解绑 | 旧项目在上述两种授权请求中附加 `?migrate=true`，明确按新身份的权限迁移。用 `DELETE /gitlab` 解绑本人所有项目的个人授权 |
 | 仓库关联 | `GET /repository-candidates` 返回可选仓库，创建者用 `POST /repositories` 提交 `{"repositoryIds":[21,31]}`。按实例和数字 ID 去重。`GET /repositories` 返回本人可读的 repositories 和部分不可用标记 partial |
+| 解除与重新关联 | 创建者用 `DELETE /repositories/{repositoryId}` 解除本项目的关联。仍有进行中任务依赖时返回 409 和可查看的任务 ID。完成或取消所有相关任务后重试。重连用 `POST /repositories` 选择原仓库并重新配置 Webhook 密钥，首次同步补齐历史，个人授权不变 |
 | 旧客户端 | `POST /repository` 提交 repository。未授权时仅暂存首个仓库路径，需创建者核权后才生效。旧客户端的 `POST /connection` 对新提交的 token 同样核实身份与只读权限，但只连接当前项目，不能覆盖个人绑定 |
 | 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，追问时将上一轮的 id 作为 conversationId 传入，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
 
@@ -42,7 +43,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 - 在「我的项目」接受邀请后即可建文件夹、上传 Markdown 或移动文档。选择「个人手册版本」可把该版分享到项目。项目中可以打开已分享版本，后续个人修订可再次主动分享。
 - 在「查找依据」或「个人问答」输入业务用语，可以限定分支、合并请求、票据或小业务。创建者可以校正模块名称或排除目录。搜索结果可预览命中段落；回答中的链接固定到版本与偏移。开发暂缓和恢复采用当前成员可读的 MR 作者或经办人通知，生效条件另引对应版本原文。
 - GitLab 断连后仍可查个人手册及共享资料。再次打开原问答、搜索结果或引用时，按本人当前权限重新读取证据。
-- 检索默认覆盖可用的本地资料和全部本人可读仓库。可重复传入 `source`，如 `GET /search?q=重试&source=local&source=31&source=21`。可同时指定 `business`、`branch`、`issue`、`mr` 和 `asOf`（上海日期或 UTC 时间戳），环境沿用检索词中的条件。选择命中结果可按版本查看原文和审批。项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`、`repositoryId`、`path`。也可以在问题中写 `#12`、`!12`、`Spec.md` 或 `team/pay`。若不同来源会给出不同回答，返回 `candidates` 和空引用，选择后带上 `scope.repositoryId` 重提。追问用 `conversationId` 沿用范围。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。当前检索结合关键词、业务别名与 256 维散列向量的余弦相似度。返回的检索配置、版本、命中数及原文位置可用于回放比较。
+- 检索默认覆盖可用的本地资料和全部本人可读仓库。可重复传入 `source`，如 `GET /search?q=重试&source=local&source=31&source=21`。可同时指定 `business`、`branch`、`issue`、`mr` 和 `asOf`（上海日期或 UTC 时间戳），环境沿用检索词中的条件。选择命中结果可按版本查看原文和审批。项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`、`repositoryId`、`path`。默认按仓库分别核实本人可读的资料，同时检索本地资料。用 `repositoryId: 0` 仅查本地资料，正数指定仓库。部分来源不可用时保留可独立验证的回答并提示范围受限。也可以在问题中写 `#12`、`!12`、`Spec.md` 或 `team/pay`。若不同来源会给出不同回答，返回 `candidates` 和空引用，选择后带上 `scope.repositoryId` 重提。追问用 `conversationId` 沿用范围。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。当前检索结合关键词、业务别名与 256 维散列向量的余弦相似度。返回的检索配置、版本、命中数及原文位置可用于回放比较。
 - 自动化验收使用两个独立应用端口覆盖单人与多人模式。可将 `DELIVERY_TEST_JDBC_URL` 指向专用 PostgreSQL，另用 `MIGRATION_TEST_JDBC_URL` 指向一个空的迁移测试库，数据库账号均沿用 `DELIVERY_TEST_DB_USER` 和 `DELIVERY_TEST_DB_PASSWORD`。运行 `npm test` 即可复验。
 
 ## 中断恢复、共享模型额度与检索缓存
@@ -127,7 +128,7 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 
 ### 在项目内核对实际交付
 
-项目成员在「交付任务」选择需求仓库、填写 GitLab 票据编号，点击「新建任务草稿」。负责人可重新打开草稿，按仓库添加或移除代码 MR、填写目标环境和可选测试配置，保存后点击「确认并开始核对」。开始后核对范围锁定。单个同仓 MR 可指定完整提交号，留空时从当前头提交开始，沿用已有报告及复核流程。跨仓库或多个 MR 的报告在每项要求下列出相关 MR、提交、审批、实现和测试依据。可在票据清单要求末尾、依赖说明前写「（MR：team/frontend!12、team/pay!86）」指定相关 MR。缺少明确对应时按整份清单核对。核对开始后不能缩减已纳入的范围。以「修改建议：」开头且包含已获批要求原文的留言单独展示。跨仓库要求保留待联调状态。多版本组合的完成确认尚未开放。项目创建者可在负责人离开后转交进行中的任务。现任负责人或项目创建者可以填写原因取消进行中的任务。完成或取消后冻结报告并归入「历史任务」。已取消任务不计入成功交付，仍按查看者当前权限显示核对范围与报告。
+项目成员在「交付任务」选择需求仓库、填写 GitLab 票据编号，点击「新建任务草稿」。负责人可重新打开草稿，按仓库添加或移除代码 MR、填写目标环境和可选测试配置，保存后点击「确认并开始核对」。开始后核对范围锁定。单个同仓 MR 可指定完整提交号，留空时从当前头提交开始，沿用已有报告及复核流程。跨仓库或多个 MR 的报告在每项要求下列出相关 MR、提交、审批、实现和测试依据。可在票据清单要求末尾、依赖说明前写「（MR：team/frontend!12、team/pay!86）」指定相关 MR。缺少明确对应时按整份清单核对。核对开始后不能缩减已纳入的范围。以「修改建议：」开头且包含已获批要求原文的留言单独展示。跨仓库要求另列联调结果和依据。多版本组合的完成确认尚未开放。无论原负责人是否离开，项目创建者均可转交进行中的任务。转交记录保留操作者、原负责人和接手人。接手人按本人权限重新核对，受限成员只能看到整体状态和本人能独立核实的条目。现任负责人或项目创建者可以填写原因取消进行中的任务。完成或取消后冻结报告并归入「历史任务」。已取消任务不计入成功交付，仍按查看者当前权限显示核对范围与报告。
 
 网页与 API 共用成员会话。以下路径以 `/api/projects/{project}/tasks` 为前缀。
 
@@ -141,7 +142,7 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 | 保存核对范围 | `PUT /{id}/draft` 提交 `{"version":1,"mr":8,"environment":"production","configuration":"","sha":null}`，version 取自最近一次读取的 draftVersion。清空 MR 时传 0 |
 | 确认并开始核对 | `POST /{id}/start` 提交 `{"version":2}`。清单未填完、版本过期或任务已开始时返回 409 |
 | 取消 | `POST /{id}/cancel` 提交 `{"reason":"需求废弃"}`。空白原因返回 400，无权取消返回 403，状态冲突返回 409。操作人、时间和原因保存在 history 中 |
-| 完成与转交 | `POST /{id}/complete` 和 `POST /{id}/transfer` 沿用原流程 |
+| 完成与转交 | 用 `POST /{id}/transfer` 提交接手成员的 `account`。单仓单 MR 用 `POST /{id}/complete` 由现任负责人确认 |
 
 兼容旧客户端的 `POST /api/projects/{project}/tasks` 仍可按完整核对范围直接创建一项独立的进行中任务。该入口不能修改已有任务。
 
@@ -156,6 +157,23 @@ CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每
 ```
 
 人工测试可在交付票据或同仓库关联票据留言。首行写「交付测试」，下一行写包含 `scenario`、`environment`、`result` 和完整 `sha` 的 JSON 对象。`result` 可取 `pass` 或 `fail`。受限票据的记录按阅读者的 GitLab 权限展示。若报告之间存在分歧，可在通过的构建结果中附加 `correction` 对象，使用 `report` 指定被纠正引用的 SHA-256 摘要，`reason` 说明原因。若失败事件归属有误，失败报告须记录事件标识 `observation` 和原归属 `subject`。在该构建的 `delivery-trace.json` 数组中提供相同事件标识、实际归属 `actualSubject`、相同提交、场景、环境、配置及纠正记录。旧结果留在历史快照。
+
+联调测试可使用同样的 CI 文件或「交付测试」留言，以 `versions` 列出该场景实际参与的仓库 ID、MR 编号与完整提交号。顺序不限，必须与该要求涉及的版本集合、场景原文、目标环境和配置完全一致。以下示例为一条人工联调记录的 JSON 部分。
+
+```json
+{
+  "scenario": "联调失败后最多重试 5 次。",
+  "environment": "production",
+  "configuration": "blue",
+  "versions": [
+    {"repositoryId": 31, "mr": 12, "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"repositoryId": 21, "mr": 12, "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  ],
+  "result": "pass"
+}
+```
+
+单仓测试分别通过时，缺少匹配联调记录的跨仓库要求仍待测试。报告的 `integrationTest` 和 `integration` 分别给出联调结果及证据。相同条件下的通过与失败同时保留，需解释差异并复测。
 
 项目问答中的「上线了吗」会展示可读任务的决定、部署和测试依据。负责人在票据中的「今晚先上线，明天补测。」可作为决定引用。实际部署以 GitLab 对应 SHA 和环境的成功记录为准。
 

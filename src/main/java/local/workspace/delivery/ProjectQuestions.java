@@ -26,6 +26,7 @@ class ProjectQuestions {
             String text=doc.text().strip();
             String kind=doc.ref().note()!=null?switch(doc.reviews().get(0).action()) {
                 case "adoption" -> "采纳理由";
+                case "suggestion" -> "待审修改建议";
                 case "discussion" -> "讨论意见";
                 default -> "开发通知";
             }:ProjectEvidence.local(doc.ref())?"版本原文":
@@ -266,18 +267,23 @@ class ProjectQuestions {
                 remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
             }
         }
+        if(sources.partial() || original.partial()) text="本次未覆盖全部资料，仅依据可核实的来源回答。\n"+text;
+        boolean multi=readable.stream().filter(d->!ProjectEvidence.local(d.ref())).map(d->d.ref().repository()).distinct().count()>1;
         var located=remaining.stream().map(link->{
             var ref=original.citations().get(links.indexOf(link));
             var doc=readable.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow();
-            return link.located(slice(doc,ref),scope.repositoryId());
+            return link.located(slice(doc,ref),multi?sources.repositories().get(ref.repository()):scope.repositoryId());
         }).toList();
         if(partial) for(var link:located) text+="\n"+link.quote();
         var follow=saved.result.followUp();
         String env=saved.result.plan().scope();
         if(follow!=null && !follow.previousEnvironment().isBlank() && !env.isBlank() && !follow.previousEnvironment().equals(env))
             text="上一条回答适用于"+follow.previousEnvironment()+"。本次按"+env+"重新查证。\n"+text;
-        return new Chat(key,saved.question,text,located,scope.label()+" · "+sources.visibility(),view.run,List.of(),
-            follow==null?null:follow.previousId(),List.of(),scope.repositoryId()!=null && sources.repositories().containsValue(scope.repositoryId())?scope.repositoryId():null);
+        boolean localOnly=Objects.equals(scope.repositoryId(),0L);
+        String range=localOnly?"本地资料":scope.repositoryId()==null?sources.visibility():
+            sources.repositories().keySet().stream().findFirst().orElse("所选资料不可读");
+        return new Chat(key,saved.question,text,located,scope.label()+" · "+range,view.run,List.of(),
+            follow==null?null:follow.previousId(),List.of(),localOnly || scope.repositoryId()!=null && sources.repositories().containsValue(scope.repositoryId())?scope.repositoryId():null);
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();

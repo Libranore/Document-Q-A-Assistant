@@ -1,5 +1,6 @@
 package local.workspace.delivery;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.*;
 import java.time.temporal.TemporalAdjusters;
@@ -14,7 +15,8 @@ import static local.workspace.delivery.RepositorySync.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ApprovalHistory {
     enum SourceKind { MERGE_REQUEST, ISSUE, SHARED, PERSONAL }
-    record Reference(String repository,int mr,String sha,String path,String blob,Instant at,Integer start,Integer end,String note,SourceKind kind,Integer sourceNumber) {
+    record Reference(String repository,int mr,String sha,String path,String blob,Instant at,Integer start,Integer end,String note,SourceKind kind,Integer sourceNumber,
+                     @JsonInclude(JsonInclude.Include.NON_NULL) Long repositoryId) {
         Reference {
             // Conversations saved by previous releases used mr as a source-specific number.
             if(kind==null) {
@@ -24,16 +26,16 @@ class ApprovalHistory {
             }
         }
         static Reference manual(SourceKind kind,String id,int version,String filename,Instant at) {
-            return new Reference(kind==SourceKind.PERSONAL?"personal":"shared",0,"v"+version,filename,id,at,null,null,null,kind,version);
+            return new Reference(kind==SourceKind.PERSONAL?"personal":"shared",0,"v"+version,filename,id,at,null,null,null,kind,version,null);
         }
-        static Reference issue(String repo,int iid,String sha,String title,Instant at) {
-            return new Reference(repo,0,sha,title,"issue-"+iid,at,null,null,null,SourceKind.ISSUE,iid);
+        static Reference issue(String repo,Long repositoryId,int iid,String sha,String title,Instant at) {
+            return new Reference(repo,0,sha,title,"issue-"+iid,at,null,null,null,SourceKind.ISSUE,iid,repositoryId);
         }
-        Reference(String repository,int mr,String sha,String path,String blob,Instant at) {
-            this(repository,mr,sha,path,blob,at,null,null,null,SourceKind.MERGE_REQUEST,null);
+        Reference(String repository,Long repositoryId,int mr,String sha,String path,String blob,Instant at) {
+            this(repository,mr,sha,path,blob,at,null,null,null,SourceKind.MERGE_REQUEST,null,repositoryId);
         }
-        Reference range(Integer start,Integer end) {return new Reference(repository,mr,sha,path,blob,at,start,end,note,kind,sourceNumber);}
-        Reference notice(String id) {return new Reference(repository,mr,sha,path,blob,at,null,null,id,kind,sourceNumber);}
+        Reference range(Integer start,Integer end) {return new Reference(repository,mr,sha,path,blob,at,start,end,note,kind,sourceNumber,repositoryId);}
+        Reference notice(String id) {return new Reference(repository,mr,sha,path,blob,at,null,null,id,kind,sourceNumber,repositoryId);}
         boolean sameVersion(Reference other) {return notice(null).equals(other.notice(null));}
     }
     record BusinessRange(int start,int end,List<String> names) {}
@@ -56,7 +58,9 @@ class ApprovalHistory {
             this(ref,text,reviews,fileUrl,mrUrl,Context.EMPTY);
         }
     }
-    record Answer(String text,List<Reference> citations) {}
+    record Answer(String text,List<Reference> citations,boolean partial) {
+        Answer(String text,List<Reference> citations) {this(text,citations,false);}
+    }
     private final RepositorySync sync;
     ApprovalHistory(RepositorySync sync) { this.sync=sync; }
     private static final Map<String,String> LABELS=Map.of("approved","已获批","rules_met","已获批",
@@ -84,11 +88,11 @@ class ApprovalHistory {
                 if(event.mr()!=v.mr() || !event.sha().equals(v.sha()) || event.at().isAfter(cutoff)) continue;
                 if(!event.note().isEmpty()) {
                     var note=sync.git.optional(access.token(),mr+"/notes/"+event.note());
-                    if(Set.of("hold","resume","adoption","discussion").contains(event.action())) {
+                    if(Set.of("hold","resume","adoption","discussion","suggestion").contains(event.action())) {
                         boolean responsible=event.actor().equals(merge.path("author").path("username").asText());
                         for(var assignee:merge.path("assignees")) responsible |= event.actor().equals(assignee.path("username").asText());
                         String body=note.path("body").asText();
-                        if(!event.actor().isBlank() && (responsible || event.action().equals("discussion")) && note.path("author").path("username").asText().equals(event.actor()) &&
+                        if(!event.actor().isBlank() && (responsible || Set.of("discussion","suggestion").contains(event.action())) && note.path("author").path("username").asText().equals(event.actor()) &&
                             GitLabTimeline.notice(body).equals(event.action()) && !Instant.parse(note.path("updated_at").asText(note.path("created_at").asText())).isAfter(cutoff))
                             readable.add(new Review(event.mr(),event.at(),event.sha(),event.action(),event.actor(),event.note(),body));
                         continue;
@@ -101,7 +105,7 @@ class ApprovalHistory {
                 readable.add(event);
             }
             readable.sort(Comparator.comparing(Review::at));
-            var ref=new Reference(access.repository(),v.mr(),v.sha(),v.path(),v.blob(),v.at());
+            var ref=new Reference(access.repository(),access.referenceId(),v.mr(),v.sha(),v.path(),v.blob(),v.at());
             String base=sync.git.host+"/"+access.repository()+"/-/"; String encoded=Arrays.stream(v.path().split("/")).map(GitLab::encode).collect(java.util.stream.Collectors.joining("/"));
             result.add(new Document(ref,GitLab.original(file),readable,base+"blob/"+v.sha()+"/"+encoded,base+"merge_requests/"+v.mr(),
                 new Context(merge.path("source_branch").asText(),merge.path("target_branch").asText(),
@@ -130,6 +134,22 @@ class ApprovalHistory {
             !q.matches("(?s).*(批准|获批|审批|暂缓|生效).*");
     }
     Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
+        var groups=new LinkedHashMap<String,List<EvidenceSearch.Hit>>();
+        for(var hit:hits) {
+            var ref=hit.document().ref();
+            groups.computeIfAbsent(ProjectEvidence.local(ref)?"本地资料":ref.repository(),k->new ArrayList<>()).add(hit);
+        }
+        if(groups.size()<2) return sourceAnswer(question,plan,hits,cutoff);
+        var lines=new ArrayList<String>();
+        var citations=new ArrayList<Reference>();
+        groups.forEach((name,group)->{
+            var result=sourceAnswer(question,plan,group,cutoff);
+            lines.add(name+" · "+result.text);
+            citations.addAll(result.citations);
+        });
+        return new Answer(String.join("\n",lines),citations);
+    }
+    private Answer sourceAnswer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
         String scope=plan.scope().isBlank()?EvidenceSearch.environment(question):plan.scope();
         if(hits.isEmpty()) return new Answer(scope.isBlank()?"目前没有可核实的项目依据。":"在当前可读资料中无法确认"+scope+"的获批要求。",List.of());
         boolean code=plan.intent().equals("code");
@@ -192,6 +212,10 @@ class ApprovalHistory {
                     if((event.action().equals("hold") || event.action().equals("resume")) && !event.at().isBefore(firstApproval.at())) {
                         notices.add(event); noticeRefs.put(event,source.ref.notice(event.note()));
                     }
+            }
+            for(var source:group) for(var event:source.reviews) {
+                if(event.action().equals("suggestion") && refs.add(source.ref.notice(event.note())))
+                    parts.add("待审修改建议（尚未获批）："+event.rules());
             }
             if(reason) {
                 // A participant's suggestion is not the team's rationale. Only use a

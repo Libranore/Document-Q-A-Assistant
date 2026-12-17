@@ -59,7 +59,7 @@ async function home() {
 }
 function showChat(chat) {
   const article=node('article','');
-  if(chat.repositoryId) $('askRepository').dataset.selected=chat.repositoryId;
+  if(chat.repositoryId!=null) $('askRepository').dataset.selected=chat.repositoryId;
   article.append(node('h3',chat.question),node('p',chat.scope));
   const paragraphs=chat.answer.split('\n').map(line=>node('p',line));
   article.append(...paragraphs);
@@ -160,7 +160,7 @@ form('ask',async data=>{
       for(const c of chat.candidates) article.append(button(c.repository,()=>ask(c.repositoryId)));
     } else go(id,chat.id);
   };
-  await ask(Number($('askRepository').value)||null);
+  await ask($('askRepository').value===''?null:Number($('askRepository').value));
 });
 handle($('newConversation'),'click',()=>go(id));
 window.addEventListener('pageshow',e=>{if(e.persisted) location.reload(); else start().catch(fail);});
@@ -172,7 +172,7 @@ function renderDoc(doc) {
     block.append(node('p',doc.ref.repository+(doc.ref.mr?' · MR !'+doc.ref.mr:'')));
   block.append(file); if(doc.heading) block.append(node('p',doc.heading)); block.append(node('blockquote',doc.text));
   const labels={approved:'整体获批',unapproved:'整体批准已撤回',approval:'个人批准',unapproval:'个人撤回',
-    adoption:'采纳理由',discussion:'讨论意见',hold:'暂缓通知',resume:'恢复通知',rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
+    suggestion:'待审修改建议',adoption:'采纳理由',discussion:'讨论意见',hold:'暂缓通知',resume:'恢复通知',rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
   for(const r of doc.reviews) {
     const a=node('a',r.at+' · '+(r.actor || 'GitLab')+' · '+labels[r.action]+' '+r.rules);
     a.href=doc.mrUrl+(r.note?'#note_'+r.note:''); block.append(node('br',''),a);
@@ -222,7 +222,7 @@ async function connection() {
   const {repositories,partial}=await api(path+'/repositories');
   $('partial').hidden=!partial;
   const askRepository=$('askRepository');
-  askRepository.replaceChildren(option('','自动定位'),...repositories.map(r=>option(r.id,r.path)));
+  askRepository.replaceChildren(option('','自动定位'),option('0','仅本地资料'),...repositories.map(r=>option(r.id,r.path)));
   askRepository.value=askRepository.dataset.selected || params.get('repositoryId') || '';
   for(const name of ['issueRepositoryId','mrRepositoryId']) {
     const select=$('newTask').elements[name], previous=select.value || String(state.repositoryId);
@@ -247,6 +247,22 @@ async function connection() {
     link.href=repo.url;
     link.rel='noreferrer';
     item.append(link,' · '+(repo.connected?'同步正常':'同步失败')+' · 上次成功同步 '+(repo.lastSuccess || '暂无'));
+    if(owner) {
+      const detach=button('解除关联',async()=>{
+        if(!confirm('解除关联后将停止本项目对此仓库的同步和查询，历史记录会保留。确认解除？')) return;
+        const response=await fetch(path+'/repositories/'+repo.id,{method:'DELETE'});
+        if(response.status===409) {
+          const blocked=await response.json();
+          $('error').replaceChildren(blocked.message);
+          for(const task of blocked.tasks) $('error').append(' ',button('查看任务 '+task,()=>openTask(task)));
+          return;
+        }
+        if(!response.ok) throw {status:response.status};
+        location.reload();
+      });
+      detach.setAttribute('aria-label','解除关联 '+repo.path);
+      item.append(' ',detach);
+    }
     return item;
   }));
 }
@@ -557,7 +573,7 @@ async function openTask(id,created) {
     return;
   }
   panel.append(node('p','运行标识 '+task.runId));
-  for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee+(e.reason?' · 取消原因：'+e.reason:'')));
+  for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+(e.from?'将 '+e.from+' 的任务':'')+e.action+' · '+e.assignee+(e.reason?' · 取消原因：'+e.reason:'')));
   if(!task.snapshots.length && !task.versionStatus) panel.append(node('p','当前没有可读的交付依据。'));
   for(const s of [...task.snapshots].reverse()) {
     const block=node('details','');block.open=s===task.snapshots.at(-1);
@@ -569,6 +585,13 @@ async function openTask(id,created) {
       const row=node('article','');row.append(node('h4',item.scenario),
         node('p',[item.approval,item.implementation,item.test,item.todo].filter(Boolean).join(' · ')));
       sources(row,item.merges?.length?item.evidence.slice(0,1):item.evidence);
+      if(item.integrationTest) {
+        row.append(node('p','联调测试 · '+item.integrationTest));
+        if(item.integration.length) {
+          row.append(node('h5','联调测试证据'));
+          sources(row,item.integration);
+        }
+      }
       for(const m of item.merges || []) {
         row.append(node('h5',m.repository+' !'+m.mr+' · '+m.sha),
           node('p','MR 审批 · '+m.review+' · 实现 '+m.implementation+' · 测试 '+m.test));
@@ -589,8 +612,8 @@ async function openTask(id,created) {
   if(task.canCancel) panel.append(cancellationForm(id,url));
   if(task.canTransfer) {
     const select=node('select','');select.setAttribute('aria-label','接手成员');
-    for(const member of await api(path+'/members')) if(member.accepted) select.append(option(member.account,member.account));
-    panel.append(select,button('转交任务',async()=>{const result=await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id,result);}));
+    for(const member of await api(path+'/members')) if(member.accepted && member.account!==task.owner) select.append(option(member.account,member.account));
+    if(select.length) panel.append(select,button('转交任务',async()=>{const result=await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id,result);}));
   }
 }
 const newTaskFields=mergeEditor($('newTask'));

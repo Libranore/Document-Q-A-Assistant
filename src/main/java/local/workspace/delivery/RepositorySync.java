@@ -34,7 +34,7 @@ class RepositorySync {
         }
         @Override public String toString() {return "[redacted]";}
     }
-    record Access(String repository,GitLab.Token token,String generation,boolean healthy,String lastSuccess,boolean primary) {
+    record Access(String repository,GitLab.Token token,String generation,boolean healthy,String lastSuccess,boolean primary,Long referenceId) {
         long id() {return token.id();}
     }
     private final DeliveryDatabase data;
@@ -84,7 +84,9 @@ class RepositorySync {
     }
     Connection status(String id,String account) {
         return data.db.queryForObject("""
-            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth,b.method,c.paused,b.expires_at=0,p.gitlab_host
+            select p.repository,c.healthy,c.last_success,p.repository_id,b.user_id,b.username,p.creator,c.oauth,b.method,c.paused,b.expires_at=0,p.gitlab_host,
+                (p.repository_id is null and p.repository is not null or exists(
+                    select 1 from delivery_repository r where r.project=p.id and r.instance=p.gitlab_host and r.attached=true))
             from delivery_project p left join delivery_connection c on p.id=c.project and c.account=?
             left join delivery_gitlab_binding b on b.account=? and b.instance=? where p.id=?
             """,(r,i)->{
@@ -92,7 +94,7 @@ class RepositorySync {
                 boolean visible=sameInstance && r.getBoolean(2) && (!r.getBoolean(8) || r.getObject(5)!=null && !r.getBoolean(11));
                 var identity=r.getObject(5)==null?null:new GitLab.Identity(r.getLong(5),r.getString(6));
                 return new Connection(visible?r.getString(1):null,visible?r.getObject(4,Long.class):null,
-                    visible,sameInstance?r.getString(3):null,identity,settings.enabled(),r.getString(1)!=null,
+                    visible,sameInstance?r.getString(3):null,identity,settings.enabled(),r.getBoolean(13),
                     Boolean.FALSE.equals(r.getObject(8)),r.getString(9),r.getBoolean(10),r.getBoolean(11));
             },account,account,git.host,id);
     }
@@ -204,7 +206,7 @@ class RepositorySync {
         }
         if(data.db.queryForObject("select count(*) from delivery_project where id=? and gitlab_host=? and repository_id=?",
                 Integer.class,id,git.host,number)!=1) throw new ResponseStatusException(CONFLICT);
-        if(row.get("repository_id")==null) ProjectRepositories.saveAssociation(data,id,git.host,number,repository);
+        if(row.get("repository_id")==null) ProjectRepositories.saveAssociation(data,id,git.host,number,repository,host==null);
         return token;
     }
     // Old installations stored no project ID. Check archived GitLab objects before first pin.
@@ -246,7 +248,7 @@ class RepositorySync {
         and (c.oauth=false or (b.account is not null and (b.expires_at is null or b.expires_at<>0)))
         """;
     List<Long> repositories(String id) {
-        return data.db.queryForList("select repository_id from delivery_repository where project=? and instance=? order by repository_id",
+        return data.db.queryForList("select repository_id from delivery_repository where project=? and instance=? and attached=true order by repository_id",
             Long.class,id,git.host);
     }
     List<Long> associated(String id,String account) {
@@ -281,8 +283,9 @@ class RepositorySync {
         boolean primary=number==null || number.equals(row.get("repository_id"));
         boolean usePersonal=!primary || (boolean)row.get("personal");
         String path=(String)row.get("repository");
-        if(!primary) {
-            var paths=data.db.queryForList("select path from delivery_repository where project=? and instance=? and repository_id=?",
+        if(number==null) number=(Long)row.get("repository_id");
+        if(number!=null) {
+            var paths=data.db.queryForList("select path from delivery_repository where project=? and instance=? and repository_id=? and attached=true",
                 String.class,id,git.host,number);
             if(paths.isEmpty()) return null;
             path=paths.get(0);
@@ -290,7 +293,6 @@ class RepositorySync {
         var credential=usePersonal?personal.current(account):
             new GitLab.Token(tokens.open(id+"/"+account,(String)row.get("credential")),false,null,0);
         if(credential==null) return null;
-        if(number==null) number=(Long)row.get("repository_id");
         if(number==null) {
             try {number=verify(id,path,credential).id();}
             catch(ResponseStatusException e) {
@@ -319,7 +321,7 @@ class RepositorySync {
                 String.class,id,account).stream().findFirst().orElse(null))) return null;
         try {
             var repo=git.readable(credential,git.optional(credential,GitLab.project(number.toString())));
-            if(repo!=null && repo.id()==number && repo.path().equals(path)) return source;
+            if(repo!=null && repo.id()==number && repo.path().equals(path)) return state(id,account,token,primary);
         } catch(ResponseStatusException e) {
             unavailable(id,account,source);
             if(e.getStatusCode().is5xxServerError()) throw e;
@@ -330,9 +332,10 @@ class RepositorySync {
     }
     private Access state(String id,String account,GitLab.Token token,boolean primary) {
         return data.db.query("""
-            select generation,healthy,last_success from delivery_repository_sync
-            where project=? and account=? and instance=? and repository_id=?
-            """,(r,i)->new Access(token.repository(),token,r.getString(1),r.getBoolean(2),r.getString(3),primary),
+            select s.generation,s.healthy,s.last_success,r.legacy_references from delivery_repository_sync s
+            join delivery_repository r on r.project=s.project and r.instance=s.instance and r.repository_id=s.repository_id
+            where s.project=? and s.account=? and s.instance=? and s.repository_id=? and r.attached=true
+            """,(r,i)->new Access(token.repository(),token,r.getString(1),r.getBoolean(2),r.getString(3),primary,r.getBoolean(4)?null:token.id()),
             id,account,git.host,token.id()).stream().findFirst().orElse(null);
     }
     @Scheduled(fixedDelayString="${delivery.sync-period-ms:120000}")
@@ -430,7 +433,7 @@ class RepositorySync {
             long number=body.path("project").path("id").asLong();
             var rows=data.db.queryForList("""
                 select p.repository_id,p.hook_secret,r.path,r.hook_secret as source_secret
-                from delivery_project p left join delivery_repository r on r.project=p.id and r.instance=p.gitlab_host and r.repository_id=?
+                from delivery_project p left join delivery_repository r on r.project=p.id and r.instance=p.gitlab_host and r.repository_id=? and r.attached=true
                 where p.id=? and p.gitlab_host=? for update of p
                 """,number,id,git.host);
             if(rows.isEmpty()) throw new ResponseStatusException(FORBIDDEN);

@@ -4,7 +4,7 @@ import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 const failures=new Set(),revoked=new Set(),updates=new Set();
-const grants=new Map();
+const grants=new Map(), integrationNotes=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
 const revisions=[first,second,code].map((sha,i)=>({id:i+1,head_commit_sha:sha,created_at:date([1,4,11][i])}));
@@ -19,6 +19,12 @@ const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), reading
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
+  if(url.pathname==='/integration') {
+    let body=''; for await(const chunk of req) body+=chunk;
+    const rows=JSON.parse(body).map((result,index)=>({id:101+index,body:'交付测试\n'+JSON.stringify(result)}));
+    integrationNotes.set(Number(url.searchParams.get('user')),rows);
+    return send({});
+  }
   if(url.pathname==='/health') return send({});
   if(url.pathname==='/offline') {
     if(req.method==='DELETE') offline.delete(url.searchParams.get('token')); else offline.add(url.searchParams.get('token'));
@@ -112,15 +118,17 @@ createServer(async(req,res)=>{
     if(req.method==='DELETE') set.delete(key); else set.add(key);
     return send({});
   }
+  const visibleProjects=new Map(repositories);
+  if(updates.has(userId+'/replacement')) visibleProjects.set('team/frontend',41);
   const allowed=path=>!revoked.has(userId+'/'+repositories.get(path)) && ([802,803].includes(userId)?path==='team/frontend':path!=='team/hidden');
-  if(url.pathname==='/api/v4/projects') return send([...repositories]
+  if(url.pathname==='/api/v4/projects') return send([...visibleProjects]
     .filter(([path])=>allowed(path) && path.startsWith('team/'))
     .map(([path_with_namespace,id])=>({id,path_with_namespace})));
   const match=url.pathname.match(/^\/api\/v4\/projects\/([^/]+)/);
   if(match) {
     const key=decodeURIComponent(match[1]);
     if(/^\d+$/.test(key)) {
-      const path=[...repositories].find(([,id])=>id===Number(key))?.[0];
+      const path=[...visibleProjects].find(([,id])=>id===Number(key))?.[0];
       if(!path || replaced.has(token)) return send({},404);
       if(path.startsWith('delivery/') && match[0]===url.pathname) return send({id:Number(key),path_with_namespace:path});
       url.pathname=url.pathname.replace('/projects/'+key,'/projects/'+encodeURIComponent(path));
@@ -131,16 +139,22 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(userId>=901 && userId<=908 && match) {
-    const id=repositories.get(projectPath),key=userId+'/'+id;
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=939)) && match) {
+    const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
-    const sha=id===31?first:second;
+    const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
     if(!path) return send({id,path_with_namespace:projectPath});
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
-    if([907,908].includes(userId)) {
+    if([907,908,931,932].includes(userId)) {
       const single='生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
+      if(id===32 && path.startsWith('/issues/12/notes')) {
+        const rows=integrationNotes.get(userId)||[];
+        if(path.endsWith('/notes')) return send(rows);
+        const row=rows.find(r=>path.endsWith('/'+r.id));
+        return send(row||{},row?200:404);
+      }
       const req=[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
       const body=req.map(r=>'- [ ] '+r+(r===single?'（MR：team/frontend!12）':'')).join('\n')+'\n- [ ] 保存记录。（依赖：等待复核。）';
       Object.assign(issue,{project_id:id,description:body});
@@ -161,7 +175,7 @@ createServer(async(req,res)=>{
         content:Buffer.from([...req.slice(0,4),'保存记录。'].join('\n')).toString('base64')});
       if(path==='/pipelines') return send([{id:1,sha}]);
       if(path==='/pipelines/1/jobs') return send([{id:2,commit:{id:sha},artifacts_file:{filename:'report.zip'}}]);
-      if(path==='/jobs/2/artifacts/delivery-tests.json') return send([single,joint].map(scenario=>({scenario,sha,environment:'production',result:'pass'})));
+      if(path==='/jobs/2/artifacts/delivery-tests.json') return send([single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:userId===931?'blue':'',result:'pass'})));
     }
     if(path==='/issues') return send([issue]);
     if(path==='/issues/12') return send(issue);
@@ -179,6 +193,11 @@ createServer(async(req,res)=>{
     if(path.endsWith('/versions')) return send([{id:1,created_at:date(1),head_commit_sha:sha},
       ...head===code?[{id:2,created_at:date(4),head_commit_sha:head}]:[]]);
     if(path.includes('/versions/')) return send({diffs:[{new_path:'payments/main.js'},{new_path:'Spec.md'}]});
+    if(userId===909 && id===31) {
+      const change={...notes[0],system:false,id:52,body:'修改建议：正式环境支付失败后最多重试 42 次。'};
+      if(path.endsWith('/notes')) return send([notes[0],change]);
+      if(path.endsWith('/notes/52')) return send(change);
+    }
     if(path.endsWith('/notes')) return send([notes[0]]);
     if(path.endsWith('/notes/31')) return send(notes[0]);
     if(path.endsWith('/approvals')) return send({approved:true});

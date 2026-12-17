@@ -118,17 +118,26 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
     private Snapshot project(Target target,Revision revision,Map<SelectedMerge,Reader> readers) {
         var byScenario=new LinkedHashMap<String,List<MergeCheck>>();
         var decisions=new LinkedHashMap<String,List<Row>>();
+        var integrations=new LinkedHashMap<TestResult,Reader>();
         var hidden=new HashSet<String>();
         for(var part:revision.parts) if(!readers.containsKey(part.merge)) hidden.addAll(part.scenarios);
         for(var part:revision.parts) {
             var m=part.merge;
             var reader=readers.get(m);
             if(reader==null) continue;
+            for(var test:part.report.tests()) {
+                if(test.versions().isEmpty() || !test.applies(target)) continue;
+                if(!test.sha().isEmpty() && !test.sha().equals(part.report.sha())) continue;
+                integrations.putIfAbsent(test,reader);
+            }
             var projected=tasks.project(new Stored(revision.number,revision.at,part.report),target,reader);
             var review=part.review;
             var rule=approval(reader,m,part.report.sha());
             boolean reviewed=review.proof!=null && rule!=null && label(rule).equals(review.proof.quote()) && reader.allows(review.proof);
             String status=reviewed || review.proof==null?review.status:"待核实";
+            // A missing proof must never turn a joint requirement into an independent one.
+            for(var scenario:part.scenarios)
+                if(projected.items().stream().noneMatch(row->row.scenario().equals(scenario))) hidden.add(scenario);
             for(var row:projected.items()) {
                 if(hidden.contains(row.scenario()) || !part.scenarios.contains(row.scenario())) continue;
                 var evidence=new ArrayList<>(row.evidence());
@@ -143,24 +152,56 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             }
         }
         var rows=new ArrayList<Row>();
-        for(var entry:byScenario.entrySet()) rows.add(summarize(target,entry.getKey(),entry.getValue(),decisions.get(entry.getKey())));
+        for(var entry:byScenario.entrySet()) {
+            var scenario=entry.getKey();
+            if(hidden.contains(scenario)) continue;
+            var checks=entry.getValue();
+            var joint=integration(scenario,checks,integrations);
+            rows.add(summarize(target,scenario,checks,decisions.get(scenario),joint));
+        }
         return new Snapshot(revision.number,revision.at,"",target.environment(),target.configuration(),rows,List.of(),List.of(),false);
     }
 
-    private Row summarize(Target target,String scenario,List<MergeCheck> checks,List<Row> decisions) {
+    record Integration(String status,List<Citation> evidence) {}
+    private Integration integration(String scenario,List<MergeCheck> checks,Map<TestResult,Reader> records) {
+        if(checks.stream().map(MergeCheck::repositoryId).distinct().count()<2 && !scenario.contains("联调"))
+            return new Integration("",List.of());
+        var expected=new HashSet<TestedVersion>();
+        for(var check:checks) expected.add(new TestedVersion(check.repositoryId(),check.mr(),check.sha()));
+        var outcomes=new HashSet<String>();
+        var evidence=new ArrayList<Citation>();
+        records.forEach((record,reader)->{
+            if(!record.scenario().equals(scenario) || record.versions().size()!=expected.size() ||
+                !expected.equals(new HashSet<>(record.versions()))) return;
+            var source=record.source();
+            if(!record.sha().isEmpty() && expected.stream().noneMatch(v->v.sha().equals(record.sha()) &&
+                    (source.belongsTo(ticket.access.repository()) || v.repositoryId()==reader.access.id()))) return;
+            if(!reader.allows(source)) return;
+            evidence.add(new Citation(source.url(),source.quote()));
+            outcomes.add(record.outcome());
+        });
+        return new Integration(outcomes.size()>1?"结果矛盾":outcomes.contains("fail")?"失败":
+            outcomes.contains("pass")?"通过":"待测试",List.copyOf(evidence));
+    }
+    private Row summarize(Target target,String scenario,List<MergeCheck> checks,List<Row> decisions,Integration joint) {
         String approval=decisions.stream().map(Row::approval).filter(s->!s.equals("已获批")).findFirst().orElse("已获批");
         String implementation=checks.stream().anyMatch(c->c.implementation().equals("缺口"))?"缺口":
             checks.stream().allMatch(c->c.implementation().equals("符合"))?"符合":"无法确定";
-        boolean joint=checks.stream().map(MergeCheck::repositoryId).distinct().count()>1 || scenario.contains("联调");
-        String test=checks.stream().map(MergeCheck::test).filter(s->s.equals("失败") || s.equals("结果矛盾")).findFirst()
-            .orElse(joint || checks.stream().anyMatch(c->!c.test().equals("通过"))?"待测试":"通过");
+        var tests=new HashSet<String>();
+        checks.forEach(c->tests.add(c.test()));
+        if(!joint.status.isEmpty()) tests.add(joint.status);
+        String test=tests.contains("结果矛盾")?"结果矛盾":tests.contains("失败")?"失败":tests.contains("待测试")?"待测试":"通过";
         var todo=new LinkedHashSet<String>();
         for(var row:decisions) if(!row.todo().isEmpty()) todo.add(row.todo());
         if(checks.stream().anyMatch(c->!c.review().equals("已获批"))) todo.add("核实 MR 审批");
-        if(joint) todo.add("补充联调测试");
+        switch(joint.status) {
+            case "待测试" -> todo.add("补充联调测试证据");
+            case "失败" -> todo.add("联调失败，修复并复测");
+            case "结果矛盾" -> todo.add("解释联调差异并复测");
+        }
         var sources=new LinkedHashSet<Citation>();
         sources.add(new Citation(investigation.base(target)+"issues/"+target.issue(),"需求 #"+target.issue()+" · "+scenario));
         decisions.forEach(row->sources.addAll(row.evidence()));
-        return new Row(scenario,approval,implementation,test,String.join("、",todo),List.copyOf(sources),checks);
+        return new Row(scenario,approval,implementation,test,String.join("、",todo),List.copyOf(sources),checks,joint.status,joint.evidence);
     }
 }

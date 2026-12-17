@@ -48,8 +48,8 @@ class ProjectEvidence {
             doc.context().passage(ref.start()),heading);
     }
     record Business(String module,String name,boolean excluded) {}
-    record Sources(List<Document> documents,boolean online,List<String> roots,Map<String,Long> repositories) {
-        Sources(List<Document> documents,boolean online,List<String> roots) {this(documents,online,roots,Map.of());}
+    record Sources(List<Document> documents,boolean online,List<String> roots,Map<String,Long> repositories,boolean partial) {
+        Sources(List<Document> documents,boolean online,List<String> roots) {this(documents,online,roots,Map.of(),false);}
         Sources(List<Document> documents,boolean online) { this(documents,online,List.of()); }
         String visibility() {return online?"个人手册、项目共享文档及本人可读 GitLab 资料":"个人手册和项目共享文档（GitLab 未连接或不可读）";}
     }
@@ -81,15 +81,12 @@ class ProjectEvidence {
         }
     }
     Sources questionSources(String project,String account,Instant at,Scope scope) {
-        if(scope==null || scope.repositoryId==null) return sources(project,account,at,null);
+        if(scope==null || scope.repositoryId==null) return sources(project,account,at,null,Selection.ALL);
+        if(scope.repositoryId==0) return sources(project,account,at,null,new Selection(true,Set.of()));
         return sources(project,account,at,null,new Selection(false,Set.of(scope.repositoryId)));
     }
     Sources sources(String project,String account,Instant at,Reference pinned) {
-        projects.require(project,account);
-        if(pinned!=null) return sources(project,account,at,pinned,Selection.ALL);
-        sync.associated(project,account);
-        Long primary=library.data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,project);
-        return sources(project,account,at,pinned,new Selection(true,primary==null?Set.of():Set.of(primary)));
+        return sources(project,account,at,pinned,Selection.ALL);
     }
     Sources searchable(String project,String account) {
         return sources(project,account,Instant.now(),null,Selection.ALL);
@@ -103,7 +100,8 @@ class ProjectEvidence {
         if(selection.ids!=null && selection.ids.isEmpty() || pinned!=null && local(pinned)) return new Sources(docs,false);
         var roots=new TreeSet<String>();
         var readable=new LinkedHashMap<String,Long>();
-        for(long number:sync.associated(project,account)) {
+        var associated=sync.associated(project,account);
+        for(long number:associated) {
             if(!selection.includes(number)) continue;
             RepositorySync.Access access=null;
             try {
@@ -126,7 +124,8 @@ class ProjectEvidence {
                 if(access!=null) sync.unavailable(project,account,access);
             }
         }
-        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable);
+        int expected=selection.ids==null?associated.size():selection.ids.size();
+        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,readable.size()<expected);
     }
     List<Business> businesses(String project,Sources sources) {
         var modules=new TreeSet<String>(sources.roots);

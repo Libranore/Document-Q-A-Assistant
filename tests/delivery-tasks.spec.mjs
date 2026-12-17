@@ -268,7 +268,7 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     const t=await f.create(maker.request),url=f.root+'/tasks/'+t.id;
     expect(t.canComplete).toBeTruthy();
     expect((await heir.request.post(url+'/complete',{data:{}})).status()).toBe(403);
-    expect((await page.request.post(url+'/transfer',{data:{account:accounts[1]}})).status()).toBe(409);
+    expect((await maker.request.post(url+'/transfer',{data:{account:accounts[1]}})).status()).toBe(403);
     expect((await page.request.delete(f.root+'/members/'+accounts[0])).ok()).toBeTruthy();
     await f.open();await page.getByLabel('接手成员').selectOption(accounts[1]);await page.getByRole('button',{name:'转交任务'}).click();
     await expect(page.locator('#taskReport h3')).toContainText(accounts[1]);
@@ -482,4 +482,24 @@ test('复制各状态任务只带入可编辑范围，副本不影响原任务',
   await expect(panel.locator('h3')).toContainText('草稿');
   await expect(panel.getByLabel('交付票据')).toBeEditable();
   await expect(panel).not.toContainText('遗漏数据库改动');
+});
+
+test('原负责人在任时也可转交，保留双方、操作者与清单，仅接手人能确认',async({page,request})=>{
+  const f=await fixture(page,'active-transfer'), guest=user(), api=page.request;
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await post(request,f.root+'/accept',{});
+  await post(request,f.root+'/connection',{token:'full-'+guest.account});
+  await f.stage('passed');
+  const created=await f.create(request),url=f.root+'/tasks/'+created.id;
+  const transfer=account=>api.post(url+'/transfer',{data:{account}});
+  expect((await transfer(user().account)).status()).toBe(400);
+  const moved=await post(api,url+'/transfer',{account:f.creator.account});
+  expect(moved.creator).toBe(guest.account);
+  expect(moved.history.at(-1)).toMatchObject({from:guest.account,actor:f.creator.account,assignee:f.creator.account});
+  expect(moved.mergeRequests).toEqual(created.mergeRequests);
+  expect((await request.post(url+'/complete',{data:created.snapshots.at(-1)})).status()).toBe(403);
+  const {revision,sha}=(await (await api.get(url)).json()).snapshots.at(-1);
+  expect((await post(api,url+'/complete',{revision,sha})).completed).toBe(true);
+  expect((await transfer(guest.account)).status()).toBe(409);
 });

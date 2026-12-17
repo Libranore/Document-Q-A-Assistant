@@ -55,15 +55,17 @@ class DeliveryTasks {
         return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
     }
     record Summary(String id,String creator,String owner,boolean completed,Status status) {}
-    record Event(String action,String actor,String assignee,String at,String reason) {}
+    record Event(String action,String actor,String assignee,String at,String reason,String from) {}
     record Citation(String url,String quote,String digest) {
         Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\n"+quote));}
     }
     record MergeCheck(long repositoryId,String repository,int mr,String sha,String review,String implementation,
                       String test,List<Citation> evidence,List<Citation> discussions,List<Citation> suggestions) {}
-    record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence,List<MergeCheck> merges) {
+    record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence,List<MergeCheck> merges,
+               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) String integrationTest,
+               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<Citation> integration) {
         Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence) {
-            this(scenario,approval,implementation,test,todo,evidence,List.of());
+            this(scenario,approval,implementation,test,todo,evidence,List.of(),"",List.of());
         }
     }
     record Snapshot(int revision,String at,String sha,String environment,String configuration,List<Row> items,List<Citation> release,
@@ -153,6 +155,22 @@ class DeliveryTasks {
             }
         });
         return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources));
+    }
+    // Starting a draft and detaching a repository must see one another's committed scope.
+    private void lockProject(String project) {
+        data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
+    }
+    List<String> dependingOn(String project,long repositoryId,Long original) {
+        var ids=data.db.queryForList("""
+            select id from delivery_task where project=? and completed=false and draft_version is null and cancellation_reason is null
+            """,String.class,project);
+        var blockers=new ArrayList<String>();
+        for(var id:ids) {
+            var task=task(project,id);
+            if(task.status()==Status.IN_PROGRESS && (Objects.equals(task.issueRepositoryId==null?original:task.issueRepositoryId,repositoryId)
+                    || task.picks.stream().anyMatch(p->p.repositoryId==repositoryId))) blockers.add(id);
+        }
+        return blockers;
     }
     private Task task(String project,String id) {
         return data.db.query("select * from delivery_task where project=? and id=? for update",(r,i)->
@@ -263,6 +281,7 @@ class DeliveryTasks {
         String account=Accounts.current(request);
         projects.require(project,account);
         return runs.execute("start",response,()->data.tx.execute(tx->{
+            lockProject(project);
             var draft=task(project,id);
             draft.requireDraft(account,input.version);
             if(draft.target.mr()==0 && draft.picks.isEmpty() || draft.target.environment().isBlank()) throw new ResponseStatusException(CONFLICT);
@@ -281,6 +300,7 @@ class DeliveryTasks {
         if(input.issueRepositoryId!=null || input.mergeRequests!=null || input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120 || (input.configuration!=null && input.configuration.length()>120))
             throw new ResponseStatusException(BAD_REQUEST);
         return runs.execute("create",response,()->data.tx.execute(tx->{
+            lockProject(project);
             var access=sync.access(project,account);
             if(access==null) throw new ResponseStatusException(CONFLICT,"请先连接 GitLab");
             String id=UUID.randomUUID().toString();
@@ -340,7 +360,7 @@ class DeliveryTasks {
         projects.owner(project,account);
         return runs.execute("transfer",response,()->data.tx.execute(tx->{
             var task=task(project,id);
-            if(task.status()!=Status.IN_PROGRESS || member(project,task.owner)) throw new ResponseStatusException(CONFLICT);
+            if(task.status()!=Status.IN_PROGRESS || task.owner.equals(input.account)) throw new ResponseStatusException(CONFLICT);
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=? where id=?",input.account,id);
             event(id,"转交",account,input.account);
@@ -374,7 +394,7 @@ class DeliveryTasks {
                 new MultiMergeReport(this,data,sync,investigation,reader).snapshots(task,merges,issue,visible && active && refresh && task.owner.equals(account)):
                 List.<Snapshot>of();
             return new View(task.id,task.creator,task.owner,task.completed,false,
-                active && membership.creator().equals(account) && !member(project,task.owner),
+                active && membership.creator().equals(account),
                 task.canCancel(account,membership.creator()),!visible?"部分资料不可访问":active?"清单已锁定":"",events(task),snapshots,
                 task.status(),visible?t:null,task.draftVersion,null,visible?task.issueRepositoryId:null,merges);
         }
@@ -423,7 +443,7 @@ class DeliveryTasks {
             """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),t.configuration(),task.id,merge.path("sha").asText())>0)
             status="新版已有核对任务";
         return new View(task.id,task.creator,task.owner,completed,canComplete,
-            active && membership.creator().equals(account) && !member(project,task.owner),
+            active && membership.creator().equals(account),
             task.canCancel(account,membership.creator()),status,events(task),snapshots,
             task.status(),visible?t:null,null,visible && !snapshots.isEmpty()?snapshots.get(snapshots.size()-1).sha:null,
             visible?access.id():null,merges);
@@ -442,9 +462,9 @@ class DeliveryTasks {
         return result;
     }
     private List<Event> events(Task task) {
-        return data.db.query("select action,actor,assignee,occurred from delivery_task_event where task=? order by seq",
+        return data.db.query("select action,actor,assignee,occurred,lag(assignee) over(order by seq) from delivery_task_event where task=? order by seq",
             (r,i)->new Event(r.getString(1),r.getString(2),r.getString(3),r.getString(4),
-                "取消".equals(r.getString(1))?task.cancellationReason:null),task.id);
+                "取消".equals(r.getString(1))?task.cancellationReason:null,"转交".equals(r.getString(1))?r.getString(5):null),task.id);
     }
     class Reader {
         final RepositorySync.Access access;

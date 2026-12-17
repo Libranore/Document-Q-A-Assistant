@@ -11,6 +11,7 @@ class GitLabTimeline {
     private final GitLab git;
     GitLabTimeline(GitLab git) { this.git=git; }
     static String notice(String body) {
+        if(body.strip().matches("(?s)^修改建议[：:].+")) return "suggestion";
         if(body.strip().matches("(?s)^(采纳理由|采纳原因|决定理由)[：:].+")) return "adoption";
         if(body.strip().matches("(?s)^(讨论意见|讨论|建议|个人意见)[：:].+")) return "discussion";
         String decision="";

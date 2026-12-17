@@ -81,7 +81,9 @@ class InquiryRuns {
         String token=UUID.randomUUID().toString();
         var attempt=new Attempt(project,account,key,token);
         try {
-            if(sync.initialize(project,account).connected()) {
+            var connection=sync.initialize(project,account);
+            if(connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
+                    && sync.repositories(project).size()>1) {
                 String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
                     projects.require(project,account);
                     charge(key,token,n);
@@ -163,8 +165,9 @@ class InquiryRuns {
             String query=checkpoint.result.query(checkpoint.question);
             var proposed=tool.plan();
             String explicit=EvidenceSearch.environment(query);
-            Plan plan=new Plan(proposed.topic(),explicit.isBlank()?proposed.scope():explicit,
-                follow!=null && follow.reason()?"reason":proposed.intent());
+            String intent=follow!=null && follow.reason()?"reason":proposed.intent();
+            if(intent.equals("code") && !query.matches("(?is).*(代码|提交|实现|commit|sha|diff).*")) intent="decision";
+            Plan plan=new Plan(proposed.topic(),explicit.isBlank()?proposed.scope():explicit,intent);
             if(!phase.equals(tool.phase()) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             var scope=checkpoint.result.scope();
             var hits=search.rank(query,plan,evidence.scoped(project,sources,scope),
@@ -172,6 +175,7 @@ class InquiryRuns {
             boolean partial=phase.equals("sources") && sources.online();
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
                 history.answer(query,plan,hits,checkpoint.at);
+            if(sources.partial()) answer=new Answer(answer.text(),answer.citations(),true);
             Phase next=Phase.read(tool.next());
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
             phase=phase.equals("sources") && !sources.online()?"done":next.code();

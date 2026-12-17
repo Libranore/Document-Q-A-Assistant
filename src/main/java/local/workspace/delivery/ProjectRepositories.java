@@ -20,8 +20,10 @@ class ProjectRepositories {
     private final PrivateProjects projects;
     private final RepositorySync sync;
     private final GitLab git;
+    private final DeliveryTasks tasks;
 
-    ProjectRepositories(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,GitLab git) {
+    ProjectRepositories(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,GitLab git,DeliveryTasks tasks) {
+        this.tasks=tasks;
         this.data=data; this.projects=projects; this.sync=sync; this.git=git;
     }
     private Map<Long,Repository> candidates(GitLab.Token token,Set<Long> requested) {
@@ -64,6 +66,34 @@ class ProjectRepositories {
         projects.require(id,account);
         return new Listing(visible,visible.size()<ids.size() || visible.stream().anyMatch(r->!r.connected));
     }
+    record Detachment(String message,List<String> tasks) {}
+    @DeleteMapping("/repositories/{number}")
+    org.springframework.http.ResponseEntity<Detachment> detach(@PathVariable String id,@PathVariable long number,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.owner(id,account);
+        return data.tx.execute(tx->{
+            Long original=data.db.queryForObject("select repository_id from delivery_project where id=? for update",Long.class,id);
+            if(!sync.repositories(id).contains(number)) throw new ResponseStatusException(NOT_FOUND);
+            var blockers=tasks.dependingOn(id,number,original);
+            if(!blockers.isEmpty()) {
+                boolean visible=sync.verified(id,account,number)!=null;
+                return org.springframework.http.ResponseEntity.status(CONFLICT)
+                    .body(new Detachment("请先完成或取消相关交付任务",visible?blockers:List.of()));
+            }
+            data.db.update("""
+                update delivery_repository set attached=false,hook_secret=null where project=? and instance=? and repository_id=?
+                """,id,git.host,number);
+            data.db.update("""
+                update delivery_repository_sync set healthy=false,generation=? where project=? and instance=? and repository_id=?
+                """,UUID.randomUUID().toString(),id,git.host,number);
+            data.db.update("delete from delivery_repository_change where project=? and instance=? and repository_id=?",id,git.host,number);
+            if(Objects.equals(original,number)) {
+                data.db.update("update delivery_connection set healthy=false,last_success=null where project=?",id);
+                data.db.update("update delivery_project set hook_secret=? where id=?",UUID.randomUUID().toString(),id);
+            }
+            return org.springframework.http.ResponseEntity.ok(new Detachment("已解除关联",List.of()));
+        });
+    }
     @PostMapping(value="/repositories",consumes="application/json")
     Map<String,Object> associate(@PathVariable String id,@RequestBody Selection input,HttpServletRequest request) {
         String account=Accounts.current(request);
@@ -97,7 +127,10 @@ class ProjectRepositories {
             var secrets=new LinkedHashMap<Long,String>();
             Long primary=data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,id);
             for(var repo:selection) {
-                saveAssociation(data,id,git.host,repo.id(),repo.path());
+                saveAssociation(data,id,git.host,repo.id(),repo.path(),false);
+                if(data.db.update("""
+                    update delivery_repository set attached=true where project=? and instance=? and repository_id=? and path=?
+                    """,id,git.host,repo.id(),repo.path())!=1) throw new ResponseStatusException(CONFLICT);
                 if(Objects.equals(primary,repo.id())) secrets.put(repo.id(),(String)response.get("hookSecret"));
                 else {
                     data.db.update("""
@@ -112,10 +145,10 @@ class ProjectRepositories {
             return response;
         });
     }
-    static void saveAssociation(DeliveryDatabase data,String id,String host,long number,String path) {
+    static void saveAssociation(DeliveryDatabase data,String id,String host,long number,String path,boolean legacy) {
         data.db.update("""
-            insert into delivery_repository(project,instance,repository_id,path) values(?,?,?,?) on conflict do nothing
-            """,id,host,number,path);
+            insert into delivery_repository(project,instance,repository_id,path,legacy_references) values(?,?,?,?,?) on conflict do nothing
+            """,id,host,number,path,legacy);
     }
 
     // The old client submits a path before it has a token. This is only a pending

@@ -34,7 +34,7 @@ class ProjectSearch {
         return identity(ref,number);
     }
     private static String identity(Reference ref,int number) {
-        return EvidenceSearch.digest(ref.repository()+"|"+number+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
+        return EvidenceSearch.digest((ref.repositoryId()==null?"":ref.repositoryId()+"|")+ref.repository()+"|"+number+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
     }
     @GetMapping("/search")
     Results find(@PathVariable String id,@RequestParam String q,@RequestParam(required=false) String branch,
@@ -78,7 +78,7 @@ class ProjectSearch {
         Reference pinned=null;
         if("issue".equals(origin)) {
             if(version==null || version<=0 || revision==null || !revision.matches("[a-f0-9]{64}")) throw new ResponseStatusException(BAD_REQUEST);
-            pinned=Reference.issue("",version,revision,"",null);
+            pinned=Reference.issue("",repositoryId,version,revision,"",null);
         } else if(origin!=null) {
             if(!Set.of("shared","personal").contains(origin) || document==null || version==null) throw new ResponseStatusException(BAD_REQUEST);
             pinned=Reference.manual(origin.equals("personal")?SourceKind.PERSONAL:SourceKind.SHARED,document.toString(),version,"",null);

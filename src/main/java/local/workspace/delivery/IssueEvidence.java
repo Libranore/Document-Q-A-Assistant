@@ -55,7 +55,7 @@ class IssueEvidence {
                 select revision,occurred,title,body from delivery_issue_version where project=? and account=? and repository=?
                 and iid=? and object_id=? and occurred<=?
                 """+version+" order by occurred desc limit 1",(r,i)->{
-                    var ref=Reference.issue(access.repository(),iid,r.getString(1),"#"+iid+" "+r.getString(3),r.getTimestamp(2).toInstant());
+                    var ref=Reference.issue(access.repository(),access.referenceId(),iid,r.getString(1),"#"+iid+" "+r.getString(3),r.getTimestamp(2).toInstant());
                     return new Document(ref,r.getString(4).isBlank()?r.getString(3):r.getString(4),List.of(),url,url,context);
                 },args.toArray()));
         }

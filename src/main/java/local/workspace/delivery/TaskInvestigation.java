@@ -23,10 +23,13 @@ class TaskInvestigation {
         Source(String endpoint,String url,String quote) {this(endpoint,url,quote,null);}
         boolean belongsTo(String repository) {return endpoint.startsWith(GitLab.project(repository)+"/");}
     }
-    record TestResult(String scenario,String sha,String environment,String configuration,String outcome,Source source,String corrects,String observation,String subject,Source log) {
+    record TestedVersion(long repositoryId,int mr,String sha) {}
+    record TestResult(String scenario,String sha,String environment,String configuration,String outcome,Source source,String corrects,String observation,String subject,Source log,List<TestedVersion> versions) {
+        TestResult {versions=versions==null?List.of():List.copyOf(versions);}
         String key() {return digest(source.url+"\n"+source.quote);}
         Map<String,String> identity() {return Map.of("sha",sha,"environment",environment,"configuration",configuration,"scenario",scenario,"digest",key());}
-        boolean matches(Target target,String revision) {return sha.equals(revision) && environment.equals(target.environment) && configuration.equals(target.configuration);}
+        boolean matches(Target target,String revision) {return versions.isEmpty() && sha.equals(revision) && applies(target);}
+        boolean applies(Target target) {return environment.equals(target.environment) && configuration.equals(target.configuration);}
     }
     record Item(String scenario,String gate,List<Source> approvals,String code,String fingerprint,Source implementation) {}
     record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,Map<String,List<String>> acceptance) {}
@@ -162,7 +165,7 @@ class TaskInvestigation {
         readJobs(t,token,sha,tests);
         var acceptance=new HashMap<String,List<String>>();
         var affected=new ArrayList<String>();
-        var readable=tests.stream().filter(r->readableTest(r.source.belongsTo(ticket.target.repository)?ticket.token:token,r)).toList();
+        var readable=tests.stream().filter(r->r.versions.isEmpty()).filter(r->readableTest(r.source.belongsTo(ticket.target.repository)?ticket.token:token,r)).toList();
         for(var item:items) {
             if(!item.gate.equals("已获批")) continue;
             var records=readable.stream().filter(r->r.scenario.equals(item.scenario) && r.matches(t,sha)).map(TestResult::key).toList();
@@ -301,8 +304,19 @@ class TaskInvestigation {
     }
     private void addTest(JsonNode row,String sha,Source source,Set<TestResult> tests,Source log) {
         String scenario=row.path("scenario").asText(),env=row.path("environment").asText(),result=row.path("result").asText();
-        if(!sha.matches("[0-9a-f]{40}|[0-9a-f]{64}") || !row.path("sha").asText(sha).equals(sha) ||
-            scenario.isBlank() || env.isBlank() || !Set.of("pass","fail").contains(result)) return;
-        tests.add(new TestResult(scenario,sha,env,row.path("configuration").asText(""),result,source,log==null?null:row.path("correction").path("report").asText(),row.path("observation").asText(),row.path("subject").asText(),log));
+        if(scenario.isBlank() || env.isBlank() || !Set.of("pass","fail").contains(result)) return;
+        var versions=new ArrayList<TestedVersion>();
+        if(row.has("versions")) {
+            if(!row.get("versions").isArray() || row.get("versions").size()<2) return;
+            for(var v:row.get("versions")) {
+                if(!v.path("repositoryId").isIntegralNumber() || !v.path("repositoryId").canConvertToLong() ||
+                    !v.path("mr").isIntegralNumber() || !v.path("mr").canConvertToInt() ||
+                    !v.path("sha").isTextual() || !v.path("sha").asText().matches("[0-9a-f]{40}|[0-9a-f]{64}")) return;
+                versions.add(new TestedVersion(v.get("repositoryId").asLong(),v.get("mr").asInt(),v.get("sha").asText()));
+            }
+        }
+        if((versions.isEmpty() || !sha.isEmpty()) && !sha.matches("[0-9a-f]{40}|[0-9a-f]{64}")) return;
+        if(row.has("sha") && !sha.equals(row.get("sha").textValue())) return;
+        tests.add(new TestResult(scenario,sha,env,row.path("configuration").asText(""),result,source,log==null?null:row.path("correction").path("report").asText(),row.path("observation").asText(),row.path("subject").asText(),log,versions));
     }
 }
