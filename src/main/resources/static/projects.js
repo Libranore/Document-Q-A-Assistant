@@ -413,6 +413,7 @@ function mergeEditor(form,task) {
   function render() {
     suggestions.replaceChildren();
     for(const c of candidates) {
+      if(Number(fields.mr.value)===c.mr && Number(fields.mrRepositoryId.value)===c.repositoryId) continue;
       if(picks.some(p=>p.repositoryId===c.repositoryId && p.mr===c.mr)) continue;
       const select=button('纳入 '+c.repository+' !'+c.mr,()=>{
         picks.push(c);render();form.dispatchEvent(new Event('input'));
@@ -445,6 +446,8 @@ function mergeEditor(form,task) {
   }
   render();
   handle(form.querySelector('.addMerge'),'click',add);
+  fields.mr.addEventListener('input',render);
+  fields.mrRepositoryId.addEventListener('change',render);
   fields.issue.addEventListener('input',discover);
   fields.issueRepositoryId.addEventListener('change',discover);
   if(task) discover();
@@ -565,7 +568,7 @@ async function openTask(id,created) {
     for(const item of s.items) {
       const row=node('article','');row.append(node('h4',item.scenario),
         node('p',[item.approval,item.implementation,item.test,item.todo].filter(Boolean).join(' · ')));
-      if(!item.merges?.length) sources(row,item.evidence);
+      sources(row,item.merges?.length?item.evidence.slice(0,1):item.evidence);
       for(const m of item.merges || []) {
         row.append(node('h5',m.repository+' !'+m.mr+' · '+m.sha),
           node('p','MR 审批 · '+m.review+' · 实现 '+m.implementation+' · 测试 '+m.test));

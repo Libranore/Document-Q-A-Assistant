@@ -97,7 +97,7 @@ class ProjectQuestions {
         return new DecisionInquiry.FollowUp(input.conversationId,query,previous,reason,historical);
     }
     private static final Pattern NUMBER=Pattern.compile("(?i)(?:MR|需求|票据|合并请求)?\\s*([#!])([1-9][0-9]{0,8})(?![0-9])");
-    private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:md|markdown)\\b");
+    private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:markdown|md)(?![A-Za-z0-9_])");
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
     record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices) {}
     private Resolution resolve(String id,String account,Question input,Saved prior,Instant at,DecisionInquiry.FollowUp follow) {
@@ -106,8 +106,12 @@ class ProjectQuestions {
         Long selected=base.repositoryId()!=null?base.repositoryId():last==null?null:last.repositoryId();
         Integer mr=base.mr(),issue=base.issue();
         String path=base.path(),query=follow.query();
+        if(last!=null && mr==null && issue==null && path==null) {
+            mr=last.mr();issue=last.issue();path=last.path();
+        }
         var number=NUMBER.matcher(input.question);
         if(number.find()) {
+            path=null;
             mr=number.group(1).equals("!")?Integer.valueOf(number.group(2)):null;
             issue=mr==null?Integer.valueOf(number.group(2)):null;
             query=NUMBER.matcher(query).replaceFirst("").strip();
@@ -125,10 +129,14 @@ class ProjectQuestions {
             var sources=evidence.sources(id,account,at,null,ProjectEvidence.Selection.ALL);
             if(name!=null) {
                 Long source=sources.repositories().get(name);
-                if(source==null) throw new ResponseStatusException(NOT_FOUND);
-                scope=scope.in(source);
-                query=query.replace(name,"").strip();
-            } else {
+                if(source!=null) {
+                    scope=scope.in(source);
+                    query=query.replace(name,"").strip();
+                } else if(query.matches("(?s)^(改查|换成|我问的是|我指的是|仓库)\\s*.*") ||
+                        input.question.contains(name+"!") || input.question.contains(name+"#"))
+                    throw new ResponseStatusException(NOT_FOUND);
+            }
+            if(scope.repositoryId()==null && (mr!=null || issue!=null || path!=null)) {
                 var matches=new LinkedHashMap<String,String>();
                 var scoped=evidence.scoped(id,sources,scope);
                 var plan=new DecisionInquiry.Plan("",EvidenceSearch.environment(query),

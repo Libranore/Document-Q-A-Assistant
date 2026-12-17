@@ -17,9 +17,11 @@ import static local.workspace.delivery.EvidenceSearch.digest;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class TaskInvestigation {
     record Target(String repository,int issue,int mr,String environment,String configuration) {}
+    record Ticket(Target target,GitLab.Token token,JsonNode issue,List<Document> documents) {}
     record ApprovalProof(int mr,String sha,String path,String blob,String action,String actor,Instant at) {}
     record Source(String endpoint,String url,String quote,ApprovalProof approval) {
         Source(String endpoint,String url,String quote) {this(endpoint,url,quote,null);}
+        boolean belongsTo(String repository) {return endpoint.startsWith(GitLab.project(repository)+"/");}
     }
     record TestResult(String scenario,String sha,String environment,String configuration,String outcome,Source source,String corrects,String observation,String subject,Source log) {
         String key() {return digest(source.url+"\n"+source.quote);}
@@ -28,7 +30,9 @@ class TaskInvestigation {
     }
     record Item(String scenario,String gate,List<Source> approvals,String code,String fingerprint,Source implementation) {}
     record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,Map<String,List<String>> acceptance) {}
-    record Requirement(String text,List<String> dependencies) {}
+    record Requirement(String text,List<String> dependencies,List<String> merges) {
+        Requirement(String text,List<String> dependencies) {this(text,dependencies,List.of());}
+    }
     record Change(String path,String diff) {}
     record Finding(String status,String path,String quote) {}
     private final GitLab git;
@@ -43,14 +47,16 @@ class TaskInvestigation {
     static List<Requirement> requirements(String body) {
         var result=new ArrayList<Requirement>();
         for(String line:body.lines().toList()) {
-            var match=Pattern.compile("^\\s*[-*] \\[[ xX]\\] (.+?)(?:（依赖：([^）]+)）)?\\s*$").matcher(line);
-            if(match.matches()) result.add(new Requirement(match.group(1).strip(),match.group(2)==null?List.of():
-                Arrays.stream(match.group(2).split("、")).map(String::strip).toList()));
+            var match=Pattern.compile("^\\s*[-*] \\[[ xX]\\] (.+?)(?:（MR：([^）]+)）)?(?:（依赖：([^）]+)）)?\\s*$").matcher(line);
+            if(match.matches()) result.add(new Requirement(match.group(1).strip(),names(match.group(3)),names(match.group(2))));
         }
         if(result.isEmpty() && !body.isBlank()) result.add(new Requirement(body.strip(),List.of()));
         if(result.isEmpty() || result.size()>100 || result.stream().map(Requirement::text).distinct().count()!=result.size())
             throw new ResponseStatusException(UNPROCESSABLE_ENTITY,"票据需要可区分的要求");
         return result;
+    }
+    private static List<String> names(String group) {
+        return group==null?List.of():Arrays.stream(group.split("、")).map(String::strip).toList();
     }
     private List<Source> approval(Document doc,List<Document> versions,String requirement,Target target) {
         boolean covers=ManualMarkdown.evidenceLines(doc.text()).stream().anyMatch(line->
@@ -88,10 +94,10 @@ class TaskInvestigation {
                        String selected,Report previous) {
         var docs=DeliveryRuns.measure("retrieve-approvals",()->readableApprovals(project,account,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
-        return investigate(t,access,issue,merge,selected,previous,docs,t,access);
+        return investigate(t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs));
     }
-    Report investigate(Target t,RepositorySync.Access access,JsonNode issue,JsonNode merge,String selected,Report previous,
-                       List<Document> docs,Target ticket,RepositorySync.Access ticketAccess) {
+    Report investigate(Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket) {
+        var docs=ticket.documents;
         var token=access.token(); String mr=GitLab.mr(t.repository,t.mr);
         String sha=selected==null?merge.path("sha").asText():selected;
         if(!sha.matches("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")) throw new ResponseStatusException(BAD_REQUEST);
@@ -116,7 +122,7 @@ class TaskInvestigation {
         for(var doc:docs) latest.put(List.of(doc.ref().repository(),doc.ref().mr(),doc.ref().path()),doc);
         var required=new LinkedHashMap<String,Requirement>();
         var approved=new HashMap<String,List<Source>>();
-        for(var req:requirements(issue.path("description").asText())) {
+        for(var req:requirements(ticket.issue.path("description").asText())) {
             required.put(req.text,req);
             approved.put(req.text,latest.values().stream().map(d->approval(d,docs,req.text,t)).filter(p->!p.isEmpty()).findFirst().orElse(List.of()));
         }
@@ -152,10 +158,11 @@ class TaskInvestigation {
         var tests=new LinkedHashSet<TestResult>();
         if(previous!=null) tests.addAll(previous.tests);
         var releases=new ArrayList<Source>();
-        collectTests(ticket,ticketAccess.token(),issue,sha,revisionAt,nextRevision,tests,releases,t,token);
+        collectTests(ticket,sha,revisionAt,nextRevision,tests,releases);
+        readJobs(t,token,sha,tests);
         var acceptance=new HashMap<String,List<String>>();
         var affected=new ArrayList<String>();
-        var readable=tests.stream().filter(r->readableTest(r.source.endpoint.startsWith(GitLab.project(ticket.repository)+"/")?ticketAccess.token():token,r)).toList();
+        var readable=tests.stream().filter(r->readableTest(r.source.belongsTo(ticket.target.repository)?ticket.token:token,r)).toList();
         for(var item:items) {
             if(!item.gate.equals("已获批")) continue;
             var records=readable.stream().filter(r->r.scenario.equals(item.scenario) && r.matches(t,sha)).map(TestResult::key).toList();
@@ -181,8 +188,11 @@ class TaskInvestigation {
         });
         return new Report(sha,List.copyOf(items),List.copyOf(tests),releases,deployments(t,token,sha),acceptance);
     }
-    private void collectTests(Target t,GitLab.Token token,JsonNode issue,String sha,Instant revisionAt,Instant nextRevision,
-                              Set<TestResult> tests,List<Source> releases,Target code,GitLab.Token codeToken) {
+    private void collectTests(Ticket ticket,String sha,Instant revisionAt,Instant nextRevision,
+                              Set<TestResult> tests,List<Source> releases) {
+        var t=ticket.target;
+        var token=ticket.token;
+        var issue=ticket.issue;
         readNotes(t,token,issue,t.issue,sha,revisionAt,nextRevision,true,tests,releases);
         for(var link:git.optionalList(token,issuePath(t)+"/links")) {
             int linked=link.path("iid").asInt();
@@ -190,14 +200,14 @@ class TaskInvestigation {
             var other=git.optional(token,GitLab.project(t.repository)+"/issues/"+linked);
             if(!other.isNull()) readNotes(t,token,other,linked,sha,Instant.MIN,Instant.MAX,false,tests,releases);
         }
-        readJobs(code,codeToken,sha,tests);
     }
 
     // A reader can contribute new evidence for this revision without replacing the owner's
     // approval history, implementation findings or reports that the reader cannot see.
     Report refreshTests(Target t,GitLab.Token token,JsonNode issue,Report previous) {
         var tests=new LinkedHashSet<>(previous.tests);
-        collectTests(t,token,issue,previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>(),t,token);
+        collectTests(new Ticket(t,token,issue,List.of()),previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>());
+        readJobs(t,token,previous.sha,tests);
         var additions=tests.stream().filter(r->!previous.tests.contains(r) && r.matches(t,previous.sha))
             .filter(r->previous.acceptance.containsKey(r.scenario)).filter(r->readableTest(token,r)).toList();
         if(additions.isEmpty()) return previous;

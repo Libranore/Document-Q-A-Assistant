@@ -192,12 +192,14 @@ class DeliveryTasks {
     }
     @GetMapping("/candidates")
     List<SelectedMerge> candidates(@PathVariable String project,@RequestParam long issueRepositoryId,@RequestParam int issue,
-                                   HttpServletRequest request) {
+                                   HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        var source=sync.verified(project,account,issueRepositoryId);
-        if(source==null || issue<=0) throw new ResponseStatusException(NOT_FOUND);
-        return new RelatedMerges(sync,source,issue).discover(project,account);
+        return runs.execute("candidates",response,()->{
+            var source=sync.verified(project,account,issueRepositoryId);
+            if(source==null || issue<=0) throw new ResponseStatusException(NOT_FOUND);
+            return new RelatedMerges(sync,source,issue).discover(project,account);
+        });
     }
     @PostMapping("/drafts")
     View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
@@ -368,12 +370,12 @@ class DeliveryTasks {
             var merges=readableIssue?readableMerges(project,account,task.picks):List.<SelectedMerge>of();
             boolean visible=merges.size()==task.picks.size();
             boolean active=task.status()==Status.IN_PROGRESS;
-            var snapshots=visible && task.status()!=Status.DRAFT?
-                new MultiMergeReport(this,data,sync,investigation,reader).snapshots(task,merges,issue,active && refresh && task.owner.equals(account)):
+            var snapshots=!merges.isEmpty() && task.status()!=Status.DRAFT?
+                new MultiMergeReport(this,data,sync,investigation,reader).snapshots(task,merges,issue,visible && active && refresh && task.owner.equals(account)):
                 List.<Snapshot>of();
             return new View(task.id,task.creator,task.owner,task.completed,false,
                 active && membership.creator().equals(account) && !member(project,task.owner),
-                task.canCancel(account,membership.creator()),active && visible?"清单已锁定":"",events(task),snapshots,
+                task.canCancel(account,membership.creator()),!visible?"部分资料不可访问":active?"清单已锁定":"",events(task),snapshots,
                 task.status(),visible?t:null,task.draftVersion,null,visible?task.issueRepositoryId:null,merges);
         }
         boolean visible=readableIssue && (t.mr()==0 || merge!=null && merge.path("iid").asInt()==t.mr());
@@ -465,7 +467,7 @@ class DeliveryTasks {
         }
         boolean allows(Source source) {
             if(source==null) return false;
-            if(ticketReader!=null && source.endpoint().startsWith(GitLab.project(ticketReader.access.repository())+"/"))
+            if(ticketReader!=null && source.belongsTo(ticketReader.access.repository()))
                 return ticketReader.allows(source);
             var live=read(source.endpoint());
             if(live==null) return false;
