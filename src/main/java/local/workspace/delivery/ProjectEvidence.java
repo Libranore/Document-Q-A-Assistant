@@ -44,7 +44,8 @@ class ProjectEvidence {
             doc.context().passage(ref.start()),heading);
     }
     record Business(String module,String name,boolean excluded) {}
-    record Sources(List<Document> documents,boolean online,List<String> roots) {
+    record Sources(List<Document> documents,boolean online,List<String> roots,Map<String,Long> repositories) {
+        Sources(List<Document> documents,boolean online,List<String> roots) {this(documents,online,roots,Map.of());}
         Sources(List<Document> documents,boolean online) { this(documents,online,List.of()); }
         String visibility() {return online?"个人手册、项目共享文档及本人可读 GitLab 资料":"个人手册和项目共享文档（GitLab 未连接或不可读）";}
     }
@@ -59,19 +60,24 @@ class ProjectEvidence {
     static boolean local(Reference ref) {return ref.kind()==SourceKind.SHARED || ref.kind()==SourceKind.PERSONAL;}
     static boolean ticket(Reference ref) {return ref.kind()==SourceKind.ISSUE;}
     Sources sources(String project,String account,Instant at,Reference pinned) {
+        return sources(project,account,at,pinned,Set.of());
+    }
+    Sources sources(String project,String account,Instant at,Reference pinned,Set<String> selection) {
         projects.require(project,account);
+        boolean includeLocal=selection.isEmpty() || selection.contains("local");
         var docs=new ArrayList<Document>();
-        if(pinned==null || pinned.repository().equals("shared")) docs.addAll(library.readable(project,at,pinned));
-        if(pinned==null || pinned.repository().equals("personal")) docs.addAll(library.personal(account,at,pinned));
-        if(pinned!=null && local(pinned)) return new Sources(docs,false);
+        if(includeLocal && (pinned==null || pinned.repository().equals("shared"))) docs.addAll(library.readable(project,at,pinned));
+        if(includeLocal && (pinned==null || pinned.repository().equals("personal"))) docs.addAll(library.personal(account,at,pinned));
+        if(selection.equals(Set.of("local")) || pinned!=null && local(pinned)) return new Sources(docs,false);
         var roots=new TreeSet<String>();
-        boolean online=false;
+        var readable=new LinkedHashMap<String,Long>();
         var ids=sync.repositories(project);
         if(ids.isEmpty()) {
             sync.initialize(project,account);
             ids=sync.repositories(project);
         }
         for(long number:ids) {
+            if(!selection.isEmpty() && !selection.contains(Long.toString(number))) continue;
             RepositorySync.Access access=null;
             try {
                 access=sync.access(project,account,number);
@@ -87,13 +93,13 @@ class ProjectEvidence {
                 if(current==null || !current.healthy() || !current.token().equals(access.token())) continue;
                 docs.addAll(remote);
                 roots.addAll(modules);
-                online=true;
+                readable.put(access.repository(),number);
             } catch(ResponseStatusException e) {
                 if(e.getStatusCode()==NOT_FOUND) throw e;
                 if(access!=null) sync.unavailable(project,account,access);
             }
         }
-        return new Sources(docs,online,List.copyOf(roots));
+        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable);
     }
     List<Business> businesses(String project,Sources sources) {
         var modules=new TreeSet<String>(sources.roots);

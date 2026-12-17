@@ -39,7 +39,9 @@
 <section><h2>查找依据</h2><label>分支 <input id="branch"></label> <label>合并请求编号 <input id="mr" type="number" min="1"></label>
 <label>票据编号 <input id="issue" type="number" min="1"></label> <label>小业务 <select id="business" aria-label="小业务"></select></label>
 <div id="businessEdits"></div><ul id="decisions"></ul>
-<form id="search"><label>检索词 <input name="q" required maxlength="500"></label><button>搜索资料</button></form>
+<form id="search"><fieldset><legend>资料来源（不选时搜索全部可用资料）</legend>
+<label><input type="checkbox" name="source" value="local">本地资料</label> <span id="searchSources"></span>
+</fieldset><label>检索截至日期 <input name="asOf" type="date"></label> <label>检索词 <input name="q" required maxlength="500"></label><button>搜索资料</button></form>
 <p id="searchState"></p><ul id="matches"></ul><section id="preview"></section></section><h2>个人问答</h2><ul id="unfinished" aria-label="待继续的问题"></ul><section id="conversation"></section>
 <form id="ask"><label>你的问题 <input name="question" required maxlength="500"></label>
 <label>查询日期 <input type="date" name="asOf"></label><button>发送问题</button> <button type="button" id="newConversation" hidden>新对话</button></form></section></main></body></html>

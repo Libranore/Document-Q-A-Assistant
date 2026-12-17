@@ -214,6 +214,14 @@ async function connection() {
   $('chooseRepositories').hidden=!owner || !state.gitlab || state.expired;
   const {repositories,partial}=await api(path+'/repositories');
   $('partial').hidden=!partial;
+  const selected=new FormData($('search')).getAll('source');
+  $('searchSources').replaceChildren(...repositories.map(repo=>{
+    const label=node('label',''), input=document.createElement('input');
+    input.type='checkbox';input.name='source';input.value=repo.id;
+    input.checked=selected.includes(input.value);
+    label.append(input,repo.path);
+    return label;
+  }));
   $('sources').hidden=!repositories.length;
   $('sources').replaceChildren(...repositories.map(repo=>{
     const item=node('li',''),link=node('a',repo.path);
@@ -334,13 +342,21 @@ async function browse() {
 }
 handle($('business'),'change',browse);
 form('search',async data=>{
-  const query=new URLSearchParams({q:data.q});
+  const query=new URLSearchParams(new FormData($('search')));
+  $('matches').replaceChildren();
+  $('preview').replaceChildren();
+  $('searchState').textContent='';
   for(const [key,value] of Object.entries(queryScope())) if(value) query.set(key,value);
   const found=await api(path+'/search?'+query);
   $('searchState').textContent=found.scope+' · 命中 '+found.matched+' / '+found.readable+' 份资料版本';
   $('matches').replaceChildren(...found.hits.map(hit=>{
     const li=node('li',hit.business+' · '+hit.passage+' ');
-    li.append(button(hit.path+' · '+hit.version,async()=>preview((await api(hit.href)).document)));return li;
+    const source=hit.repositoryId?hit.repository+(hit.mr?' !'+hit.mr:''):hit.repository==='shared'?'共享文档':'个人手册';
+    li.append(button(source+' · '+hit.path+' · '+hit.version,async()=>{
+      $('preview').replaceChildren();
+      preview((await api(hit.href)).document);
+    }));
+    return li;
   }));
 });
 

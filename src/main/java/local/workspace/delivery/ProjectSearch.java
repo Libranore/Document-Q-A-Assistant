@@ -24,7 +24,7 @@ class ProjectSearch {
         this.evidence=evidence;
         this.search=search;
     }
-    record Match(String path,String version,String passage,String href,double score,String business) {}
+    record Match(String path,String version,String passage,String href,double score,String business,String repository,Long repositoryId,int mr) {}
     record Results(String config,String scope,int readable,int matched,List<Match> hits,CandidateSearch.Metrics metrics) {}
     private static String identity(Reference ref) {
         int number=switch(ref.kind()) {
@@ -40,23 +40,33 @@ class ProjectSearch {
     @GetMapping("/search")
     Results find(@PathVariable String id,@RequestParam String q,@RequestParam(required=false) String branch,
                  @RequestParam(required=false) Integer mr,@RequestParam(required=false) Integer issue,
+                 @RequestParam(required=false) Set<String> source,@RequestParam(required=false) String asOf,
                  @RequestParam(required=false) String business,@RequestParam(defaultValue="true") boolean cache,HttpServletRequest request) {
         String account=Accounts.current(request);
         if(q.isBlank() || q.length()>500) throw new ResponseStatusException(BAD_REQUEST);
         var scope=new ProjectEvidence.Scope(branch,mr,issue,business);
-        var sources=evidence.sources(id,account,Instant.now(),null);
+        Set<String> selection=source==null?Set.of():source;
+        if(selection.stream().anyMatch(v->!v.matches("local|[1-9][0-9]{0,18}"))) throw new ResponseStatusException(BAD_REQUEST);
+        var at=ProjectQuestions.cutoff(asOf);
+        var sources=evidence.sources(id,account,at,null,selection);
         var docs=evidence.scoped(id,sources,scope);
         var ranked=search.rank(q,new DecisionInquiry.Plan("",EvidenceSearch.environment(q),"decision"),docs,
-            new CandidateSearch.Scope(id,account,"current",sources.online(),scope),cache);
+            new CandidateSearch.Scope(id,account,asOf==null?"current":asOf,sources.online(),scope),cache);
         var hits=ranked.hits();
         var matches=hits.stream().map(hit->{
             var doc=hit.document();var ref=doc.ref();
             String href="/api/projects/"+id+"/evidence/"+identity(ref)+"?start="+ref.start()+"&end="+ref.end();
             if(ProjectEvidence.local(ref)) href+="&origin="+ref.repository()+"&document="+ref.blob()+"&version="+ref.sourceNumber();
             if(ProjectEvidence.ticket(ref)) href+="&origin=issue&version="+ref.sourceNumber()+"&revision="+ref.sha();
-            return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc));
+            Long repository=sources.repositories().get(ref.repository());
+            if(repository!=null) href+="&repositoryId="+repository;
+            return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc),ref.repository(),repository,ref.mr());
         }).toList();
-        return new Results(EvidenceSearch.CONFIG,scope.label()+" · "+sources.visibility(),docs.size(),hits.size(),matches,ranked.metrics());
+        var labels=new ArrayList<String>();
+        if(selection.contains("local")) labels.add("本地资料");
+        labels.addAll(sources.repositories().keySet());
+        String range=selection.isEmpty()?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
+        return new Results(EvidenceSearch.CONFIG,scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics());
     }
     private static String businessLabel(Document doc) {
         if(!doc.context().modules().isEmpty()) return String.join("、",doc.context().modules());
@@ -64,7 +74,7 @@ class ProjectSearch {
     }
     @GetMapping("/evidence/{digest}")
     Evidence direct(@PathVariable String id,@PathVariable String digest,@RequestParam int start,@RequestParam int end,@RequestParam(required=false) String origin,
-                    @RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,@RequestParam(required=false) String revision,HttpServletRequest request) {
+                    @RequestParam(required=false) Long repositoryId,@RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,@RequestParam(required=false) String revision,HttpServletRequest request) {
         String account=Accounts.current(request);
         Reference pinned=null;
         if("issue".equals(origin)) {
@@ -74,7 +84,8 @@ class ProjectSearch {
             if(!Set.of("shared","personal").contains(origin) || document==null || version==null) throw new ResponseStatusException(BAD_REQUEST);
             pinned=Reference.manual(origin.equals("personal")?SourceKind.PERSONAL:SourceKind.SHARED,document.toString(),version,"",null);
         }
-        var docs=evidence.sources(id,account,Instant.now(),pinned).documents();
+        var docs=evidence.sources(id,account,Instant.now(),pinned,
+            repositoryId==null?Set.of():Set.of(repositoryId.toString())).documents();
         var doc=docs.stream().filter(d->(identity(d.ref()).equals(digest) || identity(d.ref(),d.ref().mr()).equals(digest))).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         return new Evidence(slice(doc,doc.ref().range(start,end)),List.of());
     }

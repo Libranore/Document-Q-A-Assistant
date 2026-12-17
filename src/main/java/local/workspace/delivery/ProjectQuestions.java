@@ -55,6 +55,10 @@ class ProjectQuestions {
             if(!match.find()) return Instant.now();
             value="%s-%02d-%02d".formatted(match.group(1),Integer.parseInt(match.group(2)),Integer.parseInt(match.group(3)));
         }
+        return cutoff(value);
+    }
+    static Instant cutoff(String value) {
+        if(value==null || value.isBlank()) return Instant.now();
         try {
             Instant date=value.contains("T")?Instant.parse(value):LocalDate.parse(value).plusDays(1)
                 .atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().minusNanos(1);
