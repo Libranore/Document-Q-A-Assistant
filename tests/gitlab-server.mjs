@@ -3,6 +3,7 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const failures=new Set(),revoked=new Set(),updates=new Set();
 const grants=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
@@ -98,14 +99,20 @@ createServer(async(req,res)=>{
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
-  if(!token) return send({},403);
+  if(!token && url.pathname!=='/source-state') return send({},403);
   if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
     readingIssues.add(token);
     while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));
     readingIssues.delete(token);
     if(res.destroyed) return;
   }
-  const allowed=path=>[802,803].includes(userId)?path==='team/frontend':path!=='team/hidden';
+  if(url.pathname==='/source-state') {
+    const key=url.searchParams.get('user')+'/'+url.searchParams.get('repo');
+    const set={fail:failures,revoke:revoked,update:updates}[url.searchParams.get('mode')];
+    if(req.method==='DELETE') set.delete(key); else set.add(key);
+    return send({});
+  }
+  const allowed=path=>!revoked.has(userId+'/'+repositories.get(path)) && ([802,803].includes(userId)?path==='team/frontend':path!=='team/hidden');
   if(url.pathname==='/api/v4/projects') return send([...repositories]
     .filter(([path])=>allowed(path) && path.startsWith('team/'))
     .map(([path_with_namespace,id])=>({id,path_with_namespace})));
@@ -124,6 +131,31 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
+  if(userId>=901 && userId<920 && match) {
+    const id=repositories.get(projectPath),key=userId+'/'+id;
+    const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
+    const sha=id===31?first:second;
+    const iid={31:35,21:86,12:23}[id];
+    const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收'};
+    if(!path) return send({id,path_with_namespace:projectPath});
+    if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
+    if(path==='/issues') return send([issue]);
+    if(path==='/issues/12') return send(issue);
+    if(failures.has(key)) return send({},503);
+    if(path==='/merge_requests') return send([{iid:12}]);
+    const head=updates.has(key)?code:sha;
+    if(path==='/merge_requests/'+iid) return send({iid,sha});
+    if(path==='/merge_requests/12') return send({iid:12,sha:head,source_branch:'release-'+id});
+    if(path.endsWith('/versions')) return send([{id:1,created_at:date(1),head_commit_sha:sha},
+      ...head===code?[{id:2,created_at:date(4),head_commit_sha:head}]:[]]);
+    if(path.includes('/versions/')) return send({diffs:[{new_path:'payments/main.js'},{new_path:'Spec.md'}]});
+    if(path.endsWith('/notes')) return send([notes[0]]);
+    if(path.endsWith('/notes/31')) return send(notes[0]);
+    if(path.endsWith('/approvals')) return send({approved:true});
+    if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:url.searchParams.get('ref'),
+      content:Buffer.from('正式环境支付失败后最多重试 '+id+' 次。').toString('base64')});
+    return send({},404);
+  }
   if(match && url.pathname.endsWith('/repository/tree') && projectPath!=='team/collab') return send([]);
   if(['team/docs','team/frontend'].includes(projectPath)) {
     if(url.pathname.endsWith('/issues') || url.pathname.endsWith('/merge_requests')) return send([]);

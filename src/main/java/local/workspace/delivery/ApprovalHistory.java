@@ -65,11 +65,14 @@ class ApprovalHistory {
     static boolean overall(Review r) {return Set.of("approved","unapproved","rules_pending","rules_met").contains(r.action());}
     List<Document> documents(String id,String account,Instant cutoff,String path) {
         Access access=sync.access(id,account);
-        if(access==null) return List.of();
-        var stored=sync.history(id,account);
+        if(access==null || !access.healthy()) return List.of();
+        return documents(id,account,cutoff,path,access);
+    }
+    List<Document> documents(String id,String account,Instant cutoff,String path,Access access) {
+        var stored=sync.history(id,account,access);
         var candidates=stored.versions().stream().filter(v->!v.at().isAfter(cutoff) && (path==null || v.path().equals(path))).toList();
         var events=new ArrayList<>(stored.reviews());
-        events.addAll(sync.hooks(id));
+        events.addAll(sync.hooks(id,access));
         var result=new ArrayList<Document>();
         var mrAccess=new HashMap<Integer,JsonNode>();
         var readableIssues=new HashMap<Integer,JsonNode>();

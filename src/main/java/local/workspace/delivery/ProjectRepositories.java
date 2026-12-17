@@ -12,7 +12,8 @@ import static org.springframework.http.HttpStatus.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectRepositories {
-    record Listing(List<Repository> repositories,boolean partial) {}
+    record Listing(List<?> repositories,boolean partial) {}
+    record Source(long id,String path,String url,boolean connected,String lastSuccess) {}
     record Selection(List<Long> repositoryIds) {}
     record Link(String repository) {}
     private final DeliveryDatabase data;
@@ -45,24 +46,15 @@ class ProjectRepositories {
     Listing linked(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.require(id,account);
-        var state=sync.initialize(id,account);
-        var ids=data.db.queryForList("""
-            select repository_id from delivery_repository where project=? and instance=? order by repository_id
-            """,Long.class,id,git.host);
+        var state=sync.status(id,account);
+        if(state.associated() && sync.repositories(id).isEmpty()) sync.initialize(id,account);
+        var ids=sync.repositories(id);
         if(state.paused() || ids.isEmpty()) return new Listing(List.of(),state.associated());
-        var primary=data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,id);
-        var token=sync.personal.current(account);
-        var visible=new ArrayList<Repository>();
+        var visible=new ArrayList<Source>();
         for(long number:ids) {
             try {
-                if(state.legacyConnection() && Objects.equals(primary,number)) {
-                    var original=sync.access(id,account);
-                    if(original!=null) visible.add(new Repository(number,original.repository(),git.host+"/"+original.repository()));
-                    continue;
-                }
-                if(token==null) continue;
-                var repo=git.readable(token,git.optional(token,GitLab.project(Long.toString(number))));
-                if(repo!=null && number==repo.id()) visible.add(repo);
+                var source=sync.access(id,account,number);
+                if(source!=null) visible.add(new Source(number,source.repository(),git.host+"/"+source.repository(),source.healthy(),source.lastSuccess()));
             } catch(GitLab.InvalidCredential revoked) {
                 return new Listing(List.of(),true);
             } catch(ResponseStatusException unavailable) {
@@ -70,10 +62,10 @@ class ProjectRepositories {
             }
         }
         projects.require(id,account);
-        return new Listing(visible,visible.size()<ids.size());
+        return new Listing(visible,visible.size()<ids.size() || visible.stream().anyMatch(r->!r.connected));
     }
     @PostMapping(value="/repositories",consumes="application/json")
-    Map<String,String> associate(@PathVariable String id,@RequestBody Selection input,HttpServletRequest request) {
+    Map<String,Object> associate(@PathVariable String id,@RequestBody Selection input,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
         if(input.repositoryIds==null || input.repositoryIds.isEmpty() || input.repositoryIds.stream().anyMatch(n->n==null || n<=0))
@@ -84,14 +76,14 @@ class ProjectRepositories {
         if(!allowed.keySet().containsAll(ids)) throw new ResponseStatusException(FORBIDDEN);
         return attach(id,account,token,ids.stream().map(allowed::get).toList());
     }
-    private Map<String,String> attach(String id,String account,GitLab.Token token,List<Repository> selection) {
+    private Map<String,Object> attach(String id,String account,GitLab.Token token,List<Repository> selection) {
         return data.tx.execute(tx->{
             var current=data.db.queryForMap("select repository,repository_id,gitlab_host,hook_secret from delivery_project where id=? for update",id);
             if(data.db.queryForList("""
                 select user_id from delivery_gitlab_binding where account=? and instance=? and credential=?
                 and (expires_at is null or expires_at<>0) for update
                 """,Long.class,account,git.host,token.lease().credential()).isEmpty()) throw new ResponseStatusException(FORBIDDEN);
-            var response=new HashMap<String,String>();
+            var response=new HashMap<String,Object>();
             // Keep the original source for old bookmarks, webhooks and single-repository workflows.
             if(current.get("repository")==null || current.get("repository_id")==null && current.get("gitlab_host")!=null) {
                 var first=selection.get(0);
@@ -102,7 +94,21 @@ class ProjectRepositories {
             } else if(!git.host.equals(current.get("gitlab_host"))) throw new ResponseStatusException(CONFLICT);
             else if(selection.stream().anyMatch(repo->Objects.equals(repo.id(),current.get("repository_id"))))
                 response.put("hookSecret",(String)current.get("hook_secret"));
-            for(var repo:selection) saveAssociation(data,id,git.host,repo.id(),repo.path());
+            var secrets=new LinkedHashMap<Long,String>();
+            Long primary=data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,id);
+            for(var repo:selection) {
+                saveAssociation(data,id,git.host,repo.id(),repo.path());
+                if(Objects.equals(primary,repo.id())) secrets.put(repo.id(),(String)response.get("hookSecret"));
+                else {
+                    data.db.update("""
+                        update delivery_repository set hook_secret=? where project=? and instance=? and repository_id=? and hook_secret is null
+                        """,UUID.randomUUID().toString(),id,git.host,repo.id());
+                    secrets.put(repo.id(),data.db.queryForObject("""
+                        select hook_secret from delivery_repository where project=? and instance=? and repository_id=?
+                        """,String.class,id,git.host,repo.id()));
+                }
+            }
+            response.put("hookSecrets",secrets);
             return response;
         });
     }
@@ -115,7 +121,7 @@ class ProjectRepositories {
     // The old client submits a path before it has a token. This is only a pending
     // path until the creator proves repository access and pins its numeric ID.
     @PostMapping(value="/repository",consumes="application/json")
-    Map<String,String> link(@PathVariable String id,@RequestBody Link input,HttpServletRequest request) {
+    Map<String,Object> link(@PathVariable String id,@RequestBody Link input,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
         String repo=input.repository;

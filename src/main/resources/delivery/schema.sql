@@ -32,6 +32,7 @@ create table if not exists delivery_repository (
 insert into delivery_repository(project,instance,repository_id,path)
   select id,gitlab_host,repository_id,repository from delivery_project
   where gitlab_host is not null and repository_id is not null on conflict do nothing;
+alter table delivery_repository add column if not exists hook_secret varchar(80);
 create table if not exists delivery_member (
   project varchar(36) references delivery_project, account varchar(64) references delivery_account,
   accepted boolean not null, primary key(project,account)
@@ -66,6 +67,30 @@ create table if not exists delivery_dirty_mr (
   project varchar(36) references delivery_project, mr integer not null, revision varchar(36) not null,
   primary key(project,mr)
 );
+
+alter table delivery_hook add column if not exists repository_id bigint;
+create table if not exists delivery_repository_sync (
+  project varchar(36), account varchar(64), instance text, repository_id bigint,
+  generation varchar(36) not null, healthy boolean default false not null, last_success varchar(40),
+  versions text default '[]' not null, reviews text default '[]' not null,
+  primary key(project,account,instance,repository_id),
+  foreign key(project,account) references delivery_connection(project,account) on delete cascade,
+  foreign key(project,instance,repository_id) references delivery_repository(project,instance,repository_id) on delete cascade
+);
+insert into delivery_repository_sync(project,account,instance,repository_id,generation,healthy,last_success,versions,reviews)
+  select c.project,c.account,p.gitlab_host,p.repository_id,c.generation,c.healthy,c.last_success,h.versions,h.reviews
+  from delivery_connection c join delivery_project p on p.id=c.project
+  join delivery_history h on h.project=c.project and h.account=c.account
+  where p.repository_id is not null and p.gitlab_host is not null on conflict do nothing;
+create table if not exists delivery_repository_change (
+  project varchar(36), instance text, repository_id bigint, mr integer, revision varchar(36) not null,
+  primary key(project,instance,repository_id,mr),
+  foreign key(project,instance,repository_id) references delivery_repository(project,instance,repository_id) on delete cascade
+);
+insert into delivery_repository_change(project,instance,repository_id,mr,revision)
+  select d.project,p.gitlab_host,p.repository_id,d.mr,d.revision from delivery_dirty_mr d
+  join delivery_project p on p.id=d.project where p.repository_id is not null and p.gitlab_host is not null on conflict do nothing;
+delete from delivery_dirty_mr where project in (select id from delivery_project where repository_id is not null and gitlab_host is not null);
 
 create table if not exists delivery_folder (
     project varchar(36) references delivery_project, name varchar(120), primary key(project,name)

@@ -226,7 +226,7 @@ class ProjectQuestions {
         var docs=evidence.sources(id,account,saved.cutoff,ref).documents();
         var doc=docs.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         var versions=expand && !ProjectEvidence.local(ref) && !ProjectEvidence.ticket(ref)?
-            history.documents(id,account,Instant.now(),ref.path()):List.<Document>of();
+            evidence.sources(id,account,Instant.now(),ref).documents():List.<Document>of();
         return new Evidence(slice(doc,ref),versions);
     }
 }

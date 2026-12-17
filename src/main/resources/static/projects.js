@@ -161,6 +161,8 @@ window.addEventListener('pageshow',e=>{if(e.persisted) location.reload(); else s
 function renderDoc(doc) {
   const block=node('article',''), file=node('a',doc.ref.path+' · '+doc.ref.sha);
   file.href=doc.fileUrl;
+  if(doc.ref.kind==='MERGE_REQUEST' || doc.ref.kind==='ISSUE')
+    block.append(node('p',doc.ref.repository+(doc.ref.mr?' · MR !'+doc.ref.mr:'')));
   block.append(file); if(doc.heading) block.append(node('p',doc.heading)); block.append(node('blockquote',doc.text));
   const labels={approved:'整体获批',unapproved:'整体批准已撤回',approval:'个人批准',unapproval:'个人撤回',
     adoption:'采纳理由',discussion:'讨论意见',hold:'暂缓通知',resume:'恢复通知',rules_met:'审批规则已满足',rules_pending:'审批规则尚未满足'};
@@ -217,7 +219,7 @@ async function connection() {
     const item=node('li',''),link=node('a',repo.path);
     link.href=repo.url;
     link.rel='noreferrer';
-    item.append(link);
+    item.append(link,' · '+(repo.connected?'已连接':'同步失败')+' · 上次成功同步 '+(repo.lastSuccess || '暂无'));
     return item;
   }));
 }
@@ -239,9 +241,10 @@ form('link',async()=>{
   const repositoryIds=new FormData($('link')).getAll('repository').map(Number);
   if(!repositoryIds.length) { $('error').textContent='请先选择仓库。';return; }
   const linked=await api(path+'/repositories','POST',{repositoryIds});
-  if(linked.hookSecret) {
+  if(linked.hookSecrets) {
     $('hook').hidden=false;
-    $('hook').textContent='首个仓库的合并请求 Webhook 地址 '+location.origin+path+'/gitlab-events · Secret token '+linked.hookSecret;
+    $('hook').replaceChildren(node('p','合并请求 Webhook 地址 '+location.origin+path+'/gitlab-events'),
+      ...Object.entries(linked.hookSecrets).map(([number,key])=>node('p','仓库 ID '+number+' · Secret token '+key)));
   }
   await connection();
 });
@@ -326,7 +329,7 @@ async function browse() {
   if(!value) return;
   const docs=await api(path+'/decisions?business='+encodeURIComponent(value));
   $('decisions').replaceChildren(...docs.map(view=>{
-    const li=node('li',view.status+' · '+view.business+' ');li.append(button(view.document.ref.path,()=>preview(view.document)));return li;
+    const li=node('li',view.document.ref.repository+' · '+view.status+' · '+view.business+' ');li.append(button(view.document.ref.path,()=>preview(view.document)));return li;
   }));
 }
 handle($('business'),'change',browse);

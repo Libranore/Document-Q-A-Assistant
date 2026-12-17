@@ -64,25 +64,36 @@ class ProjectEvidence {
         if(pinned==null || pinned.repository().equals("shared")) docs.addAll(library.readable(project,at,pinned));
         if(pinned==null || pinned.repository().equals("personal")) docs.addAll(library.personal(account,at,pinned));
         if(pinned!=null && local(pinned)) return new Sources(docs,false);
-        RepositorySync.Access access=null;
-        try {
-            access=sync.access(project,account);
-            if(access==null || !sync.status(project,account).connected()) return new Sources(docs,false);
-            String root=GitLab.project(access.repository());
-            var remote=new ArrayList<Document>();
-            if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path()));
-            if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
-            var roots=sync.git.optionalList(access.token(),root+"/repository/tree").stream()
-                .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
-            var current=sync.access(project,account);
-            if(current==null || !current.token().equals(access.token()) || !current.repository().equals(access.repository())) return new Sources(docs,false);
-            docs.addAll(remote);
-            return new Sources(docs,true,roots);
-        } catch(ResponseStatusException e) {
-            if(e.getStatusCode()==NOT_FOUND) throw e;
-            if(access!=null) sync.unavailable(project,account,access);
-            return new Sources(docs,false);
+        var roots=new TreeSet<String>();
+        boolean online=false;
+        var ids=sync.repositories(project);
+        if(ids.isEmpty()) {
+            sync.initialize(project,account);
+            ids=sync.repositories(project);
         }
+        for(long number:ids) {
+            RepositorySync.Access access=null;
+            try {
+                access=sync.access(project,account,number);
+                if(access==null || !access.healthy()) continue;
+                if(pinned!=null && !pinned.repository().isEmpty() && !pinned.repository().equals(access.repository())) continue;
+                String root=GitLab.project(access.repository());
+                var remote=new ArrayList<Document>();
+                if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path(),access));
+                if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
+                var modules=sync.git.optionalList(access.token(),root+"/repository/tree").stream()
+                    .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
+                var current=sync.verified(project,account,number);
+                if(current==null || !current.healthy() || !current.token().equals(access.token())) continue;
+                docs.addAll(remote);
+                roots.addAll(modules);
+                online=true;
+            } catch(ResponseStatusException e) {
+                if(e.getStatusCode()==NOT_FOUND) throw e;
+                if(access!=null) sync.unavailable(project,account,access);
+            }
+        }
+        return new Sources(docs,online,List.copyOf(roots));
     }
     List<Business> businesses(String project,Sources sources) {
         var modules=new TreeSet<String>(sources.roots);
