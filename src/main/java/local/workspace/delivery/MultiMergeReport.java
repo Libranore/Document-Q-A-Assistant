@@ -24,7 +24,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             var access=sync.access(ticket.project,ticket.account,merge.repositoryId());
             if(access==null || !merge.repository().equals(access.repository())) throw new ResponseStatusException(NOT_FOUND);
             var reader=tasks.new Reader(ticket.project,ticket.account,access);
-            reader.ticketReader=ticket;
+            if(ticket.access!=null) reader.ticketReader=ticket;
             readers.put(merge,reader);
         }
         if(refresh) {
@@ -115,6 +115,18 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         return new Review(rule==null?"待核实":ApprovalHistory.label(rule),proof,discussions,suggestions);
     }
 
+    // Without the ticket, only disclose scenarios stated independently in the readable MR.
+    private Report independent(Part part,Reader reader) {
+        var m=part.merge;
+        var mr=reader.read(GitLab.mr(m.repository(),m.mr()));
+        var lines=mr==null?List.<String>of():mr.path("description").asText().lines().map(String::strip).toList();
+        var report=part.report;
+        var items=report.items().stream().filter(item->lines.contains(item.scenario()))
+            .map(i->new Item(i.scenario(),"待核实",List.of(),i.code(),i.fingerprint(),i.implementation())).toList();
+        var tests=report.tests().stream().filter(t->t.source().belongsTo(m.repository()) &&
+            t.source().endpoint().endsWith("/artifacts/delivery-tests.json")).toList();
+        return new Report(report.sha(),items,tests,List.of(),List.of(),report.acceptance());
+    }
     private Snapshot project(Target target,Revision revision,Map<SelectedMerge,Reader> readers) {
         var byScenario=new LinkedHashMap<String,List<MergeCheck>>();
         var decisions=new LinkedHashMap<String,List<Row>>();
@@ -125,12 +137,13 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             var m=part.merge;
             var reader=readers.get(m);
             if(reader==null) continue;
-            for(var test:part.report.tests()) {
+            var report=ticket.access==null?independent(part,reader):part.report;
+            for(var test:report.tests()) {
                 if(test.versions().isEmpty() || !test.applies(target)) continue;
                 if(!test.sha().isEmpty() && !test.sha().equals(part.report.sha())) continue;
                 integrations.putIfAbsent(test,reader);
             }
-            var projected=tasks.project(new Stored(revision.number,revision.at,part.report),target,reader);
+            var projected=tasks.project(new Stored(revision.number,revision.at,report),target,reader);
             var review=part.review;
             var rule=approval(reader,m,part.report.sha());
             boolean reviewed=review.proof!=null && rule!=null && label(rule).equals(review.proof.quote()) && reader.allows(review.proof);
@@ -164,7 +177,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
 
     record Integration(String status,List<Citation> evidence) {}
     private Integration integration(String scenario,List<MergeCheck> checks,Map<TestResult,Reader> records) {
-        if(checks.stream().map(MergeCheck::repositoryId).distinct().count()<2 && !scenario.contains("联调"))
+        if(checks.stream().map(MergeCheck::repositoryId).distinct().count()<2)
             return new Integration("",List.of());
         var expected=new HashSet<TestedVersion>();
         for(var check:checks) expected.add(new TestedVersion(check.repositoryId(),check.mr(),check.sha()));
@@ -175,7 +188,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 !expected.equals(new HashSet<>(record.versions()))) return;
             var source=record.source();
             if(!record.sha().isEmpty() && expected.stream().noneMatch(v->v.sha().equals(record.sha()) &&
-                    (source.belongsTo(ticket.access.repository()) || v.repositoryId()==reader.access.id()))) return;
+                    (ticket.access!=null && source.belongsTo(ticket.access.repository()) || v.repositoryId()==reader.access.id()))) return;
             if(!reader.allows(source)) return;
             evidence.add(new Citation(source.url(),source.quote()));
             outcomes.add(record.outcome());
@@ -200,7 +213,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             case "结果矛盾" -> todo.add("解释联调差异并复测");
         }
         var sources=new LinkedHashSet<Citation>();
-        sources.add(new Citation(investigation.base(target)+"issues/"+target.issue(),"需求 #"+target.issue()+" · "+scenario));
+        if(ticket.access!=null) sources.add(new Citation(investigation.base(target)+"issues/"+target.issue(),"需求 #"+target.issue()+" · "+scenario));
         decisions.forEach(row->sources.addAll(row.evidence()));
         return new Row(scenario,approval,implementation,test,String.join("、",todo),List.copyOf(sources),checks,joint.status,joint.evidence);
     }

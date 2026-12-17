@@ -21,6 +21,16 @@ class TaskInvestigation {
     record ApprovalProof(int mr,String sha,String path,String blob,String action,String actor,Instant at) {}
     record Source(String endpoint,String url,String quote,ApprovalProof approval) {
         Source(String endpoint,String url,String quote) {this(endpoint,url,quote,null);}
+        boolean matches(JsonNode live) {
+            if(live==null || live.isNull()) return false;
+            if(endpoint.matches(".*/notes/[0-9]+")) return quote.equals(live.path("body").asText().strip());
+            if(endpoint.endsWith("/artifacts/delivery-tests.json") || endpoint.endsWith("/artifacts/delivery-trace.json")) {
+                if(!live.isArray()) return false;
+                for(var row:live) if(quote.equals(row.toString()) || quote.endsWith(" · "+row)) return true;
+                return false;
+            }
+            return true;
+        }
         boolean belongsTo(String repository) {return endpoint.startsWith(GitLab.project(repository)+"/");}
     }
     record TestedVersion(long repositoryId,int mr,String sha) {}
@@ -231,8 +241,7 @@ class TaskInvestigation {
     }
     private boolean readableTest(GitLab.Token token,TestResult result) {
         var live=git.optional(token,result.source.endpoint);
-        return !live.isNull() && (!result.source.endpoint.matches(".*/notes/[0-9]+") ||
-            live.path("body").asText().strip().equals(result.source.quote));
+        return result.source.matches(live);
     }
     List<Source> deployments(Target t,GitLab.Token token,String sha) {
         var deployments=new ArrayList<Source>();
@@ -304,7 +313,9 @@ class TaskInvestigation {
     }
     private void addTest(JsonNode row,String sha,Source source,Set<TestResult> tests,Source log) {
         String scenario=row.path("scenario").asText(),env=row.path("environment").asText(),result=row.path("result").asText();
-        if(scenario.isBlank() || env.isBlank() || !Set.of("pass","fail").contains(result)) return;
+        if(!row.path("scenario").isTextual() || !row.path("environment").isTextual() ||
+            (row.has("configuration") && !row.get("configuration").isTextual()) ||
+            scenario.isBlank() || env.isBlank() || !Set.of("pass","fail").contains(result)) return;
         var versions=new ArrayList<TestedVersion>();
         if(row.has("versions")) {
             if(!row.get("versions").isArray() || row.get("versions").size()<2) return;

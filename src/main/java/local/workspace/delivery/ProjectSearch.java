@@ -34,7 +34,7 @@ class ProjectSearch {
         return identity(ref,number);
     }
     private static String identity(Reference ref,int number) {
-        return EvidenceSearch.digest((ref.repositoryId()==null?"":ref.repositoryId()+"|")+ref.repository()+"|"+number+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
+        return EvidenceSearch.digest(ref.sourceKey()+"|"+number+"|"+ref.blob()+"|"+ref.sha()+"|"+ref.path());
     }
     @GetMapping("/search")
     Results find(@PathVariable String id,@RequestParam String q,@RequestParam(required=false) String branch,

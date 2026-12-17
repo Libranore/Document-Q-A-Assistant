@@ -239,6 +239,10 @@ test('跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联�
   expect(limited.snapshots.at(-1).items.map(i=>i.scenario)).toEqual([single.scenario]);
   expect(limited.snapshots.at(-1).items[0].merges[0].review).toBe('待核实');
   expect(JSON.stringify(limited)).not.toMatch(/team\/pay|reviewer31/);
+  await request.post(state(908,32,'revoke'));
+  const frontOnly=await get(request,url);
+  expect(frontOnly.snapshots.at(-1).items).toMatchObject([{scenario:single.scenario,approval:'待核实',test:'通过'}]);
+  expect(JSON.stringify(frontOnly)).not.toMatch(/team\/(docs|pay)|联调失败|reviewer31/);
   await api.post(state(907,31,'update'));
   await post(api,root+'/sync');
   const current=(await get(api,url)).snapshots.at(-1).items[0];
@@ -272,6 +276,8 @@ test('业务问答按来源核权，缓存、进度、追问、重开与旧引�
   expect(full.answer).toContain('待审修改建议');
   expect(full.answer).toContain('42 次');
   const old=full.citations.find(c=>c.repository==='team/pay').href;
+  const named=await ask(api,{question:'改查 team/pay',conversationId:full.id});
+  expect(named.answer).toContain('21 次');
   expect((await get(api,old)).document.reviews[0].action).toBe('approval');
   const url=root+'/conversations/'+full.id;
   expect((await get(api,url)).answer).toEqual(full.answer);
@@ -303,6 +309,8 @@ test('业务问答按来源核权，缓存、进度、追问、重开与旧引�
   await expect(page.locator('#project')).not.toContainText('team/pay');
   expect(JSON.stringify(await get(api,url))).not.toMatch(/team\/pay|21 次|bbbbbbbb/);
   expect((await api.get(old)).status()).toBe(404);
+  const reopened=await get(api,root+'/conversations/'+named.id);
+  expect(JSON.stringify(reopened)).not.toMatch(/team\/pay|21 次|bbbbbbbb/);
   await api.delete(state(909,21,'revoke'));
   expect((await get(api,url)).answer).toContain('21 次');
   expect((await api.delete('/api/gitlab')).ok()).toBe(true);
@@ -419,4 +427,74 @@ test('逐个处理所有依赖任务后才能解除，原仓库重连恢复历�
   expect((await get(api,root+'/search?q=重试&source=31')).hits.map(h=>h.version)).toContain('c'.repeat(40));
   expect((await request.get(direct)).status()).toBe(404);
   expect((await get(api,tasks+'/'+active[1])).history).toEqual(frozen.history);
+});
+
+test('前端成员接手时只见独立条目，联调记录按本人可读的 CI 原文核实',async({page,browser,baseURL})=>{
+  test.setTimeout(60000);
+  const {api,id,root}=await setup(page,935);
+  const viewer=await browser.newPage({baseURL}),member=viewer.request;
+  try {
+    const account='heir-'+randomUUID();
+    await post(member,'/api/accounts',{account,password:'member-pass'});
+    await post(api,root+'/members',{account});
+    await post(member,root+'/accept');
+    await post(member,'/api/gitlab/token',{token:'pat-936'});
+    await member.post(state(936,21,'revoke'));
+    const tasks=root+'/tasks';
+    const draft=await post(api,tasks+'/drafts',{issueRepositoryId:31,issue:12,environment:'production',
+      mergeRequests:[{repositoryId:31,mr:12},{repositoryId:21,mr:12}]});
+    const url=tasks+'/'+draft.id;
+    const opened=await post(api,url+'/start',{version:1});
+    expect(opened.snapshots[0].items[1].integrationTest).toBe('通过');
+    const read=()=>get(member,url);
+    await viewer.goto('/projects.html?project='+id);
+    await viewer.getByRole('button',{name:'查看交付任务'}).click();
+    const panel=viewer.locator('#taskReport');
+    await expect(panel).toContainText('生产环境失败后最多重试 5 次');
+    await expect(panel).not.toContainText(/联调失败|team\/pay|bbbbbbbb/);
+    const moved=await post(api,url+'/transfer',{account});
+    expect(moved.mergeRequests).toEqual(opened.mergeRequests);
+    const limited=await read();
+    expect(limited).toMatchObject({owner:account,status:'IN_PROGRESS',canComplete:false});
+    expect(JSON.stringify(limited)).not.toMatch(/联调失败|team\/pay|bbbbbbbb/);
+    expect((await member.post(url+'/complete',{data:{}})).status()).toBe(409);
+    expect((await api.post(url+'/complete',{data:{}})).status()).toBe(403);
+    await member.delete(state(936,21,'revoke'));
+    expect((await read()).snapshots.at(-1).items[1].integrationTest).toBe('通过');
+    await member.post(state(936,31,'update'));
+    const history=(await read()).snapshots;
+    expect(history[0].items[1].integrationTest).toBe('待测试');
+    expect(history[0].items[1].integration??[]).toEqual([]);
+  } finally {await viewer.close();}
+});
+
+test('解除首仓后可直接查剩余仓库，最后一个仓库解除后仅查本地资料',async({page})=>{
+  const {api,root}=await setup(page,937);
+  const question='正式环境支付失败后最多重试几次？';
+  const detach=async id=>expect((await api.delete(root+'/repositories/'+id)).ok()).toBeTruthy();
+  await detach(31);
+  const answer=await post(api,root+'/questions',{question});
+  expect(answer.run.status).toBe('complete');
+  expect(answer.answer).toContain('21 次');
+  await detach(21);
+  expect((await get(api,root+'/connection')).associated).toBe(false);
+  expect((await get(api,root+'/repositories')).repositories).toEqual([]);
+  expect((await post(api,root+'/questions',{question})).citations).toEqual([]);
+});
+
+test('断开期间改名的原仓库按数字身份恢复原文、审批和检索书签',async({page})=>{
+  const {api,root}=await setup(page,938,[31]);
+  const first=await post(api,root+'/questions',{question:'正式环境支付失败后最多重试几次？'});
+  const href=first.citations[0].href;
+  const search=(await get(api,root+'/search?q=重试')).hits[0].href;
+  expect((await api.delete(root+'/repositories/31')).ok()).toBe(true);
+  await api.post(state(938,'rename','update'));
+  await post(api,root+'/repositories',{repositoryIds:[31]});
+  for(const link of [href,search]){
+    const {document}=await get(api,link);
+    expect(document.fileUrl).toContain('/team/renamed/');
+    expect(document.reviews.map(r=>r.action)).toEqual(['approval']);
+    expect(document.text).toContain('31 次');
+  }
+  expect((await get(api,root+'/conversations/'+first.id)).answer).toContain('31 次');
 });

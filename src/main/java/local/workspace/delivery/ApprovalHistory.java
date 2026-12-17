@@ -36,7 +36,12 @@ class ApprovalHistory {
         }
         Reference range(Integer start,Integer end) {return new Reference(repository,mr,sha,path,blob,at,start,end,note,kind,sourceNumber,repositoryId);}
         Reference notice(String id) {return new Reference(repository,mr,sha,path,blob,at,null,null,id,kind,sourceNumber,repositoryId);}
-        boolean sameVersion(Reference other) {return notice(null).equals(other.notice(null));}
+        String sourceKey() {return repositoryId==null?repository:"gitlab:"+repositoryId;}
+        boolean sameVersion(Reference other) {
+            return sourceKey().equals(other.sourceKey()) && kind==other.kind && mr==other.mr &&
+                Objects.equals(sourceNumber,other.sourceNumber) && sha.equals(other.sha) && blob.equals(other.blob) &&
+                path.equals(other.path) && Objects.equals(at,other.at);
+        }
     }
     record BusinessRange(int start,int end,List<String> names) {}
     record Context(String branch,String target,List<Integer> issues,List<String> modules,List<BusinessRange> ranges,String selected) {

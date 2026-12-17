@@ -1,5 +1,6 @@
 package local.workspace.delivery;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
@@ -62,8 +63,8 @@ class DeliveryTasks {
     record MergeCheck(long repositoryId,String repository,int mr,String sha,String review,String implementation,
                       String test,List<Citation> evidence,List<Citation> discussions,List<Citation> suggestions) {}
     record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence,List<MergeCheck> merges,
-               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) String integrationTest,
-               @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<Citation> integration) {
+               @JsonInclude(JsonInclude.Include.NON_EMPTY) String integrationTest,
+               @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Citation> integration) {
         Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence) {
             this(scenario,approval,implementation,test,todo,evidence,List.of(),"",List.of());
         }
@@ -387,11 +388,12 @@ class DeliveryTasks {
         var merge=t.mr()==0?null:reader.read(GitLab.mr(t.repository(),t.mr()));
         boolean readableIssue=issue!=null && issue.path("iid").asInt()==t.issue();
         if(task.needsMultiReport()) {
-            var merges=readableIssue?readableMerges(project,account,task.picks):List.<SelectedMerge>of();
-            boolean visible=merges.size()==task.picks.size();
+            var merges=readableMerges(project,account,task.picks);
+            boolean visible=readableIssue && merges.size()==task.picks.size();
+            var ticketReader=readableIssue?reader:new Reader(project,account,null);
             boolean active=task.status()==Status.IN_PROGRESS;
             var snapshots=!merges.isEmpty() && task.status()!=Status.DRAFT?
-                new MultiMergeReport(this,data,sync,investigation,reader).snapshots(task,merges,issue,visible && active && refresh && task.owner.equals(account)):
+                new MultiMergeReport(this,data,sync,investigation,ticketReader).snapshots(task,merges,issue,visible && active && refresh && task.owner.equals(account)):
                 List.<Snapshot>of();
             return new View(task.id,task.creator,task.owner,task.completed,false,
                 active && membership.creator().equals(account),
@@ -495,8 +497,7 @@ class DeliveryTasks {
                 if(approvals==null) approvals=investigation.readableApprovals(project,account,access);
                 if(!investigation.readable(source.approval(),approvals)) return false;
             }
-            if(source.endpoint().matches(".*/notes/[0-9]+")) return source.quote().equals(live.path("body").asText().strip());
-            return true;
+            return source.matches(live);
         }
         List<Citation> citations(List<Source> sources) {
             return sources.stream().filter(this::allows).map(s->new Citation(s.url(),s.quote())).toList();

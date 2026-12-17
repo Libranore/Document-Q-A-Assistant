@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.*;
 
@@ -68,7 +69,7 @@ class ProjectRepositories {
     }
     record Detachment(String message,List<String> tasks) {}
     @DeleteMapping("/repositories/{number}")
-    org.springframework.http.ResponseEntity<Detachment> detach(@PathVariable String id,@PathVariable long number,HttpServletRequest request) {
+    ResponseEntity<Detachment> detach(@PathVariable String id,@PathVariable long number,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
         return data.tx.execute(tx->{
@@ -77,7 +78,7 @@ class ProjectRepositories {
             var blockers=tasks.dependingOn(id,number,original);
             if(!blockers.isEmpty()) {
                 boolean visible=sync.verified(id,account,number)!=null;
-                return org.springframework.http.ResponseEntity.status(CONFLICT)
+                return ResponseEntity.status(CONFLICT)
                     .body(new Detachment("请先完成或取消相关交付任务",visible?blockers:List.of()));
             }
             data.db.update("""
@@ -91,7 +92,7 @@ class ProjectRepositories {
                 data.db.update("update delivery_connection set healthy=false,last_success=null where project=?",id);
                 data.db.update("update delivery_project set hook_secret=? where id=?",UUID.randomUUID().toString(),id);
             }
-            return org.springframework.http.ResponseEntity.ok(new Detachment("已解除关联",List.of()));
+            return ResponseEntity.ok(new Detachment("已解除关联",List.of()));
         });
     }
     @PostMapping(value="/repositories",consumes="application/json")
@@ -128,10 +129,13 @@ class ProjectRepositories {
             Long primary=data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,id);
             for(var repo:selection) {
                 saveAssociation(data,id,git.host,repo.id(),repo.path(),false);
-                if(data.db.update("""
-                    update delivery_repository set attached=true where project=? and instance=? and repository_id=? and path=?
-                    """,id,git.host,repo.id(),repo.path())!=1) throw new ResponseStatusException(CONFLICT);
-                if(Objects.equals(primary,repo.id())) secrets.put(repo.id(),(String)response.get("hookSecret"));
+                data.db.update("""
+                    update delivery_repository set attached=true,path=? where project=? and instance=? and repository_id=?
+                    """,repo.path(),id,git.host,repo.id());
+                if(Objects.equals(primary,repo.id())) {
+                    data.db.update("update delivery_project set repository=? where id=?",repo.path(),id);
+                    secrets.put(repo.id(),(String)response.get("hookSecret"));
+                }
                 else {
                     data.db.update("""
                         update delivery_repository set hook_secret=? where project=? and instance=? and repository_id=? and hook_secret is null

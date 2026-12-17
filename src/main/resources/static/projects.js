@@ -587,7 +587,7 @@ async function openTask(id,created) {
       sources(row,item.merges?.length?item.evidence.slice(0,1):item.evidence);
       if(item.integrationTest) {
         row.append(node('p','联调测试 · '+item.integrationTest));
-        if(item.integration.length) {
+        if(item.integration?.length) {
           row.append(node('h5','联调测试证据'));
           sources(row,item.integration);
         }

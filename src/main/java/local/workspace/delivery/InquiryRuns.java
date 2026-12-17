@@ -83,7 +83,7 @@ class InquiryRuns {
         try {
             var connection=sync.initialize(project,account);
             if(connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
-                    && sync.repositories(project).size()>1) {
+                    && connection.associated()) {
                 String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
                     projects.require(project,account);
                     charge(key,token,n);

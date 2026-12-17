@@ -201,7 +201,13 @@ class ProjectQuestions {
     List<InquiryRuns.Entry> unfinished(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.require(id,account);
-        return runs.unfinished(id,account);
+        return runs.unfinished(id,account).stream().map(entry->{
+            if(!REPOSITORY.matcher(entry.question()).find()) return entry;
+            var scope=saved(id,entry.id(),account).result.scope();
+            if(scope==null || scope.repositoryId()==null || scope.repositoryId()==0) return entry;
+            var sources=evidence.questionSources(id,account,Instant.now(),scope);
+            return sources.online()?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
+        }).toList();
     }
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
     private DecisionInquiry.Investigation decode(String payload) {
@@ -272,7 +278,7 @@ class ProjectQuestions {
         var located=remaining.stream().map(link->{
             var ref=original.citations().get(links.indexOf(link));
             var doc=readable.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow();
-            return link.located(slice(doc,ref),multi?sources.repositories().get(ref.repository()):scope.repositoryId());
+            return link.located(slice(doc,ref),multi?sources.repositories().get(doc.ref().repository()):scope.repositoryId());
         }).toList();
         if(partial) for(var link:located) text+="\n"+link.quote();
         var follow=saved.result.followUp();
@@ -282,8 +288,9 @@ class ProjectQuestions {
         boolean localOnly=Objects.equals(scope.repositoryId(),0L);
         String range=localOnly?"本地资料":scope.repositoryId()==null?sources.visibility():
             sources.repositories().keySet().stream().findFirst().orElse("所选资料不可读");
-        return new Chat(key,saved.question,text,located,scope.label()+" · "+range,view.run,List.of(),
-            follow==null?null:follow.previousId(),List.of(),localOnly || scope.repositoryId()!=null && sources.repositories().containsValue(scope.repositoryId())?scope.repositoryId():null);
+        boolean unavailable=scope.repositoryId()!=null && !localOnly && !sources.online();
+        return new Chat(key,unavailable?"所选资料不可读":saved.question,text,located,unavailable?range:scope.label()+" · "+range,
+            view.run,List.of(),follow==null?null:follow.previousId(),List.of(),unavailable?null:scope.repositoryId());
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();

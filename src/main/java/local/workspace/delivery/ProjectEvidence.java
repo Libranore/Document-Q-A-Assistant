@@ -107,7 +107,8 @@ class ProjectEvidence {
             try {
                 access=sync.access(project,account,number);
                 if(access==null || !access.healthy()) continue;
-                if(pinned!=null && !pinned.repository().isEmpty() && !pinned.repository().equals(access.repository())) continue;
+                if(pinned!=null && !pinned.repository().isEmpty() &&
+                    (pinned.repositoryId()!=null?pinned.repositoryId()!=number:!pinned.repository().equals(access.repository()))) continue;
                 String root=GitLab.project(access.repository());
                 var remote=new ArrayList<Document>();
                 if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path(),access));
