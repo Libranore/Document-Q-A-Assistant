@@ -16,28 +16,30 @@ import static local.workspace.delivery.TaskInvestigation.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 @RequestMapping("/api/projects/{project}/tasks")
 class DeliveryTasks {
-    record Pick(long repositoryId,int mr) {}
-    record Merge(long repositoryId,String repository,int mr) {}
+    record MergeRequestId(long repositoryId,int mr) {}
+    record SelectedMerge(long repositoryId,String repository,int mr) {}
     record TaskInput(int issue,int mr,String environment,String sha,String configuration,int version,
-                     Long issueRepositoryId,List<Pick> mergeRequests) {
-        List<Pick> selection(long issueSource) {
-            if(mergeRequests==null) return mr==0?List.of():List.of(new Pick(issueSource,mr));
-            if(mr!=0 || mergeRequests.stream().anyMatch(p->p==null || p.repositoryId<=0 || p.mr<=0))
+                     Long issueRepositoryId,List<MergeRequestId> mergeRequests) {
+        DraftScope selection(long issueSource,int ticket) {
+            if(mergeRequests!=null && mr!=0) throw new ResponseStatusException(BAD_REQUEST);
+            var picks=mergeRequests==null ? (mr==0?List.<MergeRequestId>of():List.of(new MergeRequestId(issueSource,mr))) :
+                mergeRequests.stream().distinct().toList();
+            if(picks.stream().anyMatch(p->p==null || p.repositoryId<=0 || p.mr<=0))
                 throw new ResponseStatusException(BAD_REQUEST);
-            return mergeRequests.stream().distinct().toList();
+            // Only a single MR in the ticket repository can use the original report engine.
+            int single=picks.size()==1 && picks.get(0).repositoryId==issueSource?picks.get(0).mr:0;
+            validate(ticket,single,sha);
+            return new DraftScope(single,picks);
         }
     }
-    // Only a single MR in the ticket repository can use the original report engine.
-    private static int single(long issueSource,List<Pick> picks) {
-        return picks.size()==1 && picks.get(0).repositoryId==issueSource?picks.get(0).mr:0;
-    }
+    record DraftScope(int single,List<MergeRequestId> picks) {}
     record Confirmation(int revision,String sha) {}
     record Transfer(String account) {}
     record Cancellation(String reason) {}
     enum Status { DRAFT, IN_PROGRESS, COMPLETED, CANCELLED }
     record Start(int version) {}
     record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha,String cancellationReason,
-                Long issueRepositoryId,List<Pick> picks) {
+                Long issueRepositoryId,List<MergeRequestId> picks) {
         boolean needsMultiReport() {return target.mr()==0 && !picks.isEmpty();}
         Status status() {return state(completed,draftVersion,cancellationReason);}
         boolean canCancel(String account,String projectCreator) {
@@ -62,7 +64,7 @@ class DeliveryTasks {
                     List<Citation> deployment,boolean verified) {}
     record View(String id,String creator,String owner,boolean completed,boolean canComplete,boolean canTransfer,boolean canCancel,
                 String versionStatus,List<Event> history,List<Snapshot> snapshots,
-                Status status,Target target,Integer draftVersion,String sha,Long issueRepositoryId,List<Merge> mergeRequests) {}
+                Status status,Target target,Integer draftVersion,String sha,Long issueRepositoryId,List<SelectedMerge> mergeRequests) {}
     record Stored(int revision,String at,Report report) {}
     private final DeliveryDatabase data;
     private final RepositorySync sync;
@@ -147,7 +149,7 @@ class DeliveryTasks {
             new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
                 r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha"),r.getString("cancellation_reason"),
                 r.getObject("issue_repository_id",Long.class),r.getString("merge_requests")==null?List.of():
-                    sync.decode(r.getString("merge_requests"),new TypeReference<List<Pick>>(){})),project,id).stream()
+                    sync.decode(r.getString("merge_requests"),new TypeReference<List<MergeRequestId>>(){})),project,id).stream()
             .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
     private boolean member(String project,String account) {
@@ -185,15 +187,13 @@ class DeliveryTasks {
         return runs.execute("draft",response,()->data.tx.execute(tx->{
             var access=sync.access(project,account,input.issueRepositoryId);
             if(access==null) throw new ResponseStatusException(NOT_FOUND);
-            var picks=input.selection(access.id());
-            int mr=single(access.id(),picks);
-            validate(input.issue,mr,input.sha);
+            var scope=input.selection(access.id(),input.issue);
             String id=UUID.randomUUID().toString();
             data.db.update("""
                 insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration,target_sha,draft_version,issue_repository_id,merge_requests)
                 values(?,?,?,?,?,?,?,?,?,?,1,?,?)
-                """,id,project,access.repository(),input.issue,mr,field(input.environment),account,account,
-                field(input.configuration),input.sha,access.id(),sync.encode(picks));
+                """,id,project,access.repository(),input.issue,scope.single,field(input.environment),account,account,
+                field(input.configuration),input.sha,access.id(),sync.encode(scope.picks));
             event(id,"创建草稿",account,account);
             return savedDraft(project,id,account);
         }));
@@ -210,13 +210,11 @@ class DeliveryTasks {
             if(input.issueRepositoryId!=null && input.issueRepositoryId!=access.id() ||
                     input.issue!=0 && input.issue!=task.target.issue() || task.needsMultiReport() && input.mergeRequests==null)
                 throw new ResponseStatusException(CONFLICT);
-            var picks=input.selection(access.id());
-            int mr=single(access.id(),picks);
-            validate(task.target.issue(),mr,input.sha);
+            var scope=input.selection(access.id(),task.target.issue());
             data.db.update("""
                 update delivery_task set mr=?,environment=?,configuration=?,target_sha=?,draft_version=draft_version+1,
                     issue_repository_id=?,merge_requests=? where id=?
-                """,mr,field(input.environment),field(input.configuration),input.sha,access.id(),sync.encode(picks),id);
+                """,scope.single,field(input.environment),field(input.configuration),input.sha,access.id(),sync.encode(scope.picks),id);
             event(id,"修改草稿",account,account);
             return savedDraft(project,id,account);
         }));
@@ -331,7 +329,7 @@ class DeliveryTasks {
         var merge=t.mr()==0?null:reader.read(GitLab.mr(t.repository(),t.mr()));
         boolean readableIssue=issue!=null && issue.path("iid").asInt()==t.issue();
         if(task.needsMultiReport()) {
-            var merges=readableIssue?readableMerges(project,account,task.picks):List.<Merge>of();
+            var merges=readableIssue?readableMerges(project,account,task.picks):List.<SelectedMerge>of();
             boolean visible=merges.size()==task.picks.size();
             boolean active=task.status()==Status.IN_PROGRESS;
             return new View(task.id,task.creator,task.owner,false,false,
@@ -340,7 +338,7 @@ class DeliveryTasks {
                 task.status(),visible?t:null,task.draftVersion,null,visible?task.issueRepositoryId:null,merges);
         }
         boolean visible=readableIssue && (t.mr()==0 || merge!=null && merge.path("iid").asInt()==t.mr());
-        var merges=visible && t.mr()!=0?List.of(new Merge(access.id(),t.repository(),t.mr())):List.<Merge>of();
+        var merges=visible && t.mr()!=0?List.of(new SelectedMerge(access.id(),t.repository(),t.mr())):List.<SelectedMerge>of();
         if(task.status()==Status.DRAFT) {
             Target editable=visible?t:null;
             if(!visible && readableIssue && task.owner.equals(account))
@@ -389,16 +387,16 @@ class DeliveryTasks {
             task.status(),visible?t:null,null,visible && !snapshots.isEmpty()?snapshots.get(snapshots.size()-1).sha:null,
             visible?access.id():null,merges);
     }
-    private List<Merge> readableMerges(String project,String account,List<Pick> picks) {
+    private List<SelectedMerge> readableMerges(String project,String account,List<MergeRequestId> picks) {
         var sources=new HashMap<Long,RepositorySync.Access>();
-        var result=new ArrayList<Merge>();
+        var result=new ArrayList<SelectedMerge>();
         for(var pick:picks) {
             var access=sources.computeIfAbsent(pick.repositoryId,n->sync.verified(project,account,n));
             if(access==null) return List.of();
             var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),pick.mr));
             if(merge.path("iid").asInt()!=pick.mr || merge.path("target_project_id").asLong(pick.repositoryId)!=pick.repositoryId)
                 return List.of();
-            result.add(new Merge(access.id(),access.repository(),pick.mr));
+            result.add(new SelectedMerge(access.id(),access.repository(),pick.mr));
         }
         return result;
     }

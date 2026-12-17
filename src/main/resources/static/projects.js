@@ -227,6 +227,10 @@ async function connection() {
     label.append(input,repo.path);
     return label;
   }));
+  if(repositories.length>1 || !state.connected && repositories.length) {
+    $('connectionState').textContent='可读仓库 '+repositories.length+' 个，已同步 '+repositories.filter(r=>r.connected).length+' 个';
+    $('disconnect').hidden=false;
+  }
   $('sources').hidden=!repositories.length;
   $('sources').replaceChildren(...repositories.map(repo=>{
     const item=node('li',''),link=node('a',repo.path);
@@ -277,10 +281,9 @@ form('connect',async(data,submitter)=>{
 });
 handle($('sync'),'click',async()=>{
   const state=await api(path+'/sync','POST',{});
-  if(!state.connected) {
-    if(state.expired) bindingChanges.postMessage('expired');
-    location.reload();
-  } else await connection();
+  if(state.expired) bindingChanges.postMessage('expired');
+  // A secondary source may have been revoked while its preview or task was open.
+  location.reload();
 });
 
 function option(value,label) { return Object.assign(node('option',label),{value}); }

@@ -1,7 +1,6 @@
 package local.workspace.delivery;
 
 import jakarta.servlet.http.HttpServletRequest;
-import java.time.*;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.*;
@@ -45,8 +44,7 @@ class ProjectSearch {
         String account=Accounts.current(request);
         if(q.isBlank() || q.length()>500) throw new ResponseStatusException(BAD_REQUEST);
         var scope=new ProjectEvidence.Scope(branch,mr,issue,business);
-        Set<String> selection=source==null?Set.of():source;
-        if(selection.stream().anyMatch(v->!v.matches("local|[1-9][0-9]{0,18}"))) throw new ResponseStatusException(BAD_REQUEST);
+        var selection=ProjectEvidence.Selection.parse(source);
         var at=ProjectQuestions.cutoff(asOf);
         var sources=evidence.sources(id,account,at,null,selection);
         var docs=evidence.scoped(id,sources,scope);
@@ -60,12 +58,13 @@ class ProjectSearch {
             if(ProjectEvidence.ticket(ref)) href+="&origin=issue&version="+ref.sourceNumber()+"&revision="+ref.sha();
             Long repository=sources.repositories().get(ref.repository());
             if(repository!=null) href+="&repositoryId="+repository;
+            if(asOf!=null && !asOf.isBlank()) href+="&asOf="+at;
             return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc),ref.repository(),repository,ref.mr());
         }).toList();
         var labels=new ArrayList<String>();
-        if(selection.contains("local")) labels.add("本地资料");
+        if(selection.local()) labels.add("本地资料");
         labels.addAll(sources.repositories().keySet());
-        String range=selection.isEmpty()?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
+        String range=selection.ids()==null?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
         return new Results(EvidenceSearch.CONFIG,scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics());
     }
     private static String businessLabel(Document doc) {
@@ -74,7 +73,7 @@ class ProjectSearch {
     }
     @GetMapping("/evidence/{digest}")
     Evidence direct(@PathVariable String id,@PathVariable String digest,@RequestParam int start,@RequestParam int end,@RequestParam(required=false) String origin,
-                    @RequestParam(required=false) Long repositoryId,@RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,@RequestParam(required=false) String revision,HttpServletRequest request) {
+                    @RequestParam(required=false) String asOf,@RequestParam(required=false) Long repositoryId,@RequestParam(required=false) UUID document,@RequestParam(required=false) Integer version,@RequestParam(required=false) String revision,HttpServletRequest request) {
         String account=Accounts.current(request);
         Reference pinned=null;
         if("issue".equals(origin)) {
@@ -84,8 +83,8 @@ class ProjectSearch {
             if(!Set.of("shared","personal").contains(origin) || document==null || version==null) throw new ResponseStatusException(BAD_REQUEST);
             pinned=Reference.manual(origin.equals("personal")?SourceKind.PERSONAL:SourceKind.SHARED,document.toString(),version,"",null);
         }
-        var docs=evidence.sources(id,account,Instant.now(),pinned,
-            repositoryId==null?Set.of():Set.of(repositoryId.toString())).documents();
+        var docs=evidence.sources(id,account,ProjectQuestions.cutoff(asOf),pinned,
+            repositoryId==null?ProjectEvidence.Selection.ALL:new ProjectEvidence.Selection(false,Set.of(repositoryId))).documents();
         var doc=docs.stream().filter(d->(identity(d.ref()).equals(digest) || identity(d.ref(),d.ref().mr()).equals(digest))).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         return new Evidence(slice(doc,doc.ref().range(start,end)),List.of());
     }
@@ -93,21 +92,21 @@ class ProjectSearch {
     Map<String,Object> rebuild(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
-        var docs=evidence.sources(id,account,Instant.now(),null).documents();
+        var docs=evidence.searchable(id,account).documents();
         search.rebuild(id,docs);
         return Map.of("config",EvidenceSearch.CONFIG,"versions",docs.size());
     }
     @GetMapping("/businesses")
     List<ProjectEvidence.Business> businesses(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
-        var visible=evidence.businesses(id,evidence.sources(id,account,Instant.now(),null));
+        var visible=evidence.businesses(id,evidence.searchable(id,account));
         return projects.require(id,account).creator().equals(account)?visible:visible.stream().filter(b->!b.excluded()).toList();
     }
     record Decision(Document document,String status,String business) {}
     @GetMapping("/decisions")
     List<Decision> decisions(@PathVariable String id,@RequestParam(required=false) String business,HttpServletRequest request) {
         String account=Accounts.current(request);
-        var sources=evidence.sources(id,account,Instant.now(),null);
+        var sources=evidence.searchable(id,account);
         var result=new ArrayList<Decision>();
         for(var doc:evidence.scoped(id,sources,new ProjectEvidence.Scope("",null,null,business))) {
             var approval=ApprovalHistory.documentStatus(doc.reviews());

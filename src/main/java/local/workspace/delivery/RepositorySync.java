@@ -248,11 +248,21 @@ class RepositorySync {
         return data.db.queryForList("select repository_id from delivery_repository where project=? and instance=? order by repository_id",
             Long.class,id,git.host);
     }
+    List<Long> associated(String id,String account) {
+        var ids=repositories(id);
+        if(ids.isEmpty() && status(id,account).associated()) {
+            // Legacy installations may have a path and a project credential but no ID yet.
+            try {access(id,account);}
+            catch(ResponseStatusException e) {if(!e.getStatusCode().is5xxServerError()) throw e;}
+            ids=repositories(id);
+        }
+        return ids;
+    }
     Access access(String id,String account) {return access(id,account,null);}
     Access access(String id,String account,Long number) {
         var source=verified(id,account,number);
         if(source==null || source.healthy) return source;
-        reconcile(id,account,source,null,false);
+        refresh(id,account,source,null,false);
         return verified(id,account,source.id());
     }
     // A null number selects the original association, including an unpinned legacy project.
@@ -290,6 +300,12 @@ class RepositorySync {
         var token=credential.pin(path,number);
         var source=state(id,account,token,primary);
         if(source==null) {
+            if(primary) data.db.update("""
+                insert into delivery_repository_sync(project,account,instance,repository_id,generation,versions,reviews,last_success)
+                select h.project,h.account,?,?,?,h.versions,h.reviews,c.last_success
+                from delivery_history h join delivery_connection c on h.project=c.project and h.account=c.account
+                where c.project=? and c.account=? and c.generation=? on conflict do nothing
+                """,git.host,number,UUID.randomUUID().toString(),id,account,row.get("generation"));
             data.db.update("""
                 insert into delivery_repository_sync(project,account,instance,repository_id,generation)
                 select project,account,?,?,? from delivery_connection where project=? and account=? and generation=? on conflict do nothing
@@ -297,6 +313,9 @@ class RepositorySync {
             source=state(id,account,token,primary);
             if(source==null) return null;
         }
+        if(!Objects.equals(row.get("generation"),data.db.queryForList(
+                "select generation from delivery_connection where project=? and account=? and paused=false",
+                String.class,id,account).stream().findFirst().orElse(null))) return null;
         try {
             var repo=git.readable(credential,git.optional(credential,GitLab.project(number.toString())));
             if(repo!=null && repo.id()==number && repo.path().equals(path)) return source;
@@ -339,9 +358,9 @@ class RepositorySync {
             if(propagateToolErrors) throw e;
             return false;
         }
-        return access!=null && reconcile(id,account,access,requestedMr,propagateToolErrors);
+        return access!=null && refresh(id,account,access,requestedMr,propagateToolErrors);
     }
-    private boolean reconcile(String id,String account,Access access,Integer requestedMr,boolean propagateToolErrors) {
+    private boolean refresh(String id,String account,Access access,Integer requestedMr,boolean propagateToolErrors) {
         try {
             // Network reads run outside the transaction. A newer sync or a relink invalidates this snapshot.
             Integer changedMr=access.healthy?requestedMr:null;
@@ -388,9 +407,10 @@ class RepositorySync {
             (r,i)->new Dirty(r.getString(1),r.getLong(2),r.getInt(3),r.getString(4)),git.host);
         for(var change:changes) {
             var accounts=data.db.queryForList("select m.account "+ELIGIBLE+" and m.project=?",String.class,git.host,change.project);
-            boolean success=true;
-            for(String account:accounts) success &= reconcile(change.project,account,change.repository,change.mr,false);
-            if(success) data.db.update("delete from delivery_repository_change where project=? and instance=? and repository_id=? and mr=? and revision=?",
+            // A member without access must not cause repeated updates for everyone else.
+            // Failed sources recover through a full reconciliation, including missed events.
+            for(String account:accounts) reconcile(change.project,account,change.repository,change.mr,false);
+            data.db.update("delete from delivery_repository_change where project=? and instance=? and repository_id=? and mr=? and revision=?",
                 change.project,git.host,change.repository,change.mr,change.revision);
         }
     }
@@ -415,11 +435,10 @@ class RepositorySync {
             if(rows.isEmpty()) throw new ResponseStatusException(FORBIDDEN);
             var row=rows.get(0);
             boolean primary=Objects.equals(number,row.get("repository_id"));
-            if(row.get("path")==null) throw new ResponseStatusException(BAD_REQUEST);
-            if(!(row.get(primary?"hook_secret":"source_secret") instanceof String expected) ||
+            if(!(row.get(primary || row.get("path")==null?"hook_secret":"source_secret") instanceof String expected) ||
                 !MessageDigest.isEqual(secret.getBytes(StandardCharsets.UTF_8),expected.getBytes(StandardCharsets.UTF_8)))
                 throw new ResponseStatusException(FORBIDDEN);
-            if(!body.path("project").path("id").isIntegralNumber() ||
+            if(row.get("path")==null || !body.path("project").path("id").isIntegralNumber() ||
                 !body.path("project").path("path_with_namespace").asText().equals(row.get("path"))) throw new ResponseStatusException(BAD_REQUEST);
             if(!"merge_request".equals(body.path("object_kind").asText())) return;
             var attrs=body.path("object_attributes"); String action=attrs.path("action").asText();

@@ -59,25 +59,44 @@ class ProjectEvidence {
     }
     static boolean local(Reference ref) {return ref.kind()==SourceKind.SHARED || ref.kind()==SourceKind.PERSONAL;}
     static boolean ticket(Reference ref) {return ref.kind()==SourceKind.ISSUE;}
-    Sources sources(String project,String account,Instant at,Reference pinned) {
-        return sources(project,account,at,pinned,Set.of());
+    record Selection(boolean local,Set<Long> ids) {
+        static final Selection ALL=new Selection(true,null);
+        boolean includes(long id) {return ids==null || ids.contains(id);}
+        static Selection parse(Set<String> values) {
+            if(values==null || values.isEmpty()) return ALL;
+            var numbers=new LinkedHashSet<Long>();
+            for(var value:values) {
+                if(value.equals("local")) continue;
+                try {
+                    long number=Long.parseLong(value);
+                    if(number<=0) throw new ResponseStatusException(BAD_REQUEST);
+                    numbers.add(number);
+                } catch(NumberFormatException e) {throw new ResponseStatusException(BAD_REQUEST);}
+            }
+            return new Selection(values.contains("local"),numbers);
+        }
     }
-    Sources sources(String project,String account,Instant at,Reference pinned,Set<String> selection) {
+    // Existing question and conversation workflows still have a single repository context.
+    Sources sources(String project,String account,Instant at,Reference pinned) {
         projects.require(project,account);
-        boolean includeLocal=selection.isEmpty() || selection.contains("local");
+        if(pinned==null || !local(pinned)) sync.associated(project,account);
+        Long primary=library.data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,project);
+        return sources(project,account,at,pinned,new Selection(true,primary==null?Set.of():Set.of(primary)));
+    }
+    Sources searchable(String project,String account) {
+        return sources(project,account,Instant.now(),null,Selection.ALL);
+    }
+    Sources sources(String project,String account,Instant at,Reference pinned,Selection selection) {
+        projects.require(project,account);
+        boolean includeLocal=selection.local;
         var docs=new ArrayList<Document>();
         if(includeLocal && (pinned==null || pinned.repository().equals("shared"))) docs.addAll(library.readable(project,at,pinned));
         if(includeLocal && (pinned==null || pinned.repository().equals("personal"))) docs.addAll(library.personal(account,at,pinned));
-        if(selection.equals(Set.of("local")) || pinned!=null && local(pinned)) return new Sources(docs,false);
+        if(selection.ids!=null && selection.ids.isEmpty() || pinned!=null && local(pinned)) return new Sources(docs,false);
         var roots=new TreeSet<String>();
         var readable=new LinkedHashMap<String,Long>();
-        var ids=sync.repositories(project);
-        if(ids.isEmpty()) {
-            sync.initialize(project,account);
-            ids=sync.repositories(project);
-        }
-        for(long number:ids) {
-            if(!selection.isEmpty() && !selection.contains(Long.toString(number))) continue;
+        for(long number:sync.associated(project,account)) {
+            if(!selection.includes(number)) continue;
             RepositorySync.Access access=null;
             try {
                 access=sync.access(project,account,number);
@@ -147,7 +166,7 @@ class ProjectEvidence {
     void edit(String project,String account,Business edit) {
         projects.owner(project,account);
         if(edit.module==null || edit.name==null || edit.name.isBlank() || edit.name.length()>120) throw new ResponseStatusException(BAD_REQUEST);
-        if(businesses(project,sources(project,account,Instant.now(),null)).stream().noneMatch(b->b.module.equals(edit.module))) throw new ResponseStatusException(NOT_FOUND);
+        if(businesses(project,searchable(project,account)).stream().noneMatch(b->b.module.equals(edit.module))) throw new ResponseStatusException(NOT_FOUND);
         library.data.tx.executeWithoutResult(tx->{
             library.data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
             library.data.db.update("delete from delivery_business where project=? and module=?",project,edit.module);

@@ -47,13 +47,13 @@ class ProjectRepositories {
         String account=Accounts.current(request);
         projects.require(id,account);
         var state=sync.status(id,account);
-        if(state.associated() && sync.repositories(id).isEmpty()) sync.initialize(id,account);
-        var ids=sync.repositories(id);
+        var ids=sync.associated(id,account);
         if(state.paused() || ids.isEmpty()) return new Listing(List.of(),state.associated());
         var visible=new ArrayList<Source>();
         for(long number:ids) {
             try {
-                var source=sync.access(id,account,number);
+                var source=sync.verified(id,account,number);
+                if(source!=null && source.lastSuccess()==null) source=sync.access(id,account,number);
                 if(source!=null) visible.add(new Source(number,source.repository(),git.host+"/"+source.repository(),source.healthy(),source.lastSuccess()));
             } catch(GitLab.InvalidCredential revoked) {
                 return new Listing(List.of(),true);

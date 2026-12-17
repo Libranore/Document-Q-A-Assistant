@@ -42,7 +42,10 @@ test('同号 MR 独立同步，重复事件去重，故障保留上次成功时�
     .document.reviews.filter(r=>r.actor==='mei')).toHaveLength(1);
   await api.post(state(901,31,'update'));
   await api.delete(state(901,31,'fail'));
-  await expect.poll(async()=> (await listing()).find(r=>r.id===31)?.lastSuccess,{timeout:15000}).not.toBe(last);
+  await expect.poll(async()=> {
+    const source=(await listing()).find(r=>r.id===31);
+    return source?.connected && Date.parse(source.lastSuccess)>Date.parse(last);
+  },{timeout:30000}).toBe(true);
   const recovered=await decisions();
   expect(recovered.filter(d=>d.document.ref.repository==='team/frontend' && d.document.ref.mr===12)
     .map(d=>d.document.ref.sha)).toEqual(['a'.repeat(40),'c'.repeat(40)]);
@@ -62,6 +65,8 @@ test('检索按项目、仓库及业务范围筛选，原文固定版本，部�
   expect(await names('&source=31&business=payments&branch=release-31&asOf=2026-04-03')).toEqual(['team/frontend']);
   expect(await names('&source=31&branch=release-21')).toEqual([]);
   expect(await names('&source=21&asOf=2026-03-31')).toEqual([]);
+  const historical=(await search(api,'&source=21&asOf=2026-04-01')).hits[0];
+  expect((await get(api,historical.href)).document.reviews).toEqual([]);
   const old=(await search(api,'&source=21')).hits[0];
   await api.post(state(902,21,'update'));
   await post(api,root+'/sync');
@@ -84,9 +89,15 @@ test('检索按项目、仓库及业务范围筛选，原文固定版本，部�
   expect((await search(request)).hits.map(h=>h.repository).sort()).toEqual(['shared','team/frontend']);
   expect((await search(request,'&source=21')).hits).toEqual([]);
   expect((await request.get(old.href)).status()).toBe(404);
+  await page.locator('#search').getByLabel('team/frontend').uncheck();
+  await page.locator('#search').getByLabel('team/pay').check();
+  await page.locator('#search button').click();
+  await page.locator('#matches button').filter({hasText:'team/pay'}).first().click();
+  await expect(page.locator('#preview')).toContainText('team/pay');
   await api.post(state(902,21,'revoke'));
   expect((await api.get(old.href)).status()).toBe(404);
-  await page.reload();
+  await page.getByRole('button',{name:'立即同步'}).click();
+  await expect(page.locator('#sources')).not.toContainText('team/pay');
   await expect(page.locator('#search')).toContainText('team/frontend');
   await expect(page.locator('#project')).not.toContainText('team/pay');
 });
