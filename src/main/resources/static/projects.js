@@ -246,7 +246,7 @@ async function connection() {
     const item=node('li',''),link=node('a',repo.path);
     link.href=repo.url;
     link.rel='noreferrer';
-    item.append(link,' · '+(repo.connected?'已连接':'同步失败')+' · 上次成功同步 '+(repo.lastSuccess || '暂无'));
+    item.append(link,' · '+(repo.connected?'同步正常':'同步失败')+' · 上次成功同步 '+(repo.lastSuccess || '暂无'));
     return item;
   }));
 }

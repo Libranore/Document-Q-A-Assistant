@@ -1,5 +1,6 @@
 package local.workspace.delivery;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -19,9 +20,9 @@ import static local.workspace.delivery.ApprovalHistory.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectQuestions {
     record Question(String question,String asOf,ProjectEvidence.Scope scope,String conversationId) {}
-    record Citation(String path,String sha,String href,String quote,String label,String repository) {
+    record Citation(String path,String sha,String href,String quote,String label,@JsonInclude(JsonInclude.Include.NON_NULL) String repository) {
         Citation(String path,String sha,String href) {this(path,sha,href,"","原文及批准记录",null);}
-        Citation located(Document doc) {
+        Citation located(Document doc,Long repositoryId) {
             String text=doc.text().strip();
             String kind=doc.ref().note()!=null?switch(doc.reviews().get(0).action()) {
                 case "adoption" -> "采纳理由";
@@ -29,7 +30,7 @@ class ProjectQuestions {
                 default -> "开发通知";
             }:ProjectEvidence.local(doc.ref())?"版本原文":
                 ProjectEvidence.ticket(doc.ref())?"票据原文":"原文及批准记录";
-            return new Citation(path,sha,href,text.substring(0,Math.min(160,text.length())),kind,doc.ref().repository());
+            return new Citation(path,sha,href,text.substring(0,Math.min(160,text.length())),kind,repositoryId==null?null:doc.ref().repository());
         }
     }
     record Chat(String id,String question,String answer,List<Citation> citations,String scope,InquiryRuns.Progress run,List<DeliveryTasks.Citation> deliverySources,String previousId,
@@ -268,7 +269,7 @@ class ProjectQuestions {
         var located=remaining.stream().map(link->{
             var ref=original.citations().get(links.indexOf(link));
             var doc=readable.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow();
-            return link.located(slice(doc,ref));
+            return link.located(slice(doc,ref),scope.repositoryId());
         }).toList();
         if(partial) for(var link:located) text+="\n"+link.quote();
         var follow=saved.result.followUp();
