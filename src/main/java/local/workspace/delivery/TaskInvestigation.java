@@ -75,7 +75,7 @@ class TaskInvestigation {
             .anyMatch(r->r.action().equals(proof.action) && r.actor().equals(proof.actor) &&
                 (r.at().equals(proof.at) || r.action().equals("rules_met")));
     }
-    List<Document> readableApprovals(String project,String account) {return approvals.documents(project,account,Instant.now(),null);}
+    List<Document> readableApprovals(String project,String account,RepositorySync.Access access) {return approvals.documents(project,account,Instant.now(),null,access);}
     private boolean eligible(String name,Map<String,Requirement> requirements,Map<String,List<Source>> approved,Set<String> seen,Set<Source> proof) {
         var req=requirements.get(name);
         if(req==null || !seen.add(name) || approved.get(name).isEmpty()) return false;
@@ -106,7 +106,7 @@ class TaskInvestigation {
             diffs.add(new Change(path,diff));
         }
         if(incomplete) diffs.clear();
-        var docs=DeliveryRuns.measure("retrieve-approvals",()->approvals.documents(project,account,Instant.now(),null)).stream()
+        var docs=DeliveryRuns.measure("retrieve-approvals",()->approvals.documents(project,account,Instant.now(),null,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
         var latest=new LinkedHashMap<List<Object>,Document>();
         for(var doc:docs) latest.put(List.of(doc.ref().mr(),doc.ref().path()),doc);

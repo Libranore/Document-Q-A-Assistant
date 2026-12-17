@@ -141,7 +141,7 @@ async function start() {
   if(params.has('conversation')) showChat(await api(path+'/conversations/'+encodeURIComponent(params.get('conversation'))));
   $('title').textContent=project.name; $('project').hidden=false;
   owner=project.creator===account;
-  await tasks(); await unfinished(); await connection(); await library(); await businessList(owner);
+  await connection(); await tasks(); await unfinished(); await library(); await businessList(owner);
   if(project.creator===account) { await members(); $('owner').hidden=false; }
 }
 form('auth',async(data,submitter)=>{
@@ -214,6 +214,11 @@ async function connection() {
   $('chooseRepositories').hidden=!owner || !state.gitlab || state.expired;
   const {repositories,partial}=await api(path+'/repositories');
   $('partial').hidden=!partial;
+  for(const name of ['issueRepositoryId','mrRepositoryId']) {
+    const select=$('newTask').elements[name], previous=select.value || String(state.repositoryId);
+    select.replaceChildren(...repositories.map(r=>option(r.id,r.path)));
+    if(repositories.some(r=>String(r.id)===previous)) select.value=previous;
+  }
   const selected=new FormData($('search')).getAll('source');
   $('searchSources').replaceChildren(...repositories.map(repo=>{
     const label=node('label',''), input=document.createElement('input');
@@ -361,8 +366,49 @@ form('search',async data=>{
 });
 
 const taskLabels={DRAFT:'草稿',IN_PROGRESS:'进行中',COMPLETED:'已完成',CANCELLED:'已取消'};
-function taskFields(data) {
-  return {...data,issue:Number(data.issue),mr:Number(data.mr),sha:data.sha.trim()||null};
+function mergeEditor(form,task) {
+  const fields=form.elements, list=form.querySelector('.mergeList');
+  const picks=task?.mergeRequests?.slice() || [];
+  if(task) {
+    fields.issueRepositoryId.value=task.issueRepositoryId;
+    fields.issueRepositoryId.disabled=true;
+    fields.mrRepositoryId.value=task.issueRepositoryId;
+    // Keep the original inline editor for an individual MR in the issue repository.
+    if(task.target.mr) picks.length=0;
+  }
+  function render() {
+    list.replaceChildren(...picks.map((pick,index)=>{
+      const name=pick.repository+' !'+pick.mr, item=node('li',name+' ');
+      const remove=button('移除 '+name,()=>{
+        picks.splice(index,1);
+        render();
+        form.dispatchEvent(new Event('input'));
+      });
+      remove.type='button';
+      item.append(remove);
+      return item;
+    }));
+  }
+  function add() {
+    const mr=Number(fields.mr.value),repo=fields.mrRepositoryId.selectedOptions[0];
+    if(!mr || !repo || !fields.mr.reportValidity()) throw {status:400};
+    const repositoryId=Number(repo.value);
+    if(!picks.some(p=>p.repositoryId===repositoryId && p.mr===mr))
+      picks.push({repositoryId,repository:repo.textContent,mr});
+    fields.mr.value='';
+    render();
+    form.dispatchEvent(new Event('input'));
+  }
+  render();
+  handle(form.querySelector('.addMerge'),'click',add);
+  form.addEventListener('reset',()=>{picks.length=0;render();});
+  return ()=>{
+    if(fields.mr.value) add();
+    const issueRepositoryId=Number(fields.issueRepositoryId.value);
+    if(!issueRepositoryId) throw {status:400};
+    return {issue:Number(fields.issue.value),issueRepositoryId,mergeRequests:picks.map(({repositoryId,mr})=>({repositoryId,mr})),
+      environment:fields.environment.value,configuration:fields.configuration.value,sha:fields.sha.value.trim()||null};
+  };
 }
 function draftEditor(panel,task,url) {
   const editor=$('newTask').cloneNode(true);
@@ -371,7 +417,8 @@ function draftEditor(panel,task,url) {
   fields.issue.readOnly=true;
   for(const name of ['issue','mr','environment','configuration']) fields[name].value=task.target[name]||'';
   fields.sha.value=task.sha||'';
-  editor.querySelector('button').textContent='保存草稿';
+  const taskFields=mergeEditor(editor,task);
+  editor.querySelector('button[type=submit]').textContent='保存草稿';
   const version=task.draftVersion;
   const begin=button('确认并开始核对',async()=>{
     begin.disabled=true;
@@ -383,11 +430,11 @@ function draftEditor(panel,task,url) {
       throw error;
     }
   });
-  begin.disabled=!task.target.mr || !task.target.environment;
+  begin.disabled=!task.mergeRequests.length || !task.target.environment;
   const hint=node('p','保存修改后再确认。开始核对后，合并请求和目标环境将锁定。');
   editor.addEventListener('input',()=>{begin.disabled=true;});
   handle(editor,'submit',async()=>{
-    const data=taskFields(Object.fromEntries(new FormData(editor)));
+    const data=taskFields();
     const saved=await api(url+'/draft','PUT',{...data,version});
     await openTask(task.id,saved);
   });
@@ -448,8 +495,9 @@ async function openTask(id,created) {
   panel.append(node('h3',taskLabels[task.status]+' · '+task.owner),node('p',task.versionStatus));
   if(task.target) {
     const t=task.target;
-    panel.append(node('p',[t.repository,'需求 #'+t.issue,t.mr?'MR !'+t.mr:'待选择 MR',t.environment,t.configuration].filter(Boolean).join(' · ')));
+    panel.append(node('p',[t.repository,'需求 #'+t.issue,task.mergeRequests.length?'':'待选择 MR',t.environment,t.configuration].filter(Boolean).join(' · ')));
   }
+  if(task.status!=='DRAFT' || task.owner!==account) for(const pick of task.mergeRequests) panel.append(node('p',pick.repository+' !'+pick.mr));
   if(task.status==='DRAFT') {
     if(!task.target) panel.append(node('p','当前没有可读的交付依据。'));
     else if(task.owner===account) draftEditor(panel,task,url);
@@ -457,7 +505,7 @@ async function openTask(id,created) {
   }
   panel.append(node('p','运行标识 '+task.runId));
   for(const e of task.history) panel.append(node('p',e.at+' · '+e.actor+' '+e.action+' · '+e.assignee+(e.reason?' · 取消原因：'+e.reason:'')));
-  if(!task.snapshots.length) panel.append(node('p','当前没有可读的交付依据。'));
+  if(!task.snapshots.length && !task.versionStatus) panel.append(node('p','当前没有可读的交付依据。'));
   for(const s of [...task.snapshots].reverse()) {
     const block=node('details','');block.open=s===task.snapshots.at(-1);
     block.append(node('summary','第 '+s.revision+' 次核对 · '+s.sha+' · '+[s.environment,s.configuration].filter(Boolean).join(' · ')));
@@ -483,8 +531,9 @@ async function openTask(id,created) {
     panel.append(select,button('转交任务',async()=>{const result=await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id,result);}));
   }
 }
-form('newTask',async data=>{
-  const t=await api(path+'/tasks/drafts','POST',taskFields(data));
+const newTaskFields=mergeEditor($('newTask'));
+form('newTask',async()=>{
+  const t=await api(path+'/tasks/drafts','POST',newTaskFields());
   $('newTask').reset();
   await tasks();await openTask(t.id,t);
 });

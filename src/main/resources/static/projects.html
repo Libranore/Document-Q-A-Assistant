@@ -24,10 +24,13 @@
 <p id="hook" hidden></p>
 <button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>
 <section><h2>交付任务</h2><form id="newTask">
+<label>需求仓库 <select name="issueRepositoryId"></select></label>
 <label>交付票据 <input type="number" min="1" name="issue" required></label>
+<label>MR 所属仓库 <select name="mrRepositoryId"></select></label>
 <label>代码 MR <input type="number" min="1" name="mr"></label>
+<button type="button" class="addMerge">添加 MR</button><ul class="mergeList"></ul>
 <label>目标提交 <input name="sha" placeholder="默认 MR 最新提交"></label>
-<label>目标环境 <input name="environment" maxlength="120"></label><label>测试配置 <input name="configuration" maxlength="120" placeholder="可选"></label><button>新建任务草稿</button></form>
+<label>目标环境 <input name="environment" maxlength="120"></label><label>测试配置 <input name="configuration" maxlength="120" placeholder="可选"></label><button type="submit">新建任务草稿</button></form>
 <h3>待办</h3><ul id="taskList" aria-label="待办"></ul><p id="noTasks" hidden>暂无待办任务</p>
 <section id="archive" hidden><h3>历史任务</h3><ul id="taskHistory" aria-label="历史任务"></ul></section>
 <section id="taskReport" aria-live="polite"></section></section>

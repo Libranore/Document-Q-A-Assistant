@@ -329,8 +329,8 @@ class RepositorySync {
         for(long number:repositories(id)) if(!Objects.equals(original,number)) reconcile(id,account,number,null,false);
         return success;
     }
-    boolean reconcileForCompletion(String id,String account) {
-        return reconcile(id,account,(Long)null,null,true);
+    boolean reconcileForCompletion(String id,String account,Long number) {
+        return reconcile(id,account,number,null,true);
     }
     private boolean reconcile(String id,String account,Long number,Integer requestedMr,boolean propagateToolErrors) {
         Access access;

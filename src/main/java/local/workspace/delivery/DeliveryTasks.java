@@ -16,13 +16,29 @@ import static local.workspace.delivery.TaskInvestigation.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 @RequestMapping("/api/projects/{project}/tasks")
 class DeliveryTasks {
-    record TaskInput(int issue,int mr,String environment,String sha,String configuration,int version) {}
+    record Pick(long repositoryId,int mr) {}
+    record Merge(long repositoryId,String repository,int mr) {}
+    record TaskInput(int issue,int mr,String environment,String sha,String configuration,int version,
+                     Long issueRepositoryId,List<Pick> mergeRequests) {
+        List<Pick> selection(long issueSource) {
+            if(mergeRequests==null) return mr==0?List.of():List.of(new Pick(issueSource,mr));
+            if(mr!=0 || mergeRequests.stream().anyMatch(p->p==null || p.repositoryId<=0 || p.mr<=0))
+                throw new ResponseStatusException(BAD_REQUEST);
+            return mergeRequests.stream().distinct().toList();
+        }
+    }
+    // Only a single MR in the ticket repository can use the original report engine.
+    private static int single(long issueSource,List<Pick> picks) {
+        return picks.size()==1 && picks.get(0).repositoryId==issueSource?picks.get(0).mr:0;
+    }
     record Confirmation(int revision,String sha) {}
     record Transfer(String account) {}
     record Cancellation(String reason) {}
     enum Status { DRAFT, IN_PROGRESS, COMPLETED, CANCELLED }
     record Start(int version) {}
-    record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha,String cancellationReason) {
+    record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha,String cancellationReason,
+                Long issueRepositoryId,List<Pick> picks) {
+        boolean needsMultiReport() {return target.mr()==0 && !picks.isEmpty();}
         Status status() {return state(completed,draftVersion,cancellationReason);}
         boolean canCancel(String account,String projectCreator) {
             return status()==Status.IN_PROGRESS && (owner.equals(account) || projectCreator.equals(account));
@@ -46,7 +62,7 @@ class DeliveryTasks {
                     List<Citation> deployment,boolean verified) {}
     record View(String id,String creator,String owner,boolean completed,boolean canComplete,boolean canTransfer,boolean canCancel,
                 String versionStatus,List<Event> history,List<Snapshot> snapshots,
-                Status status,Target target,Integer draftVersion,String sha) {}
+                Status status,Target target,Integer draftVersion,String sha,Long issueRepositoryId,List<Merge> mergeRequests) {}
     record Stored(int revision,String at,Report report) {}
     private final DeliveryDatabase data;
     private final RepositorySync sync;
@@ -93,7 +109,7 @@ class DeliveryTasks {
             var view=report(project,task,account,true,null);
             if(!view.snapshots.isEmpty()) {
                 var snapshot=view.snapshots.get(view.snapshots.size()-1);
-                var access=sync.access(project,account);
+                var access=sync.access(project,account,task.issueRepositoryId);
                 if(access!=null && task.target.repository().equals(access.repository()))
                     result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,investigation.deployments(task.target,access.token(),snapshot.sha)));
             }
@@ -108,7 +124,7 @@ class DeliveryTasks {
             var task=task(project,ref.task);
             var view=report(project,task,account,false,null);
             if(view.snapshots.isEmpty()) return;
-            var access=sync.access(project,account);
+            var access=sync.access(project,account,task.issueRepositoryId);
             var reader=new Reader(project,account,access!=null && task.target.repository().equals(access.repository())?access:null);
             for(var s:view.snapshots) if(s.revision==ref.revision) {
                 if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
@@ -129,7 +145,9 @@ class DeliveryTasks {
     private Task task(String project,String id) {
         return data.db.query("select * from delivery_task where project=? and id=? for update",(r,i)->
             new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
-                r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha"),r.getString("cancellation_reason")),project,id).stream()
+                r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha"),r.getString("cancellation_reason"),
+                r.getObject("issue_repository_id",Long.class),r.getString("merge_requests")==null?List.of():
+                    sync.decode(r.getString("merge_requests"),new TypeReference<List<Pick>>(){})),project,id).stream()
             .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
     private boolean member(String project,String account) {
@@ -164,16 +182,18 @@ class DeliveryTasks {
     View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        validate(input.issue,input.mr,input.sha);
         return runs.execute("draft",response,()->data.tx.execute(tx->{
-            var access=sync.access(project,account);
-            if(access==null) throw new ResponseStatusException(CONFLICT);
+            var access=sync.access(project,account,input.issueRepositoryId);
+            if(access==null) throw new ResponseStatusException(NOT_FOUND);
+            var picks=input.selection(access.id());
+            int mr=single(access.id(),picks);
+            validate(input.issue,mr,input.sha);
             String id=UUID.randomUUID().toString();
             data.db.update("""
-                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration,target_sha,draft_version)
-                values(?,?,?,?,?,?,?,?,?,?,1)
-                """,id,project,access.repository(),input.issue,input.mr,field(input.environment),account,account,
-                field(input.configuration),input.sha);
+                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration,target_sha,draft_version,issue_repository_id,merge_requests)
+                values(?,?,?,?,?,?,?,?,?,?,1,?,?)
+                """,id,project,access.repository(),input.issue,mr,field(input.environment),account,account,
+                field(input.configuration),input.sha,access.id(),sync.encode(picks));
             event(id,"创建草稿",account,account);
             return savedDraft(project,id,account);
         }));
@@ -185,11 +205,18 @@ class DeliveryTasks {
         return runs.execute("edit-draft",response,()->data.tx.execute(tx->{
             var task=task(project,id);
             task.requireDraft(account,input.version);
-            validate(task.target.issue(),input.mr,input.sha);
+            var access=sync.access(project,account,task.issueRepositoryId);
+            if(access==null || !access.repository().equals(task.target.repository())) throw new ResponseStatusException(NOT_FOUND);
+            if(input.issueRepositoryId!=null && input.issueRepositoryId!=access.id() ||
+                    input.issue!=0 && input.issue!=task.target.issue() || task.needsMultiReport() && input.mergeRequests==null)
+                throw new ResponseStatusException(CONFLICT);
+            var picks=input.selection(access.id());
+            int mr=single(access.id(),picks);
+            validate(task.target.issue(),mr,input.sha);
             data.db.update("""
-                update delivery_task set mr=?,environment=?,configuration=?,target_sha=?,draft_version=draft_version+1
-                where id=?
-                """,input.mr,field(input.environment),field(input.configuration),input.sha,id);
+                update delivery_task set mr=?,environment=?,configuration=?,target_sha=?,draft_version=draft_version+1,
+                    issue_repository_id=?,merge_requests=? where id=?
+                """,mr,field(input.environment),field(input.configuration),input.sha,access.id(),sync.encode(picks),id);
             event(id,"修改草稿",account,account);
             return savedDraft(project,id,account);
         }));
@@ -202,17 +229,20 @@ class DeliveryTasks {
         return runs.execute("start",response,()->data.tx.execute(tx->{
             var draft=task(project,id);
             draft.requireDraft(account,input.version);
-            if(draft.target.mr()==0 || draft.target.environment().isBlank()) throw new ResponseStatusException(CONFLICT);
+            if(draft.target.mr()==0 && draft.picks.isEmpty() || draft.target.environment().isBlank()) throw new ResponseStatusException(CONFLICT);
+            if(draft.needsMultiReport()) savedDraft(project,id,account);
             // This row stays locked until the first report and the state change commit together.
             data.db.update("update delivery_task set draft_version=null where id=?",id);
             event(id,"开始核对",account,account);
-            return report(project,task(project,id),account,true,draft.sha);
+            var started=report(project,task(project,id),account,true,draft.sha);
+            if(started.target==null) throw new ResponseStatusException(NOT_FOUND);
+            return started;
         }));
     }
     @PostMapping View create(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        if(input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120 || (input.configuration!=null && input.configuration.length()>120))
+        if(input.issueRepositoryId!=null || input.mergeRequests!=null || input.issue<=0 || input.mr<=0 || input.environment==null || input.environment.isBlank() || input.environment.length()>120 || (input.configuration!=null && input.configuration.length()>120))
             throw new ResponseStatusException(BAD_REQUEST);
         return runs.execute("create",response,()->data.tx.execute(tx->{
             var access=sync.access(project,account);
@@ -239,7 +269,7 @@ class DeliveryTasks {
                 var task=task(project,id);
                 if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
                 if(task.status()!=Status.IN_PROGRESS) throw new ResponseStatusException(CONFLICT);
-                if(!sync.reconcileForCompletion(project,account)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
+                if(task.needsMultiReport() || !sync.reconcileForCompletion(project,account,task.issueRepositoryId)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
                 var view=report(project,task,account,true,null);
                 if(!view.canComplete || confirmation==null) return null;
                 var latest=view.snapshots.get(view.snapshots.size()-1);
@@ -290,23 +320,33 @@ class DeliveryTasks {
             // Cancellation is local. If GitLab is unavailable, expose only the project event history.
             if(task.status()!=Status.CANCELLED || !failure.getStatusCode().is5xxServerError()) throw failure;
             return new View(task.id,task.creator,task.owner,false,false,false,false,"",events(task),List.of(),
-                Status.CANCELLED,null,null,null);
+                Status.CANCELLED,null,null,null,null,List.of());
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected) {
         var t=task.target;
-        var access=sync.access(project,account);
+        var access=sync.access(project,account,task.issueRepositoryId);
         var reader=new Reader(project,account,access!=null && access.repository().equals(t.repository())?access:null);
         var issue=reader.read(issuePath(t));
         var merge=t.mr()==0?null:reader.read(GitLab.mr(t.repository(),t.mr()));
         boolean readableIssue=issue!=null && issue.path("iid").asInt()==t.issue();
+        if(task.needsMultiReport()) {
+            var merges=readableIssue?readableMerges(project,account,task.picks):List.<Merge>of();
+            boolean visible=merges.size()==task.picks.size();
+            boolean active=task.status()==Status.IN_PROGRESS;
+            return new View(task.id,task.creator,task.owner,false,false,
+                active && membership.creator().equals(account) && !member(project,task.owner),
+                task.canCancel(account,membership.creator()),active && visible?"清单已锁定，待逐项核对":"",events(task),List.of(),
+                task.status(),visible?t:null,task.draftVersion,null,visible?task.issueRepositoryId:null,merges);
+        }
         boolean visible=readableIssue && (t.mr()==0 || merge!=null && merge.path("iid").asInt()==t.mr());
+        var merges=visible && t.mr()!=0?List.of(new Merge(access.id(),t.repository(),t.mr())):List.<Merge>of();
         if(task.status()==Status.DRAFT) {
             Target editable=visible?t:null;
             if(!visible && readableIssue && task.owner.equals(account))
                 editable=new Target(t.repository(),t.issue(),0,t.environment(),t.configuration());
             return new View(task.id,task.creator,task.owner,false,false,false,false,"",events(task),List.of(),
-                Status.DRAFT,editable,task.draftVersion,visible?task.sha:null);
+                Status.DRAFT,editable,task.draftVersion,visible?task.sha:null,editable==null?null:access.id(),merges);
         }
         var stored=new ArrayList<>(data.db.query("select revision,recorded,report from delivery_task_snapshot where task=? order by revision",
             (r,i)->new Stored(r.getInt(1),r.getString(2),sync.decode(r.getString(3),new TypeReference<Report>(){})),task.id));
@@ -346,7 +386,21 @@ class DeliveryTasks {
         return new View(task.id,task.creator,task.owner,completed,canComplete,
             active && membership.creator().equals(account) && !member(project,task.owner),
             task.canCancel(account,membership.creator()),status,events(task),snapshots,
-            task.status(),visible?t:null,null,visible && !snapshots.isEmpty()?snapshots.get(snapshots.size()-1).sha:null);
+            task.status(),visible?t:null,null,visible && !snapshots.isEmpty()?snapshots.get(snapshots.size()-1).sha:null,
+            visible?access.id():null,merges);
+    }
+    private List<Merge> readableMerges(String project,String account,List<Pick> picks) {
+        var sources=new HashMap<Long,RepositorySync.Access>();
+        var result=new ArrayList<Merge>();
+        for(var pick:picks) {
+            var access=sources.computeIfAbsent(pick.repositoryId,n->sync.verified(project,account,n));
+            if(access==null) return List.of();
+            var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),pick.mr));
+            if(merge.path("iid").asInt()!=pick.mr || merge.path("target_project_id").asLong(pick.repositoryId)!=pick.repositoryId)
+                return List.of();
+            result.add(new Merge(access.id(),access.repository(),pick.mr));
+        }
+        return result;
     }
     private List<Event> events(Task task) {
         return data.db.query("select action,actor,assignee,occurred from delivery_task_event where task=? order by seq",
@@ -376,7 +430,7 @@ class DeliveryTasks {
             var live=read(source.endpoint());
             if(live==null) return false;
             if(source.approval()!=null) {
-                if(approvals==null) approvals=investigation.readableApprovals(project,account);
+                if(approvals==null) approvals=investigation.readableApprovals(project,account,access);
                 if(!investigation.readable(source.approval(),approvals)) return false;
             }
             if(source.endpoint().matches(".*/notes/[0-9]+")) return source.quote().equals(live.path("body").asText().strip());
