@@ -131,17 +131,46 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(userId>=901 && userId<=904 && match) {
+  if(userId>=901 && userId<=908 && match) {
     const id=repositories.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31?first:second;
     const iid={31:35,21:86,12:23}[id];
-    const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收'};
+    const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
     if(!path) return send({id,path_with_namespace:projectPath});
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
+    if(userId===907) {
+      const single='生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
+      const req=[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
+      const body=req.map(r=>'- [ ] '+r).join('\n')+'\n- [ ] 保存记录。（依赖：等待复核。）';
+      Object.assign(issue,{project_id:id,description:body});
+      const mr='/merge_requests/12';
+      const note={id:38,body:'讨论意见：再确认一次',created_at:date(2),author:{username:'yan'}};
+      const suggestion={...note,id:39,body:'建议：改成 7 次'};
+      if(path===mr) return send({iid:12,sha:updates.has(key)?code:sha,description:id===31?single+'\n'+joint:joint});
+      if(path===mr+'/closes_issues') return send([issue]);
+      if(path===mr+'/approval_state') return send({rules:[{name:'维护者',approvals_required:1,
+        approved:id!==21 && !updates.has(key),approved_by:[{username:'reviewer'+id}]}]});
+      if(path===mr+'/notes') return send([notes[0],note,suggestion]);
+      if(path===mr+'/notes/38') return send(note);
+      if(path===mr+'/notes/39') return send(suggestion);
+      if(path.includes('/versions/')) return send({diffs:id===32?[{new_path:'Spec.md'}]:
+        [{new_path:'payments/Retry.java',diff:'@@ -0,0 +1 @@\n+return retries < 5;\n+return refunds < 4;'}]});
+      if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:sha,
+        content:Buffer.from([...req.slice(0,4),'保存记录。'].join('\n')).toString('base64')});
+      if(path==='/pipelines') return send([{id:1,sha}]);
+      if(path==='/pipelines/1/jobs') return send([{id:2,commit:{id:sha},artifacts_file:{filename:'report.zip'}}]);
+      if(path==='/jobs/2/artifacts/delivery-tests.json') return send([single,joint].map(scenario=>({scenario,sha,environment:'production',result:'pass'})));
+    }
     if(path==='/issues') return send([issue]);
     if(path==='/issues/12') return send(issue);
     if(failures.has(key)) return send({},503);
+    if(userId===906) {
+      if(path==='/issues/12/related_merge_requests' && id===32) return send([{target_project_id:31,iid:35},{target_project_id:33,iid:56}]);
+      if(path==='/merge_requests') return send([{iid:12},...iid?[{iid}]:[]]);
+      if(path==='/merge_requests/'+iid+'/closes_issues') return send([{project_id:id===31?32:id,iid:12}]);
+      if(path==='/merge_requests/'+iid) return send({iid,sha,description:id===12?'Closes #12 and other/team/docs#12 or team/docs#123':'See team/docs#12'});
+    }
     if(path==='/merge_requests') return send([{iid:12}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});

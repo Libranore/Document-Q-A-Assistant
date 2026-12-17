@@ -26,6 +26,7 @@
 <section><h2>交付任务</h2><form id="newTask">
 <label>需求仓库 <select name="issueRepositoryId"></select></label>
 <label>交付票据 <input type="number" min="1" name="issue" required></label>
+<div class="suggestions" aria-live="polite"></div>
 <label>MR 所属仓库 <select name="mrRepositoryId"></select></label>
 <label>代码 MR <input type="number" min="1" name="mr"></label>
 <button type="button" class="addMerge">添加 MR</button><ul class="mergeList"></ul>
@@ -46,5 +47,5 @@
 <label><input type="checkbox" name="source" value="local">本地资料</label> <span id="searchSources"></span>
 </fieldset><label>检索截至日期 <input name="asOf" type="date"></label> <label>检索词 <input name="q" required maxlength="500"></label><button>搜索资料</button></form>
 <p id="searchState"></p><ul id="matches"></ul><section id="preview"></section></section><h2>个人问答</h2><ul id="unfinished" aria-label="待继续的问题"></ul><section id="conversation"></section>
-<form id="ask"><label>你的问题 <input name="question" required maxlength="500"></label>
+<form id="ask"><label>问答仓库 <select id="askRepository"><option value="">自动定位</option></select></label><label>你的问题 <input name="question" required maxlength="500"></label>
 <label>查询日期 <input type="date" name="asOf"></label><button>发送问题</button> <button type="button" id="newConversation" hidden>新对话</button></form></section></main></body></html>

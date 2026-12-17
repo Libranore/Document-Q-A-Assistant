@@ -86,7 +86,7 @@ class InquiryRuns {
                     projects.require(project,account);
                     charge(key,token,n);
                 },tool->{
-                    var sources=evidence.sources(project,account,attempt.checkpoint.at,null);
+                    var sources=evidence.questionSources(project,account,attempt.checkpoint.at,attempt.checkpoint.result.scope());
                     var answer=attempt.step(tool,sources);
                     return Map.of("localAnswer",tool.phase().equals("sources") && !sources.online(),"citations",answer.citations().stream().map(Reference::sha).toList());
                 });
@@ -94,7 +94,7 @@ class InquiryRuns {
                 if(!stopped.equals(attempt.phase)) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             } else {
                 if(attempt.claim().containsKey("skip")) return;
-                var sources=evidence.sources(project,account,attempt.checkpoint.at,null);
+                var sources=evidence.questionSources(project,account,attempt.checkpoint.at,attempt.checkpoint.result.scope());
                 while(!attempt.phase.equals("done") && attempt.remaining>0)
                     attempt.step(new ToolStep(attempt.phase,attempt.phase.equals("plan")?"verify":"done",
                         attempt.checkpoint.result.plan()),sources);

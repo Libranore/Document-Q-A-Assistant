@@ -59,6 +59,7 @@ async function home() {
 }
 function showChat(chat) {
   const article=node('article','');
+  if(chat.repositoryId) $('askRepository').dataset.selected=chat.repositoryId;
   article.append(node('h3',chat.question),node('p',chat.scope));
   const paragraphs=chat.answer.split('\n').map(line=>node('p',line));
   article.append(...paragraphs);
@@ -70,7 +71,7 @@ function showChat(chat) {
   }
   $('newConversation').hidden=!!chat.deliverySources?.length || chat.scope.startsWith('交付任务');
   for(const citation of chat.citations || []) {
-    const a=node('a',citation.path+' · '+citation.sha.slice(0,8)+' '+citation.label);
+    const a=node('a',(citation.repository?.includes('/')?citation.repository+' · ':'')+citation.path+' · '+citation.sha.slice(0,8)+' '+citation.label);
     const query=new URLSearchParams({project:id,conversation:chat.id,evidence:citation.href.split('/').at(-1)});
     a.href='/projects.html?'+query;
     const paragraph=citation.quote && paragraphs.find(p=>p.textContent.includes(citation.quote));
@@ -152,8 +153,14 @@ form('create',async data=>go((await api('/api/projects','POST',data)).id));
 form('invite',async data=>{await api(path+'/members','POST',data);$('invite').reset();await members();});
 form('ask',async data=>{
   const conversationId=$('newConversation').hidden?null:params.get('conversation');
-  const chat=await api(path+'/questions?background=true','POST',{...data,conversationId,scope:queryScope()});
-  go(id,chat.id);
+  const ask=async repositoryId=>{
+    const chat=await api(path+'/questions?background=true','POST',{...data,conversationId,scope:{...queryScope(),repositoryId}});
+    if(chat.candidates?.length) {
+      const article=showChat(chat);
+      for(const c of chat.candidates) article.append(button(c.repository,()=>ask(c.repositoryId)));
+    } else go(id,chat.id);
+  };
+  await ask(Number($('askRepository').value)||null);
 });
 handle($('newConversation'),'click',()=>go(id));
 window.addEventListener('pageshow',e=>{if(e.persisted) location.reload(); else start().catch(fail);});
@@ -214,6 +221,9 @@ async function connection() {
   $('chooseRepositories').hidden=!owner || !state.gitlab || state.expired;
   const {repositories,partial}=await api(path+'/repositories');
   $('partial').hidden=!partial;
+  const askRepository=$('askRepository');
+  askRepository.replaceChildren(option('','自动定位'),...repositories.map(r=>option(r.id,r.path)));
+  askRepository.value=askRepository.dataset.selected || params.get('repositoryId') || '';
   for(const name of ['issueRepositoryId','mrRepositoryId']) {
     const select=$('newTask').elements[name], previous=select.value || String(state.repositoryId);
     select.replaceChildren(...repositories.map(r=>option(r.id,r.path)));
@@ -362,7 +372,14 @@ form('search',async data=>{
     const source=hit.repositoryId?hit.repository+(hit.mr?' !'+hit.mr:''):hit.repository==='shared'?'共享文档':'个人手册';
     li.append(button(source+' · '+hit.path+' · '+hit.version,async()=>{
       $('preview').replaceChildren();
-      preview((await api(hit.href)).document);
+      const doc=(await api(hit.href)).document;
+      preview(doc);
+      if(hit.repositoryId) $('preview').append(button('基于此来源提问',()=>{
+        $('askRepository').value=hit.repositoryId;
+        $('issue').value=doc.ref.kind==='ISSUE'?doc.ref.sourceNumber:'';
+        $('mr').value=doc.ref.mr || '';
+        $('ask').elements.question.focus();
+      }));
     }));
     return li;
   }));
@@ -374,12 +391,36 @@ function mergeEditor(form,task) {
   const picks=task?.mergeRequests?.slice() || [];
   if(task) {
     fields.issueRepositoryId.value=task.issueRepositoryId;
-    fields.issueRepositoryId.disabled=true;
     fields.mrRepositoryId.value=task.issueRepositoryId;
     // Keep the original inline editor for an individual MR in the issue repository.
     if(task.target.mr) picks.length=0;
   }
+  const suggestions=form.querySelector('.suggestions');
+  let candidates=[],sequence=0;
+  async function discover() {
+    const current=++sequence;
+    candidates=[];
+    render();
+    if(!fields.issue.value || !fields.issueRepositoryId.value) return;
+    const query=new URLSearchParams({issue:fields.issue.value,issueRepositoryId:fields.issueRepositoryId.value});
+    try {
+      const found=await api(path+'/tasks/candidates?'+query);
+      if(current===sequence) { candidates=found;render(); }
+    } catch {
+      if(current===sequence) suggestions.textContent='暂时无法推荐，可手动添加 MR。';
+    }
+  }
   function render() {
+    suggestions.replaceChildren();
+    for(const c of candidates) {
+      if(picks.some(p=>p.repositoryId===c.repositoryId && p.mr===c.mr)) continue;
+      const select=button('纳入 '+c.repository+' !'+c.mr,()=>{
+        picks.push(c);render();form.dispatchEvent(new Event('input'));
+      });
+      select.type='button';
+      if(!suggestions.childElementCount) suggestions.append(node('p','可能关联的 MR，选中后再保存草稿'));
+      suggestions.append(select);
+    }
     list.replaceChildren(...picks.map((pick,index)=>{
       const name=pick.repository+' !'+pick.mr, item=node('li',name+' ');
       const remove=button('移除 '+name,()=>{
@@ -404,7 +445,10 @@ function mergeEditor(form,task) {
   }
   render();
   handle(form.querySelector('.addMerge'),'click',add);
-  form.addEventListener('reset',()=>{picks.length=0;render();});
+  fields.issue.addEventListener('input',discover);
+  fields.issueRepositoryId.addEventListener('change',discover);
+  if(task) discover();
+  form.addEventListener('reset',()=>{sequence++;candidates=[];picks.length=0;render();});
   return ()=>{
     if(fields.mr.value) add();
     const issueRepositoryId=Number(fields.issueRepositoryId.value);
@@ -417,7 +461,6 @@ function draftEditor(panel,task,url) {
   const editor=$('newTask').cloneNode(true);
   editor.removeAttribute('id');
   const fields=editor.elements;
-  fields.issue.readOnly=true;
   for(const name of ['issue','mr','environment','configuration']) fields[name].value=task.target[name]||'';
   fields.sha.value=task.sha||'';
   const taskFields=mergeEditor(editor,task);
@@ -500,6 +543,10 @@ async function openTask(id,created) {
     const t=task.target;
     panel.append(node('p',[t.repository,'需求 #'+t.issue,task.mergeRequests.length?'':'待选择 MR',t.environment,t.configuration].filter(Boolean).join(' · ')));
   }
+  panel.append(button('复制为新草稿',async()=>{
+    const copy=await api(url+'/copy','POST',{});
+    await tasks();await openTask(copy.id,copy);
+  }));
   if(task.status!=='DRAFT' || task.owner!==account) for(const pick of task.mergeRequests) panel.append(node('p',pick.repository+' !'+pick.mr));
   if(task.status==='DRAFT') {
     if(!task.target) panel.append(node('p','当前没有可读的交付依据。'));
@@ -511,14 +558,23 @@ async function openTask(id,created) {
   if(!task.snapshots.length && !task.versionStatus) panel.append(node('p','当前没有可读的交付依据。'));
   for(const s of [...task.snapshots].reverse()) {
     const block=node('details','');block.open=s===task.snapshots.at(-1);
-    block.append(node('summary','第 '+s.revision+' 次核对 · '+s.sha+' · '+[s.environment,s.configuration].filter(Boolean).join(' · ')));
+    block.append(node('summary',['第 '+s.revision+' 次核对',s.sha,s.environment,s.configuration].filter(Boolean).join(' · ')));
     block.append(node('p',s.release.length?'负责人已同意上线':'尚无可核实的上线决定'));
     sources(block,s.release);
     block.append(node('p',s.deployment.length?'已上线':'实际部署待确认'));sources(block,s.deployment);
     for(const item of s.items) {
       const row=node('article','');row.append(node('h4',item.scenario),
         node('p',[item.approval,item.implementation,item.test,item.todo].filter(Boolean).join(' · ')));
-      sources(row,item.evidence);block.append(row);
+      if(!item.merges?.length) sources(row,item.evidence);
+      for(const m of item.merges || []) {
+        row.append(node('h5',m.repository+' !'+m.mr+' · '+m.sha),
+          node('p','MR 审批 · '+m.review+' · 实现 '+m.implementation+' · 测试 '+m.test));
+        sources(row,m.evidence);
+        for(const [title,refs] of [['讨论意见',m.discussions],['待审修改建议',m.suggestions]]) {
+          if(refs.length) { row.append(node('p',title));sources(row,refs); }
+        }
+      }
+      block.append(row);
     }
     panel.append(block);
   }

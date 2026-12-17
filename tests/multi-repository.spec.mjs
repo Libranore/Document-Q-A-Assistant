@@ -144,3 +144,84 @@ test('文档票据跨仓库增删 MR，同号不合并，失权阻止开始，�
   await expect(panel).toContainText('team/frontend !12');
   await expect(panel.getByText('添加 MR')).toHaveCount(0);
 });
+
+test('同号提问先选可读仓库，追问沿用，更正后原文和批准记录随仓库切换',async({page})=>{
+  const {api,id,root}=await setup(page,905);
+  const ask=(question,options={})=>post(api,root+'/questions',{question,...options});
+  const q='!12 正式环境支付失败后最多重试几次？';
+  for(const query of [q,'#12 发布验收写了什么？','Spec.md 支付重试几次？']) {
+    const choices=await ask(query);
+    expect(choices.citations).toEqual([]);
+    expect(choices.candidates.map(r=>r.repository).sort()).toEqual(['team/frontend','team/pay']);
+  }
+  const first=await ask(q,{scope:{repositoryId:21}});
+  expect(first.answer).toContain('21 次');
+  expect((await get(api,first.citations[0].href)).document.ref).toMatchObject({repository:'team/pay',sha:'b'.repeat(40)});
+  const next=await ask('几次？',{conversationId:first.id});
+  expect(next.answer).toContain('21 次');
+  const change=await ask('改查 team/frontend',{conversationId:next.id});
+  expect(change.answer).toContain('31 次');
+  expect((await get(api,change.citations[0].href+'?expand=true')).history.map(d=>d.ref.repository)).toEqual(['team/frontend']);
+  await page.goto('/projects.html?project='+id);
+  await page.getByLabel('你的问题').fill(q);
+  await page.getByText('发送问题').click();
+  const chat=page.locator('#conversation');
+  await chat.getByRole('button',{name:'team/pay'}).click();
+  await expect(chat).toContainText('21 次',{timeout:15000});
+  await api.post(state(905,21,'revoke'));
+  expect(JSON.stringify(await ask(q))).not.toContain('team/pay');
+  expect((await api.get(first.citations[0].href)).status()).toBe(404);
+});
+
+test('推荐按完整需求身份去重，草稿可取舍，失权后不推荐',async({page})=>{
+  const {api,id,root}=await setup(page,906,[32,31,21,12]);
+  const url=root+'/tasks/candidates?issueRepositoryId=32&issue=12';
+  expect((await get(api,url)).map(m=>m.repository+'!'+m.mr).sort()).toEqual(['team/frontend!35','team/pay!86']);
+  await page.goto('/projects.html?project='+id);
+  const form=page.locator('#newTask');
+  await form.getByLabel('需求仓库').selectOption('32');
+  await form.getByLabel('交付票据').fill('12');
+  await form.getByRole('button',{name:'纳入 team/pay !86'}).click();
+  await form.getByText('新建任务草稿').click();
+  await expect(page.locator('#taskReport h3')).toContainText('草稿');
+  const [task]=await get(api,root+'/tasks');
+  expect((await get(api,root+'/tasks/'+task.id)).mergeRequests).toEqual([{repositoryId:21,repository:'team/pay',mr:86}]);
+  await page.locator('#taskReport').getByRole('button',{name:'移除 team/pay !86'}).click();
+  await api.post(state(906,31,'revoke'));
+  expect((await get(api,url)).map(m=>m.repository)).toEqual(['team/pay']);
+});
+
+test('跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联调项',async({page})=>{
+  const {api,id,root}=await setup(page,907,[32,31,21,12]);
+  const tasks=root+'/tasks';
+  const mergeRequests=[{repositoryId:31,mr:12},{repositoryId:21,mr:12}];
+  const draft=await post(api,tasks+'/drafts',{issueRepositoryId:32,issue:12,environment:'production',mergeRequests});
+  const url=tasks+'/'+draft.id;
+  const started=await post(api,url+'/start',{version:1});
+  expect(started).toMatchObject({status:'IN_PROGRESS',canComplete:false});
+  expect(started.snapshots).toHaveLength(1);
+  const [single,joint,gap,unknown,pending,blocked]=started.snapshots[0].items;
+  expect(single).toMatchObject({approval:'已获批',implementation:'符合',test:'通过',todo:'',
+    merges:[{repository:'team/frontend',mr:12,sha:'a'.repeat(40),review:'已获批'}]});
+  expect(single.evidence.some(e=>e.url.includes('/team/docs/-/blob/'))).toBeTruthy();
+  expect(single.merges[0].evidence.some(e=>e.url.endsWith('/payments/Retry.java'))).toBeTruthy();
+  expect(joint).toMatchObject({test:'待测试',merges:[{test:'通过'},{test:'通过',repository:'team/pay',mr:12,sha:'b'.repeat(40),review:'审批规则尚未满足'}]});
+  expect(gap.implementation).toBe('缺口');
+  expect(unknown.implementation).toBe('无法确定');
+  expect(pending.approval).toBe('等待批准');
+  expect(blocked.approval).toBe('等待依赖项获批');
+  expect((await api.post(url+'/complete',{data:{revision:1,sha:single.merges[0].sha}})).status()).toBe(409);
+  await page.goto('/projects.html?project='+id);
+  await page.locator('#taskList button').first().click();
+  const panel=page.locator('#taskReport');
+  for(const label of ['待审修改建议','讨论意见','team/frontend !12','team/pay !12','待测试']) await expect(panel).toContainText(label);
+  await api.post(state(907,31,'update'));
+  await post(api,root+'/sync');
+  const current=(await get(api,url)).snapshots.at(-1).items[0];
+  expect(current.merges[0]).toMatchObject({sha:'c'.repeat(40),review:'审批规则尚未满足'});
+  await api.post(state(907,21,'revoke'));
+  const copy=await post(api,url+'/copy');
+  expect(copy.mergeRequests.map(m=>m.repository)).toEqual(['team/frontend']);
+  expect(JSON.stringify(copy)).not.toContain('team/pay');
+  expect(JSON.stringify(await get(api,url))).not.toContain('team/pay');
+});

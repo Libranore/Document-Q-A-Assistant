@@ -5,7 +5,7 @@
 从首页进入「私有项目」。在下节所列 PostgreSQL、Python 和模型配置基础上，设置服务端密钥 `DELIVERY_TOKEN_KEY`（32 个随机字节的 Base64 编码）。可用 PowerShell 7 的 `[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))` 生成，保存到部署环境的密钥存储。各次启动使用同一密钥。GitLab 默认使用 gitlab.com，自托管实例通过 `DELIVERY_GITLAB_URL` 指定 HTTPS 根地址。
 
 1. 创建者注册、创建项目，并邀请已注册的同事。成员在自己的「我的项目」页接受邀请。项目内问答链接只能由当前仍在项目中的提问者打开。
-2. 成员可在「个人中心 → 账号设置 → GitLab 绑定」或项目页的「GitLab 仓库」点击「连接 GitLab」，授权后返回发起页面。项目创建者点击「选择仓库」，从本人已加入且有权读取的 GitLab 仓库中勾选一个或多个，点击「关联所选仓库」。所有成员都能打开自己有权读取的关联仓库。缺少权限时仅提示部分资料不可用。各仓库独立同步。检索和草稿可按仓库选择，个人问答仍沿用首个仓库。各项目按成员本人当前的 GitLab 权限读取资料，接受邀请后即可复用个人授权。移除成员只停止该成员在本项目的访问和同步。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
+2. 成员可在「个人中心 → 账号设置 → GitLab 绑定」或项目页的「GitLab 仓库」点击「连接 GitLab」，授权后返回发起页面。项目创建者点击「选择仓库」，从本人已加入且有权读取的 GitLab 仓库中勾选一个或多个，点击「关联所选仓库」。所有成员都能打开自己有权读取的关联仓库。缺少权限时仅提示部分资料不可用。各仓库独立同步。检索和草稿可按仓库选择，个人问答可指定仓库，遇到同号票据、MR 或同路径文档时按可读范围定位。各项目按成员本人当前的 GitLab 权限读取资料，接受邀请后即可复用个人授权。移除成员只停止该成员在本项目的访问和同步。首次连接和定期对账都会归档本人当前可读的票据正文。首次连接读取可见 MR 的差异版本、其中涉及的 Markdown 文档、系统审批 Note 和可见的当前审批规则。
 3. 创建者将页面给出的接收地址和各仓库对应的 Secret token 分别配置到 GitLab 的 Merge request events Webhook。关联接口返回按仓库数字 ID 索引的 `hookSecrets`，保留首仓旧字段 `hookSecret`。已关联的仓库可再次提交相同 ID 领取密钥。该地址必须能从 GitLab 访问。项目页及 `GET /repositories` 按本人权限分别显示各仓库的连接状态和上次成功时间。收到变更后会按 MR 更新，默认每两分钟完整对账；失败保留上次成功时间。
 4. 输入问题并按需选择日期，例如「2026-04-08支付失败时重试几次」。日期框使用上海时区，也支持在问题中写完整年月日。点击答案中的文档链接可以核对指定提交及审批人员，展开后可阅读可访问的其他版本。
 
@@ -42,7 +42,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 - 在「我的项目」接受邀请后即可建文件夹、上传 Markdown 或移动文档。选择「个人手册版本」可把该版分享到项目。项目中可以打开已分享版本，后续个人修订可再次主动分享。
 - 在「查找依据」或「个人问答」输入业务用语，可以限定分支、合并请求、票据或小业务。创建者可以校正模块名称或排除目录。搜索结果可预览命中段落；回答中的链接固定到版本与偏移。开发暂缓和恢复采用当前成员可读的 MR 作者或经办人通知，生效条件另引对应版本原文。
 - GitLab 断连后仍可查个人手册及共享资料。再次打开原问答、搜索结果或引用时，按本人当前权限重新读取证据。
-- 检索默认覆盖可用的本地资料和全部本人可读仓库。可重复传入 `source`，如 `GET /search?q=重试&source=local&source=31&source=21`。可同时指定 `business`、`branch`、`issue`、`mr` 和 `asOf`（上海日期或 UTC 时间戳），环境沿用检索词中的条件。选择命中结果可按版本查看原文和审批。项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。当前检索结合关键词、业务别名与 256 维散列向量的余弦相似度。返回的检索配置、版本、命中数及原文位置可用于回放比较。
+- 检索默认覆盖可用的本地资料和全部本人可读仓库。可重复传入 `source`，如 `GET /search?q=重试&source=local&source=31&source=21`。可同时指定 `business`、`branch`、`issue`、`mr` 和 `asOf`（上海日期或 UTC 时间戳），环境沿用检索词中的条件。选择命中结果可按版本查看原文和审批。项目 API 支持 `GET /search?q=...`、`GET /businesses`、`GET /decisions?business=...`。向 `POST /questions` 提交可选的 `scope` 对象，字段为 `branch`、`mr`、`issue`、`business`、`repositoryId`、`path`。也可以在问题中写 `#12`、`!12`、`Spec.md` 或 `team/pay`。若不同来源会给出不同回答，返回 `candidates` 和空引用，选择后带上 `scope.repositoryId` 重提。追问用 `conversationId` 沿用范围。用 `POST /shares` 提交个人 `manual` ID 与 `version`，用 `DELETE /connection` 断开本人的连接。创建者可用 `POST /index/rebuild` 重建当前可读资料的检索向量。当前检索结合关键词、业务别名与 256 维散列向量的余弦相似度。返回的检索配置、版本、命中数及原文位置可用于回放比较。
 - 自动化验收使用两个独立应用端口覆盖单人与多人模式。可将 `DELIVERY_TEST_JDBC_URL` 指向专用 PostgreSQL，另用 `MIGRATION_TEST_JDBC_URL` 指向一个空的迁移测试库，数据库账号均沿用 `DELIVERY_TEST_DB_USER` 和 `DELIVERY_TEST_DB_PASSWORD`。运行 `npm test` 即可复验。
 
 ## 中断恢复、共享模型额度与检索缓存
@@ -127,14 +127,16 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 
 ### 在项目内核对实际交付
 
-项目成员在「交付任务」选择需求仓库、填写 GitLab 票据编号，点击「新建任务草稿」。负责人可重新打开草稿，按仓库添加或移除代码 MR、填写目标环境和可选测试配置，保存后点击「确认并开始核对」。开始后核对范围锁定。单个同仓 MR 可指定完整提交号，留空时从当前头提交开始，沿用已有报告及复核流程。跨仓库或多个 MR 的清单可锁定并查看，逐项核对报告待任务 16 实现，目前不能确认完成。项目创建者可在负责人离开后转交进行中的任务。现任负责人或项目创建者可以填写原因取消进行中的任务。完成或取消后冻结报告并归入「历史任务」。已取消任务不计入成功交付，仍按查看者当前权限显示核对范围与报告。
+项目成员在「交付任务」选择需求仓库、填写 GitLab 票据编号，点击「新建任务草稿」。负责人可重新打开草稿，按仓库添加或移除代码 MR、填写目标环境和可选测试配置，保存后点击「确认并开始核对」。开始后核对范围锁定。单个同仓 MR 可指定完整提交号，留空时从当前头提交开始，沿用已有报告及复核流程。跨仓库或多个 MR 的报告在每项要求下列出相关 MR、提交、审批、实现和测试依据。若 MR 描述中逐字引用某项要求，该项列出引用它的 MR，缺少明确对应时按整份清单核对。跨仓库要求保留待联调状态。多版本组合的完成确认尚未开放。项目创建者可在负责人离开后转交进行中的任务。现任负责人或项目创建者可以填写原因取消进行中的任务。完成或取消后冻结报告并归入「历史任务」。已取消任务不计入成功交付，仍按查看者当前权限显示核对范围与报告。
 
 网页与 API 共用成员会话。以下路径以 `/api/projects/{project}/tasks` 为前缀。
 
 | 操作 | 请求 |
 | --- | --- |
+| 推荐 MR | `GET /candidates?issueRepositoryId=32&issue=12`。按 GitLab 关联、跨仓库引用（如 `team/docs#12`、`team/pay!86`）和链接推荐。短编号只在本仓库匹配。候选须手动纳入 |
+| 复制为新草稿 | `POST /{id}/copy`。需能读取需求。仅复制本人仍可读的 MR、环境和配置，复制者成为新负责人，重新确认后独立核对 |
 | 新建草稿 | `POST /drafts` 提交 `{"issue":17}`，可同时填写 mr、environment、configuration 和 sha |
-| 跨仓库草稿 | `POST /drafts` 示例 `{"issueRepositoryId":32,"issue":12,"environment":"production","mergeRequests":[{"repositoryId":31,"mr":35},{"repositoryId":21,"mr":86}]}`。修改时携带当前 version 和完整清单，票据固定。清单与旧 mr 字段互斥 |
+| 跨仓库草稿 | `POST /drafts` 示例 `{"issueRepositoryId":32,"issue":12,"environment":"production","mergeRequests":[{"repositoryId":31,"mr":35},{"repositoryId":21,"mr":86}]}`。修改时携带当前 version 和完整清单，草稿可修改需求仓库和票据。清单与旧 mr 字段互斥 |
 | 重新打开 | `GET /{id}` 返回 status、当前可见的 target、sha 和 draftVersion。状态为 DRAFT、IN_PROGRESS、COMPLETED 或 CANCELLED |
 | 保存核对范围 | `PUT /{id}/draft` 提交 `{"version":1,"mr":8,"environment":"production","configuration":"","sha":null}`，version 取自最近一次读取的 draftVersion。清空 MR 时传 0 |
 | 确认并开始核对 | `POST /{id}/start` 提交 `{"version":2}`。清单未填完、版本过期或任务已开始时返回 409 |

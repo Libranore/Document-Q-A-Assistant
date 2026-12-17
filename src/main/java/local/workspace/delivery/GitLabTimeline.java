@@ -64,23 +64,26 @@ class GitLabTimeline {
             // Check the head around the rule read. Current rules are evidence only from observation time.
             var head=git.get(token,mr);
             JsonNode state=git.optional(token,mr+"/approval_state");
-            var rules=state.path("rules");
-            var mandatory=new ArrayList<JsonNode>();
-            rules.forEach(r->{if(r.path("approvals_required").asInt()>0) mandatory.add(r);});
-            if(!mandatory.isEmpty() && mandatory.stream().allMatch(r->r.path("approved").isBoolean())) {
-                String sha=head.required("sha").asText();
-                if(!sha.equals(git.get(token,mr).path("sha").asText())) continue;
-                boolean approved=mandatory.stream().allMatch(r->r.get("approved").asBoolean());
-                var actors=new TreeSet<String>();
-                var labels=new ArrayList<String>();
-                for(var r:mandatory) {
-                    r.path("approved_by").forEach(u->actors.add(u.path("username").asText()));
-                    labels.add(r.path("name").asText()+" "+r.path("approved_by").size()+"/"+r.get("approvals_required").asInt());
-                }
-                reviews.add(new Review(iid,Instant.now(),sha,approved?"rules_met":"rules_pending",
-                    String.join("、",actors),"",String.join("；",labels)));
-            }
+            var rule=ruleReview(iid,head.path("sha").asText(),state);
+            if(rule!=null && rule.sha().equals(git.get(token,mr).path("sha").asText())) reviews.add(rule);
         }
         return new History(versions,reviews);
+    }
+    static Review ruleReview(int iid,String sha,JsonNode state) {
+        var rules=state.path("rules");
+        var mandatory=new ArrayList<JsonNode>();
+        rules.forEach(r->{if(r.path("approvals_required").asInt()>0) mandatory.add(r);});
+        if(!mandatory.isEmpty() && mandatory.stream().allMatch(r->r.path("approved").isBoolean())) {
+            boolean approved=mandatory.stream().allMatch(r->r.get("approved").asBoolean());
+            var actors=new TreeSet<String>();
+            var labels=new ArrayList<String>();
+            for(var r:mandatory) {
+                r.path("approved_by").forEach(u->actors.add(u.path("username").asText()));
+                labels.add(r.path("name").asText()+" "+r.path("approved_by").size()+"/"+r.get("approvals_required").asInt());
+            }
+            return new Review(iid,Instant.now(),sha,approved?"rules_met":"rules_pending",
+                String.join("、",actors),"",String.join("；",labels));
+        }
+        return null;
     }
 }

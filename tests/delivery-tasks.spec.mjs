@@ -450,3 +450,36 @@ test('额度等待超过工作进程的 45 秒超时后仍能完成交付调查'
     expect(Number(wait?.[1])).toBeGreaterThan(45000);
   } finally {await client.dispose();await stop(app);await stop(redis);}
 });
+
+test('复制各状态任务只带入可编辑范围，副本不影响原任务',async({page})=>{
+  const f=await fixture(page,'copy'),api=page.request,tasks=f.root+'/tasks';
+  const draft=await post(api,tasks+'/drafts',{issue:17,mr:8,environment:'production'});
+  const url=tasks+'/'+draft.id;
+  const copy=async original=>{
+    const source=tasks+'/'+original.id;
+    const duplicate=await post(api,source+'/copy',{});
+    expect(duplicate.id).not.toBe(original.id);
+    expect(duplicate).toMatchObject({status:'DRAFT',draftVersion:1,completed:false,canComplete:false,
+      snapshots:[],target:original.target,mergeRequests:original.mergeRequests});
+    expect(duplicate.history.map(e=>e.action)).toEqual(['创建草稿']);
+    expect(await (await api.get(source)).json()).toEqual(original);
+    return tasks+'/'+duplicate.id;
+  };
+  await copy(draft);
+  const active=await post(api,url+'/start',{version:1});
+  const second=await copy(active);
+  const cancelled=await post(api,url+'/cancel',{reason:'遗漏数据库改动'});
+  await copy(cancelled);
+  await f.stage('passed');
+  const other=await post(api,second+'/start',{version:1});
+  const {revision,sha}=other.snapshots.at(-1);
+  const done=await post(api,second+'/complete',{revision,sha});
+  await copy(done);
+  await page.goto('/projects.html?project='+f.project.id);
+  await page.locator('#taskHistory button').first().click();
+  const panel=page.locator('#taskReport');
+  await panel.getByRole('button',{name:'复制为新草稿'}).click();
+  await expect(panel.locator('h3')).toContainText('草稿');
+  await expect(panel.getByLabel('交付票据')).toBeEditable();
+  await expect(panel).not.toContainText('遗漏数据库改动');
+});

@@ -12,11 +12,14 @@ import static org.springframework.http.HttpStatus.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectEvidence {
-    record Scope(String branch,Integer mr,Integer issue,String business) {
+    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path) {
+        Scope(String branch,Integer mr,Integer issue,String business) {this(branch,mr,issue,business,null,null);}
+        Scope in(long id) {return new Scope(branch,mr,issue,business,id,path);}
         static final Scope ALL=new Scope("",null,null,"");
         String label() {
             var parts=new ArrayList<String>();
             if(branch!=null && !branch.isBlank()) parts.add("分支 "+branch);
+            if(path!=null) parts.add(path);
             if(mr!=null) parts.add("MR !"+mr);
             if(issue!=null) parts.add("票据 #"+issue);
             if(business!=null && !business.isBlank()) parts.add("小业务 "+business);
@@ -24,7 +27,8 @@ class ProjectEvidence {
         }
         boolean accepts(Document doc) {
             var context=doc.context();
-            return (branch==null || branch.isBlank() || branch.equals(context.branch()) || branch.equals(context.target()))
+            return (path==null || doc.ref().path().equals(path) || doc.ref().path().endsWith("/"+path))
+                && (branch==null || branch.isBlank() || branch.equals(context.branch()) || branch.equals(context.target()))
                 && (mr==null || (!local(doc.ref()) && !ticket(doc.ref()) && mr==doc.ref().mr()))
                 && (issue==null || context.issues().contains(issue))
                 && (business==null || business.isBlank() || context.modules().contains(business));
@@ -76,10 +80,14 @@ class ProjectEvidence {
             return new Selection(values.contains("local"),numbers);
         }
     }
-    // Existing question and conversation workflows still have a single repository context.
+    Sources questionSources(String project,String account,Instant at,Scope scope) {
+        if(scope==null || scope.repositoryId==null) return sources(project,account,at,null);
+        return sources(project,account,at,null,new Selection(false,Set.of(scope.repositoryId)));
+    }
     Sources sources(String project,String account,Instant at,Reference pinned) {
         projects.require(project,account);
-        if(pinned==null || !local(pinned)) sync.associated(project,account);
+        if(pinned!=null) return sources(project,account,at,pinned,Selection.ALL);
+        sync.associated(project,account);
         Long primary=library.data.db.queryForObject("select repository_id from delivery_project where id=?",Long.class,project);
         return sources(project,account,at,pinned,new Selection(true,primary==null?Set.of():Set.of(primary)));
     }
