@@ -16,8 +16,10 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
     record Part(SelectedMerge merge,Report report,Review review,List<String> scenarios) {
         TestedVersion version() {return new TestedVersion(merge.repositoryId(),merge.mr(),report.sha());}
 
-        Part relevantTests(Target target,Map<String,Set<TestedVersion>> expected,Reader reader) {
+        Part relevantTests(Target target,Map<String,Set<TestedVersion>> expected,Reader reader,Set<TestResult> knownFailures) {
             var tests=report.tests().stream().filter(test->{
+                // Retain observed failures across a version change and a possible rollback.
+                if(knownFailures.contains(test)) return true;
                 if(test.versions().isEmpty())
                     return scenarios.contains(test.scenario()) && test.matches(target,report.sha());
                 if(!test.applies(target) || !test.matches(expected.getOrDefault(test.scenario(),Set.of()))) return false;
@@ -89,7 +91,11 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         var expected=new HashMap<String,Set<TestedVersion>>();
         for(var part:parts) for(String scenario:part.scenarios)
             expected.computeIfAbsent(scenario,k->new HashSet<>()).add(part.version());
-        return parts.stream().map(p->p.relevantTests(target,expected,readers.get(p.merge))).toList();
+        var failures=new HashMap<SelectedMerge,Set<TestResult>>();
+        for(var part:prior) for(var test:part.report.tests())
+            if(test.outcome().equals("fail")) failures.computeIfAbsent(part.merge,k->new HashSet<>()).add(test);
+        return parts.stream().map(p->p.relevantTests(target,expected,readers.get(p.merge),
+            failures.getOrDefault(p.merge,Set.of()))).toList();
     }
 
     private GitLabTimeline.Review approval(Reader reader,SelectedMerge m,String sha) {
@@ -169,10 +175,10 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 report.tests(),report.releases(),report.deployments(),report.acceptance());
             var projected=tasks.project(new Stored(revision.number,revision.at,scoped),target,reader);
             var review=part.review;
-            var rule=approval(reader,m,part.report.sha());
+            var rule=historical?null:approval(reader,m,part.report.sha());
             // A newer head's rules cannot supersede a recorded decision. Access is still required.
-            boolean reviewed=review.proof!=null && rule!=null && reader.allows(review.proof)
-                && (historical || label(rule).equals(review.proof.quote()));
+            boolean reviewed=review.proof!=null && reader.allows(review.proof)
+                && (historical || rule!=null && label(rule).equals(review.proof.quote()));
             String status=reviewed || review.proof==null?review.status:"待核实";
             verified &= reviewed && status.equals("已获批") && projected.verified();
             // A missing proof must never turn a joint requirement into an independent one.

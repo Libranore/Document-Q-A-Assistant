@@ -38,8 +38,7 @@ class DeliveryTasks {
         boolean matches(Snapshot latest,Integer viewed) {
             if(revision!=latest.revision) return false;
             if(latest.versions.isEmpty()) return latest.sha.equals(sha);
-            return Objects.equals(viewed,revision) && versions!=null && versions.size()==latest.versions.size()
-                && new HashSet<>(versions).equals(new HashSet<>(latest.versions));
+            return Objects.equals(viewed,revision) && TestedVersion.sameSet(versions,new HashSet<>(latest.versions));
         }
     }
     record Transfer(String account) {}
@@ -352,15 +351,16 @@ class DeliveryTasks {
                 var task=task(project,id);
                 if(!task.owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
                 if(task.status()!=Status.IN_PROGRESS) throw new ResponseStatusException(CONFLICT);
-                if(!sync.reconcileForCompletion(project,account,task.issueRepositoryId)) throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
-                var view=report(project,task,account,true,null);
-                if(!view.canComplete || confirmation==null) return null;
-                var latest=view.snapshots.get(view.snapshots.size()-1);
-                if(!confirmation.matches(latest,task.viewedRevision)) return null;
-                // An earlier MR can advance while the last one is being investigated.
-                if(task.needsMultiReport() && !currentVersions(project,account,view.mergeRequests,latest.versions)) {
-                    report(project,task,account,true,null);
-                    return null;
+                var view=checkedReport(project,task,account,confirmation);
+                if(view==null) return null;
+                if(task.needsMultiReport()) {
+                    // Earlier evidence may change while a later MR is investigated. Use fresh readers.
+                    view=checkedReport(project,task,account,confirmation);
+                    if(view==null) return null;
+                    if(!currentVersions(project,account,view.mergeRequests,confirmation.versions)) {
+                        report(project,task,account,true,null);
+                        return null;
+                    }
                 }
                 data.db.update("update delivery_task set completed=true where id=?",task.id);
                 event(task.id,"完成",account,account);
@@ -373,6 +373,14 @@ class DeliveryTasks {
             if(confirmed==null) throw new ResponseStatusException(CONFLICT,"请先核实当前报告");
             return confirmed;
         });
+    }
+    private View checkedReport(String project,Task task,String account,Confirmation confirmation) {
+        if(!sync.reconcileForCompletion(project,account,task.issueRepositoryId))
+            throw new ResponseStatusException(CONFLICT,"无法核实当前批准记录");
+        var view=report(project,task,account,true,null);
+        if(!view.canComplete || confirmation==null) return null;
+        var latest=view.snapshots.get(view.snapshots.size()-1);
+        return confirmation.matches(latest,task.viewedRevision)?view:null;
     }
     @PostMapping("/{id}/cancel")
     View cancel(@PathVariable String project,@PathVariable String id,@RequestBody Cancellation input,

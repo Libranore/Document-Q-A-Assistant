@@ -33,14 +33,18 @@ class TaskInvestigation {
         }
         boolean belongsTo(String repository) {return endpoint.startsWith(GitLab.project(repository)+"/");}
     }
-    record TestedVersion(long repositoryId,int mr,String sha) {}
+    record TestedVersion(long repositoryId,int mr,String sha) {
+        static boolean sameSet(List<TestedVersion> actual,Set<TestedVersion> expected) {
+            return actual!=null && actual.size()==expected.size() && expected.equals(new HashSet<>(actual));
+        }
+    }
     record TestResult(String scenario,String sha,String environment,String configuration,String outcome,Source source,String corrects,String observation,String subject,Source log,List<TestedVersion> versions) {
         TestResult {versions=versions==null?List.of():List.copyOf(versions);}
         String key() {return digest(source.url+"\n"+source.quote);}
         Map<String,String> identity() {return Map.of("sha",sha,"environment",environment,"configuration",configuration,"scenario",scenario,"digest",key());}
         boolean matches(Target target,String revision) {return versions.isEmpty() && sha.equals(revision) && applies(target);}
         boolean matches(Set<TestedVersion> expected) {
-            return versions.size()==expected.size() && expected.equals(new HashSet<>(versions));
+            return TestedVersion.sameSet(versions,expected);
         }
         boolean applies(Target target) {return environment.equals(target.environment) && configuration.equals(target.configuration);}
     }

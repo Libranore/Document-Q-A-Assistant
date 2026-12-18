@@ -512,6 +512,14 @@ async function versionedTask(page,user) {
   const tests=rows=>post(api,'http://127.0.0.1:18173/integration?user='+user,rows);
   return {...setupResult,url,started,tests};
 }
+async function inviteReviewer(api,root,member,user) {
+  const account='reviewer-'+randomUUID();
+  await post(member,'/api/accounts',{account,password:'member-pass'});
+  await post(api,root+'/members',{account});
+  await post(member,root+'/accept');
+  await post(member,'/api/gitlab/token',{token:'pat-'+user});
+  return account;
+}
 
 test('后端新提交只影响关联场景，重复通知和同提交补测保留每组版本及独立判断',async({page,request})=>{
   test.setTimeout(90000);
@@ -519,11 +527,7 @@ test('后端新提交只影响关联场景，重复通知和同提交补测保�
   const before=started.snapshots[0];
   expect(before.items[1].integrationTest).toBe('通过');
   expect(before.versions).toEqual(original);
-  const guest='observer-'+randomUUID();
-  await post(request,'/api/accounts',{account:guest,password:'member-pass'});
-  await post(api,root+'/members',{account:guest});
-  await post(request,root+'/accept');
-  await post(request,'/api/gitlab/token',{token:'pat-941'});
+  await inviteReviewer(api,root,request,941);
   for(const user of [940,941]) await api.post(state(user,21,'update'));
   const event={project:{id:21,path_with_namespace:'team/pay'},object_kind:'merge_request',
     object_attributes:{iid:12,action:'update',last_commit:{id:revised[1].sha}}};
@@ -559,11 +563,7 @@ test('多版本报告须由现任负责人亲自查看并确认，完成后保�
   const finish=(client,data=confirmation)=>client.post(url+'/complete',{data});
   for(const versions of [undefined,original.slice(0,1),[original[0],original[0]],revised])
     expect((await finish(api,{revision:1,versions})).status()).toBe(409);
-  const account='new-owner-'+randomUUID();
-  await post(request,'/api/accounts',{account,password:'member-pass'});
-  await post(api,root+'/members',{account});
-  await post(request,root+'/accept');
-  await post(request,'/api/gitlab/token',{token:'pat-943'});
+  const account=await inviteReviewer(api,root,request,943);
   await post(request,root+'/sync');
   await get(request,url);
   await post(api,url+'/transfer',{account});
@@ -584,6 +584,8 @@ test('多版本报告须由现任负责人亲自查看并确认，完成后保�
   expect(frozen.versionStatus).toBe('当前版本待核对');
   expect(frozen.snapshots).toEqual(done.snapshots);
   expect(frozen.history).toEqual(done.history);
+  await request.post(state(943,'no-rules','update'));
+  expect((await get(request,url)).snapshots).toEqual(done.snapshots);
 });
 
 test('网页拒绝旧报告，提交、审批和证据改变后须重新查看最新通过的组合',async({page})=>{
@@ -636,6 +638,11 @@ test('同一组合的失败记录失去阅读权限后仍须解决分歧，不�
   expect(JSON.stringify(hidden)).not.toContain('note_101');
   expect(hidden.canComplete).toBe(false);
   expect((await finish(hidden.snapshots.at(-1))).status()).toBe(409);
+  await api.post(state(945,21,'update'));
+  await tests([retest]);
+  expect((await get(api,url)).canComplete).toBe(true);
+  await api.delete(state(945,21,'update'));
+  expect((await get(api,url)).canComplete).toBe(false);
 });
 
 test('确认读取后端证据期间前端又有提交，整组复验阻止旧报告完成',async({page})=>{
@@ -648,6 +655,15 @@ test('确认读取后端证据期间前端又有提交，整组复验阻止旧�
   expect(current.snapshots.at(-1).items[1].integrationTest).toBe('待测试');
 });
 
+test('确认读取后端证据期间前端撤批，提交不变也要保存撤批后的新报告',async({page})=>{
+  const {api,url,started}=await versionedTask(page,949);
+  await api.post(state(949,'concurrent-review','update'));
+  expect((await api.post(url+'/complete',{data:started.snapshots[0]})).status()).toBe(409);
+  const current=await get(api,url);
+  expect(current.canComplete).toBe(false);
+  expect(current.snapshots.at(-1).items[0].merges[0].review).toBe('审批规则尚未满足');
+});
+
 test('漏掉通知后定期补齐新版本和补测，后台通过不等于负责人已阅',async({browser})=>{
   test.setTimeout(90000);
   const baseURL='http://127.0.0.1:18187';
@@ -656,11 +672,7 @@ test('漏掉通知后定期补齐新版本和补测，后台通过不等于负�
   try {
     await expect.poll(async()=> (await owner.request.get('/projects.html').catch(()=>null))?.status(),{timeout:30000}).toBe(200);
     const {api,root,url,tests}=await versionedTask(owner,946);
-    const account='observer-'+randomUUID();
-    await post(viewer.request,'/api/accounts',{account,password:'member-pass'});
-    await post(api,root+'/members',{account});
-    await post(viewer.request,root+'/accept');
-    await post(viewer.request,'/api/gitlab/token',{token:'pat-947'});
+    await inviteReviewer(api,root,viewer.request,947);
     for(const user of [946,947]) await api.post(state(user,21,'update'));
     const observe=async()=> (await get(viewer.request,url)).snapshots;
     await expect.poll(async()=> (await observe()).at(-1).versions,{timeout:20000}).toEqual(revised);

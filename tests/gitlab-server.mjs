@@ -170,11 +170,15 @@ createServer(async(req,res)=>{
       if(path===mr) return send({iid:12,sha:updates.has(key)?code:sha,description:id===31?single+'\n'+joint:''});
       if(path===mr+'/closes_issues') return send([issue]);
       if(id===31 && userId===908 && path===mr+'/approval_state') return send({rules:[]});
+      if(id===21 && updates.has(userId+'/no-rules') && path===mr+'/approval_state') return send({rules:[]});
+      if(id===31 && updates.has(userId+'/withdraw') && path===mr+'/approval_state')
+        return send({rules:[{name:'维护者',approvals_required:1,approved:false,approved_by:[]}]});
       if(path===mr+'/approval_state') return send({rules:[{name:'维护者',approvals_required:1,
         approved:id!==21 || pair && !updates.has(userId+'/pending'),approved_by:[{username:'reviewer'+id}]}]});
       if(path===mr+'/notes') return send([revised?notes[1]:notes[0],note,suggestion]);
       if(path===mr+'/notes/38') {
         if(id===21 && updates.delete(userId+'/concurrent')) updates.add(userId+'/31');
+        if(id===21 && updates.delete(userId+'/concurrent-review')) updates.add(userId+'/withdraw');
         return send(note);
       }
       if(path===mr+'/notes/39') return send(suggestion);
