@@ -143,7 +143,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=939)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=949)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -151,7 +151,7 @@ createServer(async(req,res)=>{
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
     if(!path) return send({id,path_with_namespace:projectPath});
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
-    if([907,908,931,935,936].includes(userId)) {
+    if(userId>=940 || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
       if(id===32 && path.startsWith('/issues/12/notes')) {
         const rows=integrationNotes.get(userId)||[];
@@ -159,7 +159,8 @@ createServer(async(req,res)=>{
         const row=rows.find(r=>path.endsWith('/'+r.id));
         return send(row||{},row?200:404);
       }
-      const pair=[935,936].includes(userId);
+      const pair=userId>=940 || [935,936].includes(userId);
+      const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
       const body=req.map(r=>'- [ ] '+r+(r===single?'（MR：team/frontend!12）':'')).join('\n')+(pair?'':'\n- [ ] 保存记录。（依赖：等待复核。）');
       Object.assign(issue,{project_id:id,description:body});
@@ -170,17 +171,24 @@ createServer(async(req,res)=>{
       if(path===mr+'/closes_issues') return send([issue]);
       if(id===31 && userId===908 && path===mr+'/approval_state') return send({rules:[]});
       if(path===mr+'/approval_state') return send({rules:[{name:'维护者',approvals_required:1,
-        approved:pair || id!==21,approved_by:[{username:'reviewer'+id}]}]});
-      if(path===mr+'/notes') return send([notes[0],note,suggestion]);
-      if(path===mr+'/notes/38') return send(note);
+        approved:id!==21 || pair && !updates.has(userId+'/pending'),approved_by:[{username:'reviewer'+id}]}]});
+      if(path===mr+'/notes') return send([revised?notes[1]:notes[0],note,suggestion]);
+      if(path===mr+'/notes/38') {
+        if(id===21 && updates.delete(userId+'/concurrent')) updates.add(userId+'/31');
+        return send(note);
+      }
       if(path===mr+'/notes/39') return send(suggestion);
       if(path.includes('/versions/')) return send({diffs:id===32?[{new_path:'Spec.md'}]:
         [...pair && id===31?[{new_path:'Spec.md'}]:[],{new_path:'payments/Retry.java',diff:'@@ -0,0 +1 @@\n+return retries < 5;\n+return refunds < 4;'}]});
       if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:sha,
         content:Buffer.from([...req.slice(0,4),'保存记录。'].join('\n')).toString('base64')});
+      if(revised && path==='/pipelines') return send([{id:3,sha:code}]);
+      if(path==='/pipelines/3/jobs') return send([{id:4,commit:{id:code},artifacts_file:{filename:'report.zip'}}]);
+      if(path==='/jobs/4/artifacts/delivery-tests.json') return send([{scenario:joint,sha:code,environment:'production',result:'pass'}]);
       if(path==='/pipelines') return send([{id:1,sha}]);
       if(path==='/pipelines/1/jobs') return send([{id:2,commit:{id:sha},artifacts_file:{filename:'report.zip'}}]);
       if(path==='/jobs/2/artifacts/delivery-tests.json') {
+        if(id===31 && revoked.has(userId+'/artifact')) return send({},403);
         const results=[single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:userId===931?'blue':'',result:'pass'}));
         if(pair && id===31 && !updates.has(key)) results.push({...results[1],versions:[
           {repositoryId:31,mr:12,sha:first},{repositoryId:21,mr:12,sha:second}

@@ -13,7 +13,22 @@ import static local.workspace.delivery.TaskInvestigation.*;
 record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync sync,
                         TaskInvestigation investigation,Reader ticket) {
     record Review(String status,Source proof,List<Source> discussions,List<Source> suggestions) {}
-    record Part(SelectedMerge merge,Report report,Review review,List<String> scenarios) {}
+    record Part(SelectedMerge merge,Report report,Review review,List<String> scenarios) {
+        TestedVersion version() {return new TestedVersion(merge.repositoryId(),merge.mr(),report.sha());}
+
+        Part relevantTests(Target target,Map<String,Set<TestedVersion>> expected,Reader reader) {
+            var tests=report.tests().stream().filter(test->{
+                if(test.versions().isEmpty())
+                    return scenarios.contains(test.scenario()) && test.matches(target,report.sha());
+                if(!test.applies(target) || !test.matches(expected.getOrDefault(test.scenario(),Set.of()))) return false;
+                if(!test.sha().isEmpty() && !test.sha().equals(report.sha())) return false;
+                // Losing the original record cannot resolve a known failure.
+                return test.outcome().equals("fail") || reader.allows(test.source());
+            }).toList();
+            return new Part(merge,new Report(report.sha(),report.items(),tests,report.releases(),report.deployments(),
+                report.acceptance()),review,scenarios);
+        }
+    }
     record Revision(int number,String at,List<Part> parts) {}
 
     List<Snapshot> snapshots(Task task,List<SelectedMerge> merges,JsonNode issue,boolean refresh) {
@@ -37,7 +52,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 revisions.add(next);
             }
         }
-        return revisions.stream().map(r->project(task.target(),r,readers)).toList();
+        return revisions.stream().map(r->project(task.target(),r,readers,
+            task.status()!=Status.IN_PROGRESS || r.number<revisions.size())).toList();
     }
 
     private List<Part> inspect(Target target,JsonNode issue,Map<SelectedMerge,Reader> readers,List<Part> prior) {
@@ -57,7 +73,6 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             var mr=reader.read(path);
             if(mr==null || mr.path("iid").asInt()!=m.mr()) throw new ResponseStatusException(NOT_FOUND);
             var previous=prior.stream().filter(p->p.merge.equals(m)).map(Part::report).findFirst().orElse(null);
-            var report=investigation.investigate(code,reader.access,mr,null,previous,request);
             // Only the ticket can narrow the initial mapping. Editing an MR cannot remove a failing check.
             var scenarios=new LinkedHashSet<String>();
             prior.stream().filter(p->p.merge.equals(m)).forEach(p->scenarios.addAll(p.scenarios));
@@ -65,12 +80,16 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 boolean scoped=!req.merges().isEmpty() && selected.containsAll(req.merges());
                 if(!scoped || req.merges().contains(m.repository()+"!"+m.mr())) scenarios.add(req.text());
             }
+            var report=investigation.investigate(code,reader.access,mr,null,previous,request,scenarios);
             var review=review(reader,m,report.sha());
             if(!report.sha().equals(sync.git.optional(reader.access.token(),path).path("sha").asText()))
                 throw new ResponseStatusException(CONFLICT,"提交已变化，请重新核对");
             parts.add(new Part(m,report,review,List.copyOf(scenarios)));
         }
-        return parts;
+        var expected=new HashMap<String,Set<TestedVersion>>();
+        for(var part:parts) for(String scenario:part.scenarios)
+            expected.computeIfAbsent(scenario,k->new HashSet<>()).add(part.version());
+        return parts.stream().map(p->p.relevantTests(target,expected,readers.get(p.merge))).toList();
     }
 
     private GitLabTimeline.Review approval(Reader reader,SelectedMerge m,String sha) {
@@ -127,27 +146,35 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             t.source().endpoint().endsWith("/artifacts/delivery-tests.json")).toList();
         return new Report(report.sha(),items,tests,List.of(),List.of(),report.acceptance());
     }
-    private Snapshot project(Target target,Revision revision,Map<SelectedMerge,Reader> readers) {
+    private Snapshot project(Target target,Revision revision,Map<SelectedMerge,Reader> readers,boolean historical) {
         var byScenario=new LinkedHashMap<String,List<MergeCheck>>();
         var decisions=new LinkedHashMap<String,List<Row>>();
         var integrations=new LinkedHashMap<TestResult,Reader>();
+        var versions=new ArrayList<TestedVersion>();
         var hidden=new HashSet<String>();
+        boolean verified=ticket.access!=null && readers.size()==revision.parts.size();
         for(var part:revision.parts) if(!readers.containsKey(part.merge)) hidden.addAll(part.scenarios);
         for(var part:revision.parts) {
             var m=part.merge;
             var reader=readers.get(m);
             if(reader==null) continue;
+            versions.add(part.version());
             var report=ticket.access==null?independent(part,reader):part.report;
             for(var test:report.tests()) {
                 if(test.versions().isEmpty() || !test.applies(target)) continue;
                 if(!test.sha().isEmpty() && !test.sha().equals(part.report.sha())) continue;
                 integrations.putIfAbsent(test,reader);
             }
-            var projected=tasks.project(new Stored(revision.number,revision.at,report),target,reader);
+            var scoped=new Report(report.sha(),report.items().stream().filter(i->part.scenarios.contains(i.scenario())).toList(),
+                report.tests(),report.releases(),report.deployments(),report.acceptance());
+            var projected=tasks.project(new Stored(revision.number,revision.at,scoped),target,reader);
             var review=part.review;
             var rule=approval(reader,m,part.report.sha());
-            boolean reviewed=review.proof!=null && rule!=null && label(rule).equals(review.proof.quote()) && reader.allows(review.proof);
+            // A newer head's rules cannot supersede a recorded decision. Access is still required.
+            boolean reviewed=review.proof!=null && rule!=null && reader.allows(review.proof)
+                && (historical || label(rule).equals(review.proof.quote()));
             String status=reviewed || review.proof==null?review.status:"待核实";
+            verified &= reviewed && status.equals("已获批") && projected.verified();
             // A missing proof must never turn a joint requirement into an independent one.
             for(var scenario:part.scenarios)
                 if(projected.items().stream().noneMatch(row->row.scenario().equals(scenario))) hidden.add(scenario);
@@ -172,7 +199,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             var joint=integration(scenario,checks,integrations);
             rows.add(summarize(target,scenario,checks,decisions.get(scenario),joint));
         }
-        return new Snapshot(revision.number,revision.at,"",target.environment(),target.configuration(),rows,List.of(),List.of(),false);
+        verified &= hidden.isEmpty() && !rows.isEmpty() && rows.stream().allMatch(r->r.todo().isEmpty());
+        return new Snapshot(revision.number,revision.at,"",target.environment(),target.configuration(),rows,List.of(),List.of(),verified,versions);
     }
 
     record Integration(String status,List<Citation> evidence) {}
@@ -183,18 +211,23 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         for(var check:checks) expected.add(new TestedVersion(check.repositoryId(),check.mr(),check.sha()));
         var outcomes=new HashSet<String>();
         var evidence=new ArrayList<Citation>();
-        records.forEach((record,reader)->{
-            if(!record.scenario().equals(scenario) || record.versions().size()!=expected.size() ||
-                !expected.equals(new HashSet<>(record.versions()))) return;
+        boolean unresolved=false;
+        for(var entry:records.entrySet()) {
+            var record=entry.getKey();
+            var reader=entry.getValue();
+            if(!record.scenario().equals(scenario) || !record.matches(expected)) continue;
             var source=record.source();
             if(!record.sha().isEmpty() && expected.stream().noneMatch(v->v.sha().equals(record.sha()) &&
-                    (ticket.access!=null && source.belongsTo(ticket.access.repository()) || v.repositoryId()==reader.access.id()))) return;
-            if(!reader.allows(source)) return;
+                    (ticket.access!=null && source.belongsTo(ticket.access.repository()) || v.repositoryId()==reader.access.id()))) continue;
+            if(!reader.allows(source)) {
+                unresolved |= record.outcome().equals("fail");
+                continue;
+            }
             evidence.add(new Citation(source.url(),source.quote()));
             outcomes.add(record.outcome());
-        });
+        }
         return new Integration(outcomes.size()>1?"结果矛盾":outcomes.contains("fail")?"失败":
-            outcomes.contains("pass")?"通过":"待测试",List.copyOf(evidence));
+            outcomes.contains("pass") && !unresolved?"通过":"待测试",List.copyOf(evidence));
     }
     private Row summarize(Target target,String scenario,List<MergeCheck> checks,List<Row> decisions,Integration joint) {
         String approval=decisions.stream().map(Row::approval).filter(s->!s.equals("已获批")).findFirst().orElse("已获批");

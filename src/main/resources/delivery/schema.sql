@@ -148,6 +148,7 @@ alter table delivery_task add column if not exists target_sha varchar(64);
 alter table delivery_task add column if not exists cancellation_reason text;
 alter table delivery_task add column if not exists issue_repository_id bigint;
 alter table delivery_task add column if not exists merge_requests text;
+alter table delivery_task add column if not exists viewed_revision integer;
 create table if not exists delivery_task_snapshot (
  task varchar(36) references delivery_task, revision integer, report text not null, recorded varchar(40) not null,
  primary key(task,revision)

@@ -47,9 +47,12 @@ class RepositorySync {
     private final IssueEvidence issues;
     private final MemberTokens tokens;
     private final ObjectMapper json;
+    private final org.springframework.context.ApplicationEventPublisher events;
     RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings,PersonalAuthorization personal,
+            org.springframework.context.ApplicationEventPublisher events,
             @org.springframework.beans.factory.annotation.Value("${delivery.legacy-repository-ids:}") String legacy) {
         this.json=json;
+        this.events=events;
         legacyIds=legacy.isBlank()?Map.of():decode(legacy,new TypeReference<Map<String,Long>>(){});
         this.settings=settings; this.personal=personal;
         this.issues=issues;
@@ -414,6 +417,7 @@ class RepositorySync {
             // A member without access must not cause repeated updates for everyone else.
             // Failed sources recover through a full reconciliation, including missed events.
             for(String account:accounts) reconcile(change.project,account,change.repository,change.mr,false);
+            events.publishEvent(change);
             data.db.update("delete from delivery_repository_change where project=? and instance=? and repository_id=? and mr=? and revision=?",
                 change.project,git.host,change.repository,change.mr,change.revision);
         }

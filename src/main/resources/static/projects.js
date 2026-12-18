@@ -578,6 +578,14 @@ async function openTask(id,created) {
   for(const s of [...task.snapshots].reverse()) {
     const block=node('details','');block.open=s===task.snapshots.at(-1);
     block.append(node('summary',['第 '+s.revision+' 次核对',s.sha,s.environment,s.configuration].filter(Boolean).join(' · ')));
+    const previous=task.snapshots[s.revision-2];
+    for(const version of s.versions || []) {
+      const same=m=>m.repositoryId===version.repositoryId && m.mr===version.mr;
+      const prior=previous?.versions?.find(same);
+      const change=prior && prior.sha!==version.sha ? prior.sha.slice(0,8)+' → ' : '';
+      const merge=task.mergeRequests.find(same);
+      block.append(node('p',merge.repository+' !'+merge.mr+' · '+change+version.sha.slice(0,8)));
+    }
     block.append(node('p',s.release.length?'负责人已同意上线':'尚无可核实的上线决定'));
     sources(block,s.release);
     block.append(node('p',s.deployment.length?'已上线':'实际部署待确认'));sources(block,s.deployment);
@@ -606,8 +614,8 @@ async function openTask(id,created) {
   }
   if(task.status==='IN_PROGRESS') panel.append(button('重新核对',()=>openTask(id)));
   if(task.canComplete) panel.append(button('完成交付任务',async()=>{
-    const {revision,sha}=task.snapshots.at(-1);
-    await finishTask(id,url+'/complete',{revision,sha});
+    const {revision,sha,versions}=task.snapshots.at(-1);
+    await finishTask(id,url+'/complete',versions?{revision,versions}:{revision,sha});
   }));
   if(task.canCancel) panel.append(cancellationForm(id,url));
   if(task.canTransfer) {

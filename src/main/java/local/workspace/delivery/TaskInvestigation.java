@@ -39,6 +39,9 @@ class TaskInvestigation {
         String key() {return digest(source.url+"\n"+source.quote);}
         Map<String,String> identity() {return Map.of("sha",sha,"environment",environment,"configuration",configuration,"scenario",scenario,"digest",key());}
         boolean matches(Target target,String revision) {return versions.isEmpty() && sha.equals(revision) && applies(target);}
+        boolean matches(Set<TestedVersion> expected) {
+            return versions.size()==expected.size() && expected.equals(new HashSet<>(versions));
+        }
         boolean applies(Target target) {return environment.equals(target.environment) && configuration.equals(target.configuration);}
     }
     record Item(String scenario,String gate,List<Source> approvals,String code,String fingerprint,Source implementation) {}
@@ -107,9 +110,9 @@ class TaskInvestigation {
                        String selected,Report previous) {
         var docs=DeliveryRuns.measure("retrieve-approvals",()->readableApprovals(project,account,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
-        return investigate(t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs));
+        return investigate(t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs),null);
     }
-    Report investigate(Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket) {
+    Report investigate(Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
         var docs=ticket.documents;
         var token=access.token(); String mr=GitLab.mr(t.repository,t.mr);
         String sha=selected==null?merge.path("sha").asText():selected;
@@ -150,6 +153,7 @@ class TaskInvestigation {
         var prior=new HashMap<String,Finding>();
         String fingerprint=digest(diffs.toString());
         for(var req:required.values()) {
+            if(scenarios!=null && !scenarios.contains(req.text)) continue;
             var proofs=new LinkedHashSet<Source>();
             boolean ready=eligible(req.text,required,approved,new HashSet<>(),proofs);
             String gate=ready?"已获批":approved.get(req.text).isEmpty()?"等待批准":"等待依赖项获批";
