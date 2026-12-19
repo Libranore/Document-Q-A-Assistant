@@ -492,6 +492,10 @@ function draftEditor(panel,task,url) {
       await tasks();await openTask(task.id,result);
     } catch(error) {
       begin.disabled=false;
+      if(error.status===409) {
+        $('error').textContent='请检查草稿是否已更新，并补齐票据要求的合并请求后再开始。';
+        return;
+      }
       throw error;
     }
   });

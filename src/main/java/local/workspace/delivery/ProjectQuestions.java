@@ -101,7 +101,7 @@ class ProjectQuestions {
     private static final Pattern NUMBER=Pattern.compile("(?i)(?:MR|需求|票据|合并请求)?\\s*([#!])([1-9][0-9]{0,8})(?![0-9])");
     private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:markdown|md)(?![A-Za-z0-9_])");
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
-    record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices) {}
+    record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices,boolean partial) {}
     private Resolution resolve(String id,String account,Question input,Saved prior,Instant at,DecisionInquiry.FollowUp follow) {
         var last=prior==null?null:prior.result.scope();
         var base=input.scope!=null?input.scope:last!=null?last:ProjectEvidence.Scope.ALL;
@@ -127,7 +127,8 @@ class ProjectQuestions {
         String name=named.find()?named.group():null;
         var scope=new ProjectEvidence.Scope(base.branch(),mr,issue,base.business(),selected,path);
         var choices=new ArrayList<Candidate>();
-        if(name!=null || selected==null && (mr!=null || issue!=null || path!=null)) {
+        boolean partial=false;
+        if(!Objects.equals(selected,0L) && (name!=null || selected==null && (mr!=null || issue!=null || path!=null))) {
             var sources=evidence.sources(id,account,at,null,ProjectEvidence.Selection.ALL);
             if(name!=null) {
                 Long source=sources.repositories().get(name);
@@ -139,6 +140,7 @@ class ProjectQuestions {
                     throw new ResponseStatusException(NOT_FOUND);
             }
             if(scope.repositoryId()==null && (mr!=null || issue!=null || path!=null)) {
+                partial=sources.partial();
                 var matches=new LinkedHashMap<String,String>();
                 var scoped=evidence.scoped(id,sources,scope);
                 var plan=new DecisionInquiry.Plan("",EvidenceSearch.environment(query),
@@ -157,7 +159,7 @@ class ProjectQuestions {
         if(prior!=null && query.matches("(改查|换成|我问的是|我指的是|那)?[呢？?。 ]*")) query=prior.result.query(prior.question);
         if(query.isBlank()) query="写了什么？";
         return new Resolution(scope,new DecisionInquiry.FollowUp(follow.previousId(),query,follow.previousEnvironment(),
-            follow.reason(),follow.historical()),choices);
+            follow.reason(),follow.historical()),choices,partial);
     }
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
@@ -173,19 +175,19 @@ class ProjectQuestions {
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
             null,List.of(),input.conversationId,resolution.choices,null);
-        if((input.asOf==null || input.asOf.isBlank()) && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
+        if(!Objects.equals(scope.repositoryId(),0L) && (input.asOf==null || input.asOf.isBlank()) && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
                 var refs=tasks.lookup(id,account,scope);
                 if(refs.isEmpty()) return null;
                 String key=UUID.randomUUID().toString();
                 data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
-                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id())));
+                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
                 return conversation(id,key,request,response);
             });
             if(release!=null) return release;
         }
-        String key=runs.create(id,account,input.question,at,scope,follow,background);
+        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial);
         if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId());
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
@@ -235,7 +237,12 @@ class ProjectQuestions {
             var answer=DeliveryRuns.id()==null?
                 deliveryRuns.execute("release-history",response,()->tasks.answer(id,account,refs)):tasks.answer(id,account,refs);
             String label="交付任务"+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
-            return new Chat(key,payload.get(0),answer.text(),List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null);
+            String question=payload.get(0);
+            var repository=tree.path("scope").path("repositoryId");
+            if(repository.isIntegralNumber() && sync.verified(id,account,repository.longValue())==null)
+                question="所选资料不可读";
+            String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
+            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null);
         }
         var view=data.tx.execute(tx->{
             projects.require(id,account);

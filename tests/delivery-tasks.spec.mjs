@@ -33,7 +33,7 @@ test('成员明确创建共享交付任务，个人问答保持私有',async({pa
 });
 
 async function fixture(page,kind){
-  const creator=user(), repo='delivery/'+kind+'-'+randomUUID();
+  const creator=user(), repo='delivery/'+kind+'-'+randomUUID().replaceAll('-','');
   await post(page.request,'/api/accounts',creator);
   const project=await post(page.request,'/api/projects',{name:'发布核对'});
   const root='/api/projects/'+project.id;
@@ -499,7 +499,21 @@ test('原负责人在任时也可转交，保留双方、操作者与清单，�
   expect(moved.history.at(-1)).toMatchObject({from:guest.account,actor:f.creator.account,assignee:f.creator.account});
   expect(moved.mergeRequests).toEqual(created.mergeRequests);
   expect((await request.post(url+'/complete',{data:created.snapshots.at(-1)})).status()).toBe(403);
+  const prior=created.snapshots.at(-1);
+  for(const revision of [prior.revision,prior.revision+1])
+    expect((await api.post(url+'/complete',{data:{revision,sha:prior.sha}})).status()).toBe(409);
   const {revision,sha}=(await (await api.get(url)).json()).snapshots.at(-1);
   expect((await post(api,url+'/complete',{revision,sha})).completed).toBe(true);
   expect((await transfer(guest.account)).status()).toBe(409);
+});
+
+test('重开上线问答时隐藏已断开的仓库名',async({page})=>{
+  const f=await fixture(page,'release-history'),api=page.request;
+  await f.create(api);
+  const chat=await post(api,f.root+'/questions',{question:f.repo+' 上线了吗？',scope:{mr:8}});
+  expect(chat.deliverySources.length).toBeGreaterThan(0);
+  expect((await api.delete(f.root+'/connection')).ok()).toBe(true);
+  const reopened=await (await api.get(f.root+'/conversations/'+chat.id)).json();
+  expect(JSON.stringify(reopened)).not.toContain(f.repo);
+  expect(reopened.deliverySources).toEqual([]);
 });

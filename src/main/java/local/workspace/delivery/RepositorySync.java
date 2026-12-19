@@ -108,13 +108,10 @@ class RepositorySync {
         if(status(id,account).gitlab()!=null) throw new ResponseStatusException(CONFLICT);
         // Legacy clients only granted access to this project. Verify new requests without widening their scope.
         var identity=git.identify(token);
-        if(!data.db.queryForList("select account from delivery_gitlab_binding where instance=? and user_id=?",
-                String.class,git.host,identity.id()).isEmpty()) throw new ResponseStatusException(CONFLICT);
         String repository=data.db.queryForList("""
             select repository from delivery_project where id=? and (creator=? or gitlab_host is null or repository_id is not null)
             """,String.class,id,account).stream().filter(Objects::nonNull).findFirst().orElse(null);
         if(repository==null) throw new ResponseStatusException(CONFLICT);
-        verify(id,repository,token);
         String sealed=tokens.seal(id+"/"+account,input.token);
         data.tx.executeWithoutResult(tx->{
             String current=data.db.queryForObject("select repository from delivery_project where id=? for update",String.class,id);
@@ -122,7 +119,10 @@ class RepositorySync {
             projects.require(id,account);
             data.db.queryForObject("select account from delivery_account where account=? for update",String.class,account);
             if(status(id,account).gitlab()!=null) throw new ResponseStatusException(CONFLICT);
+            personal.requireAvailable(account,identity.id());
+            verify(id,repository,token);
             storeConnection(id,account,sealed,false);
+            data.db.update("update delivery_connection set legacy_user_id=? where project=? and account=?",identity.id(),id,account);
         });
         reconcile(id,account);
         return status(id,account);
@@ -144,7 +144,7 @@ class RepositorySync {
     void storeConnection(String id,String account,String sealed,boolean personal) {
         resetSources(id,account);
         String generation=UUID.randomUUID().toString();
-        if(data.db.update("update delivery_connection set credential=?,generation=?,oauth=?,healthy=false,paused=false where project=? and account=?",
+        if(data.db.update("update delivery_connection set credential=?,generation=?,oauth=?,healthy=false,paused=false,legacy_user_id=null where project=? and account=?",
                 sealed,generation,personal,id,account)==0)
             data.db.update("insert into delivery_connection(project,account,credential,generation,oauth,healthy) values(?,?,?,?,?,false)",
                 id,account,sealed,generation,personal);
@@ -163,7 +163,7 @@ class RepositorySync {
             ensurePersonalConnection(id,account);
             resetSources(id,account);
             data.db.update("""
-                update delivery_connection set credential='',oauth=true,paused=true,healthy=false,generation=?
+                update delivery_connection set credential='',oauth=true,paused=true,healthy=false,generation=?,legacy_user_id=null
                 where project=? and account=?
                 """,UUID.randomUUID().toString(),id,account);
         });

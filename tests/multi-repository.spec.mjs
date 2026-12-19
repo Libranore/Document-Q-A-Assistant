@@ -150,6 +150,9 @@ test('同号提问先选可读仓库，追问沿用，更正后原文和批准�
   const {api,id,root}=await setup(page,905);
   const ask=(question,options={})=>post(api,root+'/questions',{question,...options});
   const q='!12 正式环境支付失败后最多重试几次？';
+  const local=await ask('team/pay '+q,{scope:{repositoryId:0}});
+  expect(local.repositoryId).toBe(0);
+  expect(local.citations).toEqual([]);
   for(const query of [q,'#12 发布验收写了什么？','Spec.md 支付重试几次？']) {
     const choices=await ask(query);
     expect(choices.citations).toEqual([]);
@@ -174,6 +177,12 @@ test('同号提问先选可读仓库，追问沿用，更正后原文和批准�
   await expect(chat.locator('h3')).toHaveText('几次？');
   await expect(chat).toContainText('MR !12');
   await ask('CI/CD 中发布验收写了什么？',{scope:{repositoryId:21,issue:12}});
+  await api.post(state(905,21,'fail'));
+  await post(api,root+'/sync');
+  const partial=await ask(q);
+  expect(partial.answer).toMatch(/未覆盖全部资料[\s\S]*31 次/);
+  await api.delete(state(905,21,'fail'));
+  expect((await get(api,root+'/conversations/'+partial.id)).answer).toContain('未覆盖全部资料');
   await api.post(state(905,21,'revoke'));
   expect(JSON.stringify(await ask(q))).not.toContain('team/pay');
   expect((await api.get(first.citations[0].href)).status()).toBe(404);
@@ -520,6 +529,90 @@ async function inviteReviewer(api,root,member,user) {
   await post(member,'/api/gitlab/token',{token:'pat-'+user});
   return account;
 }
+
+test('票据明确要求前后端联调时只选前端不能开始，补齐清单后可核对',async({page})=>{
+  const {api,root}=await setup(page,950,[32,31,21]);
+  await api.post(state(950,'explicit','update'));
+  for(const issueRepositoryId of [32,31]) {
+    const input={issueRepositoryId,issue:12,environment:'production',mergeRequests:[original[0]]};
+    const draft=await post(api,root+'/tasks/drafts',input);
+    const url=root+'/tasks/'+draft.id;
+    expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
+    expect((await get(api,url)).status).toBe('DRAFT');
+    expect((await api.put(url+'/draft',{data:{...input,version:1,mergeRequests:original}})).ok()).toBe(true);
+    const started=await post(api,url+'/start',{version:2});
+    expect(started.snapshots[0].items[1].integrationTest).toBe('通过');
+  }
+});
+
+test('撤批通知漏送时完成前复核当前审批状态',async({page})=>{
+  const {api,root,link}=await setup(page,951,[32,31,21]);
+  await api.post(state(951,'no-rules','update'));
+  const event={project:{id:21,path_with_namespace:'team/pay'},object_kind:'merge_request',user:{username:'mei'},
+    object_attributes:{iid:12,action:'approved',updated_at:'2026-04-03T02:00:00Z',last_commit:{id:original[1].sha}}};
+  expect((await api.post(root+'/gitlab-events',{headers:{'X-Gitlab-Token':link.hookSecrets[21]},data:event})).ok()).toBe(true);
+  const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId:32,issue:12,environment:'production',mergeRequests:original});
+  const url=root+'/tasks/'+draft.id;
+  const started=await post(api,url+'/start',{version:1});
+  expect(started.canComplete).toBe(true);
+  await api.post(state(951,'withdraw-pay','update'));
+  expect((await api.post(url+'/complete',{data:started.snapshots[0]})).status()).toBe(409);
+  expect((await get(api,url)).snapshots.at(-1).items[1].todo).toContain('核实 MR 审批');
+});
+
+test('历史报告按仓库 ID 恢复改名后的版本和证据',async({page})=>{
+  const {api,root,url,started}=await versionedTask(page,952);
+  await post(api,url+'/cancel',{reason:'停止发布'});
+  expect((await api.delete(root+'/repositories/31')).ok()).toBe(true);
+  await api.post(state(952,'rename','update'));
+  await post(api,root+'/repositories',{repositoryIds:[31]});
+  const snapshot=(await get(api,url)).snapshots[0];
+  expect(snapshot.versions).toEqual(original);
+  expect(snapshot.items.map(i=>i.test)).toEqual(started.snapshots[0].items.map(i=>i.test));
+  expect(snapshot.items[0].merges[0].repository).toBe('team/renamed');
+  expect(snapshot.items[0].evidence.some(e=>e.url.includes('/team/renamed/'))).toBe(true);
+  expect(JSON.stringify(snapshot)).not.toContain('team/frontend');
+});
+
+test('上线问答包含多仓任务，重开时只保留可独立核实的内容',async({page})=>{
+  const {api,root}=await versionedTask(page,953);
+  const chat=await post(api,root+'/questions',{question:'上线了吗？'});
+  expect(chat.answer).toContain(retest.scenario);
+  expect(chat.answer).toContain('实际部署待确认');
+  expect(chat.deliverySources.some(s=>s.url.includes('team/pay/'))).toBe(true);
+  await api.post(state(953,21,'revoke'));
+  const read=await get(api,root+'/conversations/'+chat.id);
+  expect(read.answer).toContain('生产环境失败后最多重试 5 次。');
+  // The readable ticket repository and the restricted backend share the same SHA.
+  expect(read.answer).not.toContain(original[1].sha);
+  expect(JSON.stringify(read)).not.toMatch(/team\/pay|reviewer21|联调失败/);
+  expect(read.deliverySources.some(s=>s.url.includes('team/docs/'))).toBe(true);
+});
+
+test('按分支查上线只匹配所属仓库的同号 MR，单仓报告在改名后仍可回查',async({page})=>{
+  const {api,root}=await setup(page,954,[31,21]);
+  await api.post(state(954,'branches','update'));
+  const create=async issueRepositoryId=>{
+    const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId,issue:12,mr:12,environment:'production'});
+    const url=root+'/tasks/'+draft.id;
+    await post(api,url+'/start',{version:1});
+    return url;
+  };
+  const front=await create(31);
+  await create(21);
+  const chat=await post(api,root+'/questions',{question:'上线了吗？',scope:{branch:'release-31'}});
+  expect(chat.answer).toContain(original[0].sha);
+  expect(chat.answer).not.toContain(original[1].sha);
+  const frozen=await post(api,front+'/cancel',{reason:'取消前端发布'});
+  expect((await api.delete(root+'/repositories/31')).ok()).toBe(true);
+  await api.post(state(954,'rename','update'));
+  await post(api,root+'/repositories',{repositoryIds:[31]});
+  const reopened=await get(api,front);
+  expect(reopened.target.repository).toBe('team/renamed');
+  expect(reopened.snapshots[0].items.map(i=>i.test)).toEqual(frozen.snapshots[0].items.map(i=>i.test));
+  expect(JSON.stringify(reopened)).not.toContain('team/frontend');
+  expect((await post(api,front+'/copy')).target.repository).toBe('team/renamed');
+});
 
 test('后端新提交只影响关联场景，重复通知和同提交补测保留每组版本及独立判断',async({page,request})=>{
   test.setTimeout(90000);

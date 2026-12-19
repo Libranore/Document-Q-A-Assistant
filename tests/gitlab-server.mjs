@@ -143,7 +143,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=949)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -162,15 +162,18 @@ createServer(async(req,res)=>{
       const pair=userId>=940 || [935,936].includes(userId);
       const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
-      const body=req.map(r=>'- [ ] '+r+(r===single?'（MR：team/frontend!12）':'')).join('\n')+(pair?'':'\n- [ ] 保存记录。（依赖：等待复核。）');
+      const jointScope=updates.has(userId+'/explicit')?'（MR：team/frontend!12、team/pay!12）':'';
+      const singleScope=updates.has(userId+'/branches')?'':'（MR：team/frontend!12）';
+      const body=req.map(r=>'- [ ] '+r+(r===single?singleScope:r===joint?jointScope:'')).join('\n')+(pair?'':'\n- [ ] 保存记录。（依赖：等待复核。）');
       Object.assign(issue,{project_id:id,description:body});
       const mr='/merge_requests/12';
       const note={id:38,body:'讨论意见：再确认一次',created_at:date(2),author:{username:'yan'}};
       const suggestion={...note,id:39,body:'修改建议：'+single+' 改成 7 次'};
-      if(path===mr) return send({iid:12,sha:updates.has(key)?code:sha,description:id===31?single+'\n'+joint:''});
+      if(path===mr) return send({iid:12,sha:updates.has(key)?code:sha,source_branch:'release-'+id,description:id===31?single+'\n'+joint:''});
       if(path===mr+'/closes_issues') return send([issue]);
       if(id===31 && userId===908 && path===mr+'/approval_state') return send({rules:[]});
       if(id===21 && updates.has(userId+'/no-rules') && path===mr+'/approval_state') return send({rules:[]});
+      if(id===21 && updates.has(userId+'/withdraw-pay') && path===mr+'/approvals') return send({approved:false,approved_by:[]});
       if(id===31 && updates.has(userId+'/withdraw') && path===mr+'/approval_state')
         return send({rules:[{name:'维护者',approvals_required:1,approved:false,approved_by:[]}]});
       if(path===mr+'/approval_state') return send({rules:[{name:'维护者',approvals_required:1,
@@ -183,7 +186,7 @@ createServer(async(req,res)=>{
       }
       if(path===mr+'/notes/39') return send(suggestion);
       if(path.includes('/versions/')) return send({diffs:id===32?[{new_path:'Spec.md'}]:
-        [...pair && id===31?[{new_path:'Spec.md'}]:[],{new_path:'payments/Retry.java',diff:'@@ -0,0 +1 @@\n+return retries < 5;\n+return refunds < 4;'}]});
+        [...pair && (id===31 || updates.has(userId+'/branches'))?[{new_path:'Spec.md'}]:[],{new_path:'payments/Retry.java',diff:'@@ -0,0 +1 @@\n+return retries < 5;\n+return refunds < 4;'}]});
       if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:sha,
         content:Buffer.from([...req.slice(0,4),'保存记录。'].join('\n')).toString('base64')});
       if(revised && path==='/pipelines') return send([{id:3,sha:code}]);

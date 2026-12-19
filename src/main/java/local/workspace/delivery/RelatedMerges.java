@@ -41,9 +41,10 @@ record RelatedMerges(RepositorySync sync,RepositorySync.Access source,int issue)
             if(number<=0) continue;
             String path=GitLab.mr(repo.repository(),number);
             var mr=git.optional(repo.token(),path);
-            if(mr.path("iid").asInt()!=number || mr.path("target_project_id").asLong(repo.id())!=repo.id()) continue;
+            var mergeId=new MergeRequestId(repo.id(),number);
+            if(!mergeId.matches(mr)) continue;
             boolean local=source.id()==repo.id();
-            if(related.contains(new MergeRequestId(repo.id(),number)) ||
+            if(related.contains(mergeId) ||
                 mentions(mr.path("description").asText(""),source.repository(),"#",issue,local) ||
                 mentions(ticket.path("description").asText(""),repo.repository(),"!",number,local) ||
                 git.optionalList(repo.token(),path+"/closes_issues").stream().anyMatch(link->

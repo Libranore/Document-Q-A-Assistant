@@ -140,6 +140,7 @@ class GitLabOAuth {
             if(project!=null && data.db.queryForList("select account from delivery_member where project=? and account=? and accepted=true for update",
                     String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
             sync.personal.advance(account,pending.revision);
+            sync.personal.requireAvailable(account,user.id());
             // Explicit migration accepts the verified identity even if it cannot read the old repository.
             if(project!=null && !pending.migrate) sync.verifyReplacement(project,account,token);
             synchronized(session) {

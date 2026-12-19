@@ -17,8 +17,14 @@ import static local.workspace.delivery.TaskInvestigation.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 @RequestMapping("/api/projects/{project}/tasks")
 class DeliveryTasks {
-    record MergeRequestId(long repositoryId,int mr) {}
-    record SelectedMerge(long repositoryId,String repository,int mr) {}
+    record MergeRequestId(long repositoryId,int mr) {
+        boolean matches(JsonNode merge) {
+            return merge.path("iid").asInt()==mr && merge.path("target_project_id").asLong(repositoryId)==repositoryId;
+        }
+    }
+    record SelectedMerge(long repositoryId,String repository,int mr) {
+        MergeRequestId id() {return new MergeRequestId(repositoryId,mr);}
+    }
     record TaskInput(int issue,int mr,String environment,String sha,String configuration,int version,
                      Long issueRepositoryId,List<MergeRequestId> mergeRequests) {
         DraftScope selection(long issueSource,int ticket) {
@@ -36,9 +42,9 @@ class DeliveryTasks {
     record DraftScope(int single,List<MergeRequestId> picks) {}
     record Confirmation(int revision,String sha,List<TestedVersion> versions) {
         boolean matches(Snapshot latest,Integer viewed) {
-            if(revision!=latest.revision) return false;
+            if(revision!=latest.revision || !Objects.equals(viewed,revision)) return false;
             if(latest.versions.isEmpty()) return latest.sha.equals(sha);
-            return Objects.equals(viewed,revision) && TestedVersion.sameSet(versions,new HashSet<>(latest.versions));
+            return TestedVersion.sameSet(versions,new HashSet<>(latest.versions));
         }
     }
     record Transfer(String account) {}
@@ -116,33 +122,56 @@ class DeliveryTasks {
             }
         }
     }
-    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments) {}
-    List<AnswerRef> lookup(String project,String account,ProjectEvidence.Scope scope) {
-        Set<Integer> scopedMrs=null;
-        if((scope.branch()!=null && !scope.branch().isBlank()) || (scope.business()!=null && !scope.business().isBlank())) {
-            var sources=evidence.questionSources(project,account,Instant.now(),scope);
-            scopedMrs=new HashSet<>();
-            for(var doc:evidence.scoped(project,sources,scope)) scopedMrs.add(doc.ref().mr());
+    record MergeDeployment(TestedVersion version,String repository,List<Source> evidence) {}
+    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges) {}
+    private Set<MergeRequestId> matchingMerges(String project,String account,ProjectEvidence.Scope scope) {
+        if((scope.branch()==null || scope.branch().isBlank()) && (scope.business()==null || scope.business().isBlank()) &&
+                scope.path()==null) return null;
+        var sources=evidence.questionSources(project,account,Instant.now(),scope);
+        var matches=new HashSet<MergeRequestId>();
+        for(var doc:evidence.scoped(project,sources,scope)) {
+            Long repository=sources.repositories().get(doc.ref().repository());
+            if(repository!=null && doc.ref().mr()>0) matches.add(new MergeRequestId(repository,doc.ref().mr()));
         }
-        var matching=scopedMrs;
+        return matches;
+    }
+    List<AnswerRef> lookup(String project,String account,ProjectEvidence.Scope scope) {
+        var matching=matchingMerges(project,account,scope);
+        java.util.function.Predicate<MergeRequestId> includes=merge->
+            (scope.repositoryId()==null || scope.repositoryId()==merge.repositoryId()) &&
+            (scope.mr()==null || scope.mr()==merge.mr()) && (matching==null || matching.contains(merge));
         var result=new ArrayList<AnswerRef>();
         var ids=data.db.queryForList("select id from delivery_task where project=? and draft_version is null and cancellation_reason is null order by id",String.class,project);
         for(String id:ids) data.tx.executeWithoutResult(tx->{
             var task=task(project,id);
-            if(task.status()==Status.CANCELLED || task.needsMultiReport()) return;
-            if(scope.repositoryId()!=null) {
-                var source=sync.verified(project,account,scope.repositoryId());
-                if(source==null || !source.repository().equals(task.target.repository())) return;
+            if(task.status()==Status.CANCELLED || scope.issue()!=null && scope.issue()!=task.target.issue()) return;
+            if(scope.issue()!=null && scope.repositoryId()!=null && task.issueRepositoryId!=null &&
+                !scope.repositoryId().equals(task.issueRepositoryId)) return;
+            if(task.needsMultiReport()) {
+                if(task.picks.stream().noneMatch(includes)) return;
+            } else {
+                var access=sync.verified(project,account,task.issueRepositoryId);
+                if(access==null || !includes.test(new MergeRequestId(access.id(),task.target.mr()))) return;
             }
-            if(matching!=null && !matching.contains(task.target.mr())) return;
-            if(scope.issue()!=null && scope.issue()!=task.target.issue() || scope.mr()!=null && scope.mr()!=task.target.mr()) return;
             var view=report(project,task,account,true,null);
-            if(!view.snapshots.isEmpty()) {
-                var snapshot=view.snapshots.get(view.snapshots.size()-1);
+            if(view.snapshots.isEmpty() || scope.issue()!=null && view.target==null) return;
+            var snapshot=view.snapshots.get(view.snapshots.size()-1);
+            if(!task.needsMultiReport()) {
                 var access=sync.access(project,account,task.issueRepositoryId);
-                if(access!=null && task.target.repository().equals(access.repository()))
-                    result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,investigation.deployments(task.target,access.token(),snapshot.sha)));
+                if(access!=null)
+                    result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,
+                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of()));
+                return;
             }
+            var deployments=new ArrayList<MergeDeployment>();
+            for(var version:snapshot.versions) {
+                if(!includes.test(new MergeRequestId(version.repositoryId(),version.mr()))) continue;
+                var access=sync.verified(project,account,version.repositoryId());
+                if(access==null) continue;
+                var target=task.target.at(access.repository());
+                deployments.add(new MergeDeployment(version,access.repository(),investigation.deployments(target,access.token(),version.sha())));
+            }
+            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments));
         });
         return result;
     }
@@ -154,9 +183,13 @@ class DeliveryTasks {
             var task=task(project,ref.task);
             var view=report(project,task,account,false,null);
             if(view.snapshots.isEmpty()) return;
-            var access=sync.access(project,account,task.issueRepositoryId);
-            var reader=new Reader(project,account,access!=null && task.target.repository().equals(access.repository())?access:null);
             for(var s:view.snapshots) if(s.revision==ref.revision) {
+                if(task.needsMultiReport()) {
+                    appendMultiRelease(project,account,task,view,s,ref,lines,sources);
+                    continue;
+                }
+                var access=sync.access(project,account,task.issueRepositoryId);
+                var reader=new Reader(project,account,access,task.target.repository());
                 if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
                 lines.add(s.environment+" · "+s.sha);
                 if(!ref.versionStatus.isEmpty()) lines.add(ref.versionStatus);
@@ -171,6 +204,38 @@ class DeliveryTasks {
             }
         });
         return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources));
+    }
+    private void appendMultiRelease(String project,String account,Task task,View view,Snapshot snapshot,AnswerRef ref,
+                                    List<String> lines,Set<Citation> sources) {
+        var selected=new HashSet<MergeRequestId>();
+        var details=new ArrayList<String>();
+        for(var deployment:ref.merges) {
+            var v=deployment.version;
+            if(!snapshot.versions.contains(v)) continue;
+            var access=sync.verified(project,account,v.repositoryId());
+            if(access==null) continue;
+            var reader=new Reader(project,account,access,deployment.repository);
+            var proof=reader.citations(deployment.evidence);
+            selected.add(new MergeRequestId(v.repositoryId(),v.mr()));
+            details.add(access.repository()+" !"+v.mr()+" · "+v.sha()+" · "+(proof.isEmpty()?"实际部署待确认":"已上线"));
+            sources.addAll(proof);
+        }
+        if(selected.isEmpty()) return;
+        if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
+        lines.add(snapshot.environment);
+        if(selected.size()!=task.picks.size() || view.target==null) lines.add("本次未覆盖全部资料，仅列出可核实的条目。");
+        else {
+            if(!ref.versionStatus.isEmpty()) lines.add(ref.versionStatus);
+            if(!snapshot.release.isEmpty()) lines.add("负责人已同意上线");
+            sources.addAll(snapshot.release);
+        }
+        lines.addAll(details);
+        for(var item:snapshot.items) {
+            if(item.merges.stream().anyMatch(m->!selected.contains(new MergeRequestId(m.repositoryId,m.mr)))) continue;
+            lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
+            sources.addAll(item.evidence);
+            sources.addAll(item.integration);
+        }
     }
     // Starting a draft and detaching a repository must see one another's committed scope.
     private void lockProject(String project) {
@@ -249,14 +314,14 @@ class DeliveryTasks {
         projects.require(project,account);
         return runs.execute("copy",response,()->data.tx.execute(tx->{
             var original=task(project,id);
-            var t=original.target;
             var source=sync.verified(project,account,original.issueRepositoryId);
-            if(source==null || !source.repository().equals(t.repository()) ||
-                sync.git.optional(source.token(),issuePath(t)).path("iid").asInt()!=t.issue())
+            if(source==null) throw new ResponseStatusException(NOT_FOUND);
+            var t=original.target.at(source.repository());
+            if(sync.git.optional(source.token(),issuePath(t)).path("iid").asInt()!=t.issue())
                 throw new ResponseStatusException(NOT_FOUND);
             var picks=t.mr()==0?original.picks:List.of(new MergeRequestId(source.id(),t.mr()));
             var readable=readableMerges(project,account,picks).stream()
-                .map(m->new MergeRequestId(m.repositoryId,m.mr)).toList();
+                .map(SelectedMerge::id).toList();
             return createDraft(project,account,new TaskInput(t.issue(),0,t.environment(),null,t.configuration(),0,source.id(),readable));
         }));
     }
@@ -323,11 +388,11 @@ class DeliveryTasks {
             if(access==null) throw new ResponseStatusException(CONFLICT,"请先连接 GitLab");
             String id=UUID.randomUUID().toString();
             data.db.update("""
-                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration)
-                values(?,?,?,?,?,?,?,?,?)
-                """,id,project,access.repository(),input.issue,input.mr,input.environment.strip(),account,account,input.configuration==null?"":input.configuration.strip());
+                insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,configuration,issue_repository_id)
+                values(?,?,?,?,?,?,?,?,?,?)
+                """,id,project,access.repository(),input.issue,input.mr,input.environment.strip(),account,account,input.configuration==null?"":input.configuration.strip(),access.id());
             event(id,"创建",account,account);
-            return report(project,task(project,id),account,true,input.sha);
+            return viewed(report(project,task(project,id),account,true,input.sha));
         }));
     }
     @GetMapping("/{id}") View detail(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
@@ -338,8 +403,7 @@ class DeliveryTasks {
     private View viewed(View view) {
         if(view.canComplete) {
             var latest=view.snapshots.get(view.snapshots.size()-1);
-            if(!latest.versions.isEmpty())
-                data.db.update("update delivery_task set viewed_revision=? where id=?",latest.revision,view.id);
+            data.db.update("update delivery_task set viewed_revision=? where id=?",latest.revision,view.id);
         }
         return view;
     }
@@ -366,7 +430,7 @@ class DeliveryTasks {
                 event(task.id,"完成",account,account);
                 if(task.needsMultiReport())
                     return new View(id,task.creator,account,true,false,false,false,"",events(task),view.snapshots,
-                        Status.COMPLETED,task.target,null,null,task.issueRepositoryId,view.mergeRequests);
+                        Status.COMPLETED,view.target,null,null,task.issueRepositoryId,view.mergeRequests);
                 return report(project,task(project,id),account,false,null);
             });
             // Retain the newer evidence even when the confirmation is stale.
@@ -422,9 +486,9 @@ class DeliveryTasks {
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected) {
-        var t=task.target;
         var access=sync.access(project,account,task.issueRepositoryId);
-        var reader=new Reader(project,account,access!=null && access.repository().equals(t.repository())?access:null);
+        var t=access==null?task.target:task.target.at(access.repository());
+        var reader=new Reader(project,account,access,task.target.repository());
         var issue=reader.read(issuePath(t));
         var merge=t.mr()==0?null:reader.read(GitLab.mr(t.repository(),t.mr()));
         boolean readableIssue=issue!=null && issue.path("iid").asInt()==t.issue();
@@ -512,8 +576,7 @@ class DeliveryTasks {
             var access=sources.computeIfAbsent(pick.repositoryId,n->sync.verified(project,account,n));
             if(access==null) continue;
             var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),pick.mr));
-            if(merge.path("iid").asInt()!=pick.mr || merge.path("target_project_id").asLong(pick.repositoryId)!=pick.repositoryId)
-                continue;
+            if(!pick.matches(merge)) continue;
             result.add(new SelectedMerge(access.id(),access.repository(),pick.mr));
         }
         return result;
@@ -526,10 +589,29 @@ class DeliveryTasks {
     class Reader {
         final RepositorySync.Access access;
         final Map<String,Optional<JsonNode>> cache=new HashMap<>();
-        final String project,account;
+        final String project,account,recordedPath;
         List<ApprovalHistory.Document> approvals;
         Reader ticketReader;
-        Reader(String project,String account,RepositorySync.Access access) {this.project=project;this.account=account;this.access=access;}
+        Reader(String project,String account,RepositorySync.Access access) {
+            this(project,account,access,access==null?null:access.repository());
+        }
+        Reader(String project,String account,RepositorySync.Access access,String recordedPath) {
+            this.project=project;this.account=account;this.access=access;this.recordedPath=recordedPath;
+        }
+        boolean owns(Source source) {
+            return access!=null && (source.belongsTo(recordedPath) || source.belongsTo(access.repository()));
+        }
+        // The current access is pinned to the original numeric ID. Only rebase the stored path prefix.
+        private Source current(Source source) {
+            if(access==null || recordedPath.equals(access.repository()) || !source.belongsTo(recordedPath)) return source;
+            String endpoint=GitLab.project(access.repository())+source.endpoint().substring(GitLab.project(recordedPath).length());
+            String url=source.url().replace(sync.git.host+"/"+recordedPath+"/-/",sync.git.host+"/"+access.repository()+"/-/");
+            return new Source(endpoint,url,source.quote(),source.approval());
+        }
+        Citation citation(Source source) {
+            if(ticketReader!=null && ticketReader.owns(source)) return ticketReader.citation(source);
+            return new Citation(current(source).url(),source.quote());
+        }
         JsonNode read(String endpoint) {
             if(access==null) return null;
             return cache.computeIfAbsent(endpoint,key->{
@@ -544,9 +626,10 @@ class DeliveryTasks {
         }
         boolean allows(Source source) {
             if(source==null) return false;
-            if(ticketReader!=null && source.belongsTo(ticketReader.access.repository()))
+            if(ticketReader!=null && ticketReader.owns(source))
                 return ticketReader.allows(source);
-            var live=read(source.endpoint());
+            if(!owns(source)) return false;
+            var live=read(current(source).endpoint());
             if(live==null) return false;
             if(source.approval()!=null) {
                 if(approvals==null) approvals=investigation.readableApprovals(project,account,access);
@@ -555,7 +638,7 @@ class DeliveryTasks {
             return source.matches(live);
         }
         List<Citation> citations(List<Source> sources) {
-            return sources.stream().filter(this::allows).map(s->new Citation(s.url(),s.quote())).toList();
+            return sources.stream().filter(this::allows).map(this::citation).toList();
         }
     }
     Snapshot project(Stored stored,Target t,Reader reader) {
@@ -568,7 +651,7 @@ class DeliveryTasks {
             String implementation="无法确定";
             if(reader.allows(item.implementation())) {
                 implementation=item.code();
-                citations.add(new Citation(item.implementation().url(),item.implementation().quote()));
+                citations.add(reader.citation(item.implementation()));
             }
             var outcomes=new HashSet<String>();
             var investigated=report.acceptance().getOrDefault(item.scenario(),List.of());
@@ -577,13 +660,13 @@ class DeliveryTasks {
             for(var test:report.tests()) {
                 if(test.scenario().equals(item.scenario()) && test.matches(t,report.sha()) &&
                     test.outcome().equals("pass") && reader.allows(test.source()) && reader.allows(test.log())) {
-                    corrected.add(test.corrects());citations.add(new Citation(test.log().url(),test.log().quote()));
+                    corrected.add(test.corrects());citations.add(reader.citation(test.log()));
                 }
             }
             for(var test:report.tests()) {
                 if(!test.scenario().equals(item.scenario()) || !test.matches(t,report.sha())) continue;
                 if(reader.allows(test.source()) && investigated.contains(test.key())) {
-                    citations.add(new Citation(test.source().url(),test.source().quote()));
+                    citations.add(reader.citation(test.source()));
                     if(!test.outcome().equals("fail") || !corrected.contains(test.key()))
                         outcomes.add(test.outcome());
                 } else if(test.outcome().equals("fail") && !corrected.contains(test.key()))

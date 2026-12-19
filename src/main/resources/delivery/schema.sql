@@ -52,6 +52,12 @@ create table if not exists delivery_connection (
 alter table delivery_connection add column if not exists generation varchar(36) default 'initial' not null;
 alter table delivery_connection add column if not exists oauth boolean default false not null;
 alter table delivery_connection add column if not exists paused boolean default false not null;
+-- Pre-upgrade credentials have no verified user ID and retain their project-only scope.
+alter table delivery_connection add column if not exists legacy_user_id bigint;
+create index if not exists delivery_legacy_user on delivery_connection(legacy_user_id);
+create table if not exists delivery_gitlab_identity_lock (
+  instance text not null, user_id bigint not null, primary key(instance,user_id)
+);
 create table if not exists delivery_gitlab_binding (
   account varchar(64) primary key references delivery_account, instance text not null, user_id bigint not null,
   username text not null, credential text not null, refresh_credential text, expires_at bigint,

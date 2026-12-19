@@ -44,9 +44,10 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             if(ticket.access!=null) reader.ticketReader=ticket;
             readers.put(merge,reader);
         }
+        var target=ticket.access==null?task.target():task.target().at(ticket.access.repository());
         if(refresh) {
             var prior=revisions.isEmpty()?List.<Part>of():revisions.get(revisions.size()-1).parts;
-            var parts=inspect(task.target(),issue,readers,prior);
+            var parts=inspect(target,issue,readers,prior);
             if(!parts.equals(prior)) {
                 var next=new Revision(revisions.size()+1,Instant.now().toString(),parts);
                 data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
@@ -54,18 +55,18 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 revisions.add(next);
             }
         }
-        return revisions.stream().map(r->project(task.target(),r,readers,
+        var byId=new HashMap<MergeRequestId,Reader>();
+        readers.forEach((merge,reader)->byId.put(merge.id(),reader));
+        return revisions.stream().map(r->project(target,r,byId,
             task.status()!=Status.IN_PROGRESS || r.number<revisions.size())).toList();
     }
 
     private List<Part> inspect(Target target,JsonNode issue,Map<SelectedMerge,Reader> readers,List<Part> prior) {
-        var requirements=requirements(issue.path("description").asText());
-        var selected=new HashSet<String>();
-        for(var m:readers.keySet()) selected.add(m.repository()+"!"+m.mr());
+        var requirements=requirements(issue,readers.keySet(),prior.isEmpty());
         var docs=DeliveryRuns.measure("retrieve-approvals",()->investigation.readableApprovals(ticket.project,ticket.account,ticket.access)).stream()
             .filter(d->d.context().issues().contains(target.issue()) || readers.keySet().stream().anyMatch(m->
                 m.repositoryId()==ticket.access.id() && m.mr()==d.ref().mr())).toList();
-        var request=new Ticket(target,ticket.access.token(),issue,docs);
+        var request=new Ticket(target,ticket.access.token(),issue,docs,requirements);
         var parts=new ArrayList<Part>();
         for(var entry:readers.entrySet()) {
             var m=entry.getKey();
@@ -74,13 +75,12 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             String path=GitLab.mr(m.repository(),m.mr());
             var mr=reader.read(path);
             if(mr==null || mr.path("iid").asInt()!=m.mr()) throw new ResponseStatusException(NOT_FOUND);
-            var previous=prior.stream().filter(p->p.merge.equals(m)).map(Part::report).findFirst().orElse(null);
+            var previous=prior.stream().filter(p->p.merge.id().equals(m.id())).map(Part::report).findFirst().orElse(null);
             // Only the ticket can narrow the initial mapping. Editing an MR cannot remove a failing check.
             var scenarios=new LinkedHashSet<String>();
-            prior.stream().filter(p->p.merge.equals(m)).forEach(p->scenarios.addAll(p.scenarios));
+            prior.stream().filter(p->p.merge.id().equals(m.id())).forEach(p->scenarios.addAll(p.scenarios));
             for(var req:requirements) {
-                boolean scoped=!req.merges().isEmpty() && selected.containsAll(req.merges());
-                if(!scoped || req.merges().contains(m.repository()+"!"+m.mr())) scenarios.add(req.text());
+                if(req.merges().isEmpty() || req.merges().contains(m.id())) scenarios.add(req.text());
             }
             var report=investigation.investigate(code,reader.access,mr,null,previous,request,scenarios);
             var review=review(reader,m,report.sha());
@@ -103,9 +103,12 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         var state=reader.read(path+"/approval_state");
         var rule=state==null?null:GitLabTimeline.ruleReview(m.mr(),sha,state);
         if(rule!=null) return rule;
-        if(reader.read(path+"/approvals")==null) return null;
-        return sync.hooks(reader.project,reader.access).stream().filter(e->e.mr()==m.mr() && sha.equals(e.sha()) &&
+        var current=reader.read(path+"/approvals");
+        if(current==null) return null;
+        var event=sync.hooks(reader.project,reader.access).stream().filter(e->e.mr()==m.mr() && sha.equals(e.sha()) &&
             ApprovalHistory.overall(e)).max(Comparator.comparing(GitLabTimeline.Review::at)).orElse(null);
+        if(event!=null && event.action().equals("approved") && !current.path("approved").asBoolean()) return null;
+        return event;
     }
     private static String label(GitLabTimeline.Review rule) {
         return ApprovalHistory.label(rule)+" · "+rule.actor()+" "+rule.rules();
@@ -143,7 +146,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
     // Without the ticket, only disclose scenarios stated independently in the readable MR.
     private Report independent(Part part,Reader reader) {
         var m=part.merge;
-        var mr=reader.read(GitLab.mr(m.repository(),m.mr()));
+        var mr=reader.read(GitLab.mr(reader.access.repository(),m.mr()));
         var lines=mr==null?List.<String>of():mr.path("description").asText().lines().map(String::strip).toList();
         var report=part.report;
         var items=report.items().stream().filter(item->lines.contains(item.scenario()))
@@ -152,18 +155,26 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             t.source().endpoint().endsWith("/artifacts/delivery-tests.json")).toList();
         return new Report(report.sha(),items,tests,List.of(),List.of(),report.acceptance());
     }
-    private Snapshot project(Target target,Revision revision,Map<SelectedMerge,Reader> readers,boolean historical) {
+    private Snapshot project(Target target,Revision revision,Map<MergeRequestId,Reader> readers,boolean historical) {
         var byScenario=new LinkedHashMap<String,List<MergeCheck>>();
         var decisions=new LinkedHashMap<String,List<Row>>();
         var integrations=new LinkedHashMap<TestResult,Reader>();
         var versions=new ArrayList<TestedVersion>();
+        var releases=new LinkedHashSet<Citation>();
+        var deployments=new LinkedHashSet<Citation>();
+        boolean completeScope=ticket.access!=null && readers.size()==revision.parts.size();
+        boolean allDeployed=completeScope;
         var hidden=new HashSet<String>();
-        boolean verified=ticket.access!=null && readers.size()==revision.parts.size();
-        for(var part:revision.parts) if(!readers.containsKey(part.merge)) hidden.addAll(part.scenarios);
+        boolean verified=completeScope;
+        for(var part:revision.parts) if(!readers.containsKey(part.merge.id())) hidden.addAll(part.scenarios);
         for(var part:revision.parts) {
-            var m=part.merge;
-            var reader=readers.get(m);
+            var reader=readers.get(part.merge.id());
             if(reader==null) continue;
+            var m=new SelectedMerge(part.merge.repositoryId(),reader.access.repository(),part.merge.mr());
+            if(!m.repository().equals(part.merge.repository())) {
+                reader=tasks.new Reader(ticket.project,ticket.account,reader.access,part.merge.repository());
+                if(ticket.access!=null) reader.ticketReader=ticket;
+            }
             versions.add(part.version());
             var report=ticket.access==null?independent(part,reader):part.report;
             for(var test:report.tests()) {
@@ -174,6 +185,12 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             var scoped=new Report(report.sha(),report.items().stream().filter(i->part.scenarios.contains(i.scenario())).toList(),
                 report.tests(),report.releases(),report.deployments(),report.acceptance());
             var projected=tasks.project(new Stored(revision.number,revision.at,scoped),target,reader);
+            if(completeScope) {
+                if(versions.size()==1) releases.addAll(projected.release());
+                else releases.retainAll(projected.release());
+                allDeployed &= !projected.deployment().isEmpty();
+                deployments.addAll(projected.deployment());
+            }
             var review=part.review;
             var rule=historical?null:approval(reader,m,part.report.sha());
             // A newer head's rules cannot supersede a recorded decision. Access is still required.
@@ -189,7 +206,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 var evidence=new ArrayList<>(row.evidence());
                 evidence.add(new Citation(sync.git.host+"/"+m.repository()+"/-/merge_requests/"+m.mr()+"/diffs",
                     m.repository()+" !"+m.mr()+" · 查看改动"));
-                if(reviewed) evidence.add(new Citation(review.proof.url(),review.proof.quote()));
+                if(reviewed) evidence.add(reader.citation(review.proof));
                 var check=new MergeCheck(m.repositoryId(),m.repository(),m.mr(),part.report.sha(),status,
                     row.implementation(),row.test(),evidence,reader.citations(review.discussions),reader.citations(review.suggestions.stream()
                         .filter(s->row.approval().equals("已获批") && s.quote().contains(row.scenario())).toList()));
@@ -206,7 +223,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             rows.add(summarize(target,scenario,checks,decisions.get(scenario),joint));
         }
         verified &= hidden.isEmpty() && !rows.isEmpty() && rows.stream().allMatch(r->r.todo().isEmpty());
-        return new Snapshot(revision.number,revision.at,"",target.environment(),target.configuration(),rows,List.of(),List.of(),verified,versions);
+        return new Snapshot(revision.number,revision.at,"",target.environment(),target.configuration(),rows,
+            List.copyOf(releases),allDeployed?List.copyOf(deployments):List.of(),verified,versions);
     }
 
     record Integration(String status,List<Citation> evidence) {}
@@ -224,12 +242,12 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             if(!record.scenario().equals(scenario) || !record.matches(expected)) continue;
             var source=record.source();
             if(!record.sha().isEmpty() && expected.stream().noneMatch(v->v.sha().equals(record.sha()) &&
-                    (ticket.access!=null && source.belongsTo(ticket.access.repository()) || v.repositoryId()==reader.access.id()))) continue;
+                    (ticket.owns(source) || v.repositoryId()==reader.access.id()))) continue;
             if(!reader.allows(source)) {
                 unresolved |= record.outcome().equals("fail");
                 continue;
             }
-            evidence.add(new Citation(source.url(),source.quote()));
+            evidence.add(reader.citation(source));
             outcomes.add(record.outcome());
         }
         return new Integration(outcomes.size()>1?"结果矛盾":outcomes.contains("fail")?"失败":

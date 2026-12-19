@@ -44,10 +44,10 @@ class InquiryRuns {
         this.data=data;this.projects=projects;this.sync=sync;this.evidence=evidence;
         this.search=search;this.history=history;this.worker=worker;this.budget=budget;
     }
-    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background) {
+    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial) {
         String key=UUID.randomUUID().toString();
         var plan=new Plan("",EvidenceSearch.environment(followUp.query()),followUp.reason()?"reason":"decision");
-        var initial=new Investigation(plan,new Answer("",List.of()),scope,followUp);
+        var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp);
         data.tx.executeWithoutResult(tx->{
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
             data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources',?,'等待查证')",
@@ -81,9 +81,10 @@ class InquiryRuns {
         String token=UUID.randomUUID().toString();
         var attempt=new Attempt(project,account,key,token);
         try {
-            var connection=sync.initialize(project,account);
-            if(connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
-                    && connection.associated()) {
+            var scope=loadCheckpoint(key,project,account).result.scope();
+            var connection=scope!=null && Objects.equals(scope.repositoryId(),0L)?null:sync.initialize(project,account);
+            if(connection!=null && (connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
+                    && connection.associated())) {
                 String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
                     projects.require(project,account);
                     charge(key,token,n);
@@ -175,7 +176,7 @@ class InquiryRuns {
             boolean partial=phase.equals("sources") && sources.online();
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
                 history.answer(query,plan,hits,checkpoint.at);
-            if(sources.partial()) answer=new Answer(answer.text(),answer.citations(),true);
+            if(sources.partial() || checkpoint.result.answer().partial()) answer=new Answer(answer.text(),answer.citations(),true);
             Phase next=Phase.read(tool.next());
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
             phase=phase.equals("sources") && !sources.online()?"done":next.code();

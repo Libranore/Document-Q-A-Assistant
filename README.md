@@ -27,7 +27,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 | 迁移与解绑 | 旧项目在上述两种授权请求中附加 `?migrate=true`，明确按新身份的权限迁移。用 `DELETE /gitlab` 解绑本人所有项目的个人授权 |
 | 仓库关联 | `GET /repository-candidates` 返回可选仓库，创建者用 `POST /repositories` 提交 `{"repositoryIds":[21,31]}`。按实例和数字 ID 去重。`GET /repositories` 返回本人可读的 repositories 和部分不可用标记 partial |
 | 解除与重新关联 | 创建者用 `DELETE /repositories/{repositoryId}` 解除本项目的关联。仍有进行中任务依赖时返回 409 和可查看的任务 ID。完成或取消所有相关任务后重试。重连用 `POST /repositories` 选择原仓库并重新配置 Webhook 密钥，首次同步补齐历史，个人授权不变 |
-| 旧客户端 | `POST /repository` 提交 repository。未授权时仅暂存首个仓库路径，需创建者核权后才生效。旧客户端的 `POST /connection` 对新提交的 token 同样核实身份与只读权限，但只连接当前项目，不能覆盖个人绑定 |
+| 旧客户端 | `POST /repository` 提交 repository。未授权时仅暂存首个仓库路径，需创建者核权后才生效。旧客户端的 `POST /connection` 核实身份与只读权限，只连接当前项目。新提交的令牌与个人授权共用身份冲突检查，同一 GitLab 身份已由其他成员使用时返回 409。升级前未记录身份的旧凭据仍限原项目使用。 |
 | 查证、重开、展开 | `POST /questions` 提交 question 和可选 asOf，追问时将上一轮的 id 作为 conversationId 传入，`GET /conversations/{id}` 重开。读取 citations 中的 href 并附加 `?expand=true` 可展开历史 |
 
 同一对话的每轮都有独立链接。以「修改建议：」开头的 MR 留言会标明待审，个人批准和整体批准分开核实。简短追问沿用上一轮的检索问题和历史时点，明确更正环境时重新查证。网页可通过「查看上一轮」回到先前的回答。询问理由时，系统查找同一文档版本的 MR 留言。作者或经办人明确标注「采纳理由：」「采纳原因：」「决定理由：」且有正式批准依据时才引用为采纳理由。「讨论意见：」「讨论：」「建议：」「个人意见：」仅作为讨论引用。
@@ -140,13 +140,15 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 | 跨仓库草稿 | `POST /drafts` 示例 `{"issueRepositoryId":32,"issue":12,"environment":"production","mergeRequests":[{"repositoryId":31,"mr":35},{"repositoryId":21,"mr":86}]}`。修改时携带当前 version 和完整清单，草稿可修改需求仓库和票据。清单与旧 mr 字段互斥 |
 | 重新打开 | `GET /{id}` 返回 status、当前可见的 target、sha 和 draftVersion。状态为 DRAFT、IN_PROGRESS、COMPLETED 或 CANCELLED |
 | 保存核对范围 | `PUT /{id}/draft` 提交 `{"version":1,"mr":8,"environment":"production","configuration":"","sha":null}`，version 取自最近一次读取的 draftVersion。清空 MR 时传 0 |
-| 确认并开始核对 | `POST /{id}/start` 提交 `{"version":2}`。清单未填完、版本过期或任务已开始时返回 409 |
+| 确认并开始核对 | `POST /{id}/start` 提交 `{"version":2}`。清单遗漏票据明确指定的 MR 时返回 409，草稿可继续编辑。清单为空、缺少目标环境、版本过期或任务已开始时也返回 409 |
 | 取消 | `POST /{id}/cancel` 提交 `{"reason":"需求废弃"}`。空白原因返回 400，无权取消返回 403，状态冲突返回 409。操作人、时间和原因保存在 history 中 |
 | 完成与转交 | 用 `POST /{id}/transfer` 提交接手成员的 `account`。现任负责人用 `POST /{id}/complete` 确认最新报告 |
 
 兼容旧客户端的 `POST /api/projects/{project}/tasks` 仍可按完整核对范围直接创建一项独立的进行中任务。该入口不能修改已有任务。
 
-完成时从开始核对或打开报告返回的 `snapshots` 中取最后一项。单仓同库单 MR 提交 `revision` 和 `sha`。跨仓库或多 MR 提交 `revision` 和完整的 `versions` 数组，每项包含 `repositoryId`、`mr` 和完整 `sha`，顺序不限。跨仓库或多 MR 的任务转交后，接手人须亲自打开报告，后台复核不会标记已阅。此类任务缺少已阅记录时返回 409。所有任务均只允许现任负责人确认，非负责人请求返回 403。报告变化、版本不符或仍有未核实事项时返回 409。请重新打开报告，核对新结果后再确认。完成后 `history` 中的完成事件记录完成人和时间，最后一份快照固定本次确认的报告与提交组合。后续提交会提示「当前版本待核对」，可复制为新草稿另行核对。
+完成时从开始核对或打开报告返回的 `snapshots` 中取最后一项。单仓同库单 MR 提交 `revision` 和 `sha`。跨仓库或多 MR 提交 `revision` 和完整的 `versions` 数组，每项包含 `repositoryId`、`mr` 和完整 `sha`，顺序不限。
+
+所有任务均由现任负责人查看最新通过的报告后手动确认。转交会清除已阅记录，接手人须亲自打开报告。后台复核不会标记已阅。非负责人请求返回 403。缺少已阅记录、报告变化、版本不符或仍有未核实事项时返回 409。当前审批接口显示未批准时，历史批准通知不能单独证明当前 MR 已通过。请重新打开报告，核对新结果后再确认。完成后 `history` 中的完成事件记录完成人和时间，最后一份快照固定本次确认的报告与提交组合。后续提交会提示「当前版本待核对」，可复制为新草稿另行核对。
 
 票据可用 Markdown 清单逐行列要求，例如 `- [ ] 支付失败最多重试 5 次。`。单项票据也可直接使用描述。依赖写作 `（依赖：要求原文）`，多个依赖用顿号连接。核对会在代码 MR 或关联票据的 MR 中查找逐行对应的获批规格。实现调查引用目标 MR 修订中的新增代码。证据不足时显示「无法确定」。
 
@@ -175,7 +177,7 @@ CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每
 
 单仓测试分别通过时，缺少匹配联调记录的跨仓库要求仍待测试。报告的 `integrationTest` 和 `integration` 分别给出联调结果及证据。相同条件下的通过与失败同时保留，需解释差异并复测。
 
-项目问答中的「上线了吗」会展示可读任务的决定、部署和测试依据。负责人在票据中的「今晚先上线，明天补测。」可作为决定引用。实际部署以 GitLab 对应 SHA 和环境的成功记录为准。
+项目问答中的「上线了吗」会展示可读任务的决定、部署和测试依据。负责人在票据中的「今晚先上线，明天补测。」可作为决定引用。实际部署以 GitLab 对应 SHA 和环境的成功记录为准。多仓库任务按仓库、MR 和提交分别列出部署状态。按分支或小业务筛选时，同号 MR 分仓匹配。重开历史问答时按当前权限重新核实各项依据，受限的联合结论会隐藏。
 
 
 ## 生产部署与交付核对排障

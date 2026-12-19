@@ -40,6 +40,20 @@ class PersonalAuthorization {
                 account,expected)==0) throw new ResponseStatusException(CONFLICT);
     }
 
+    // Serialize the first claim across both authorization entry points, even on different app servers.
+    // Only active connection rows and personal bindings own the identity. A lock row grants no access.
+    void requireAvailable(String account,long user) {
+        data.db.update("insert into delivery_gitlab_identity_lock(instance,user_id) values(?,?) on conflict do nothing",git.host,user);
+        data.db.queryForObject("select user_id from delivery_gitlab_identity_lock where instance=? and user_id=? for update",
+            Long.class,git.host,user);
+        if(!data.db.queryForList("""
+            select account from delivery_gitlab_binding where instance=? and user_id=? and account<>?
+            union all
+            select c.account from delivery_connection c join delivery_project p on p.id=c.project
+            where p.gitlab_host=? and c.legacy_user_id=? and c.oauth=false and c.account<>?
+            """,String.class,git.host,user,account,git.host,user,account).isEmpty()) throw new ResponseStatusException(CONFLICT);
+    }
+
     record Grant(GitLab.Token token,String refresh,Long expiry) {
         @Override public String toString() {return "[redacted]";}
     }

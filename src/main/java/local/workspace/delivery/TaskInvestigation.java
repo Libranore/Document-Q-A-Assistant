@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import local.workspace.ManualMarkdown;
+import local.workspace.delivery.DeliveryTasks.MergeRequestId;
+import local.workspace.delivery.DeliveryTasks.SelectedMerge;
 import java.util.*;
 import java.util.regex.Pattern;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,8 +18,10 @@ import static local.workspace.delivery.EvidenceSearch.digest;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class TaskInvestigation {
-    record Target(String repository,int issue,int mr,String environment,String configuration) {}
-    record Ticket(Target target,GitLab.Token token,JsonNode issue,List<Document> documents) {}
+    record Target(String repository,int issue,int mr,String environment,String configuration) {
+        Target at(String path) {return new Target(path,issue,mr,environment,configuration);}
+    }
+    record Ticket(Target target,GitLab.Token token,JsonNode issue,List<Document> documents,List<Requirement> requirements) {}
     record ApprovalProof(int mr,String sha,String path,String blob,String action,String actor,Instant at) {}
     record Source(String endpoint,String url,String quote,ApprovalProof approval) {
         Source(String endpoint,String url,String quote) {this(endpoint,url,quote,null);}
@@ -50,8 +54,8 @@ class TaskInvestigation {
     }
     record Item(String scenario,String gate,List<Source> approvals,String code,String fingerprint,Source implementation) {}
     record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,Map<String,List<String>> acceptance) {}
-    record Requirement(String text,List<String> dependencies,List<String> merges) {
-        Requirement(String text,List<String> dependencies) {this(text,dependencies,List.of());}
+    record Requirement(String text,List<String> dependencies,Set<MergeRequestId> merges,boolean incomplete) {
+        Requirement(String text,List<String> dependencies) {this(text,dependencies,Set.of(),false);}
     }
     record Change(String path,String diff) {}
     record Finding(String status,String path,String quote) {}
@@ -64,11 +68,31 @@ class TaskInvestigation {
     }
     static String issuePath(Target t) {return GitLab.project(t.repository)+"/issues/"+t.issue;}
     String base(Target t) {return git.host+"/"+t.repository+"/-/";}
-    static List<Requirement> requirements(String body) {
+    static List<Requirement> requirements(JsonNode issue,Collection<SelectedMerge> selected,boolean starting) {
+        String body=issue.path("description").asText();
+        var repositories=new HashMap<String,Long>();
+        var locked=new HashSet<MergeRequestId>();
+        for(var merge:selected) {
+            repositories.put(merge.repository(),merge.repositoryId());
+            locked.add(merge.id());
+        }
         var result=new ArrayList<Requirement>();
         for(String line:body.lines().toList()) {
             var match=Pattern.compile("^\\s*[-*] \\[[ xX]\\] (.+?)(?:（MR：([^）]+)）)?(?:（依赖：([^）]+)）)?\\s*$").matcher(line);
-            if(match.matches()) result.add(new Requirement(match.group(1).strip(),names(match.group(3)),names(match.group(2))));
+            if(!match.matches()) continue;
+            var merges=new HashSet<MergeRequestId>();
+            boolean incomplete=false;
+            for(String name:names(match.group(2))) {
+                int separator=name.lastIndexOf('!');
+                Long repository=separator<0?null:repositories.get(name.substring(0,separator));
+                int mr=0;
+                try {mr=Integer.parseInt(name.substring(separator+1));}
+                catch(NumberFormatException ignored) { /* An invalid reference cannot narrow the scope. */ }
+                if(repository==null || !locked.contains(new MergeRequestId(repository,mr))) incomplete=true;
+                else merges.add(new MergeRequestId(repository,mr));
+            }
+            if(incomplete && starting) throw new ResponseStatusException(CONFLICT,"请补齐票据明确要求的合并请求");
+            result.add(new Requirement(match.group(1).strip(),names(match.group(3)),merges,incomplete));
         }
         if(result.isEmpty() && !body.isBlank()) result.add(new Requirement(body.strip(),List.of()));
         if(result.isEmpty() || result.size()>100 || result.stream().map(Requirement::text).distinct().count()!=result.size())
@@ -114,7 +138,8 @@ class TaskInvestigation {
                        String selected,Report previous) {
         var docs=DeliveryRuns.measure("retrieve-approvals",()->readableApprovals(project,account,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
-        return investigate(t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs),null);
+        var requirements=requirements(issue,List.of(new SelectedMerge(access.id(),access.repository(),t.mr)),previous==null);
+        return investigate(t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs,requirements),null);
     }
     Report investigate(Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
         var docs=ticket.documents;
@@ -142,7 +167,7 @@ class TaskInvestigation {
         for(var doc:docs) latest.put(List.of(doc.ref().repository(),doc.ref().mr(),doc.ref().path()),doc);
         var required=new LinkedHashMap<String,Requirement>();
         var approved=new HashMap<String,List<Source>>();
-        for(var req:requirements(ticket.issue.path("description").asText())) {
+        for(var req:ticket.requirements) {
             required.put(req.text,req);
             approved.put(req.text,latest.values().stream().map(d->approval(d,docs,req.text,t)).filter(p->!p.isEmpty()).findFirst().orElse(List.of()));
         }
@@ -159,8 +184,8 @@ class TaskInvestigation {
         for(var req:required.values()) {
             if(scenarios!=null && !scenarios.contains(req.text)) continue;
             var proofs=new LinkedHashSet<Source>();
-            boolean ready=eligible(req.text,required,approved,new HashSet<>(),proofs);
-            String gate=ready?"已获批":approved.get(req.text).isEmpty()?"等待批准":"等待依赖项获批";
+            boolean ready=!req.incomplete && eligible(req.text,required,approved,new HashSet<>(),proofs);
+            String gate=req.incomplete?"清单缺少必要的 MR，请复制为新草稿":ready?"已获批":approved.get(req.text).isEmpty()?"等待批准":"等待依赖项获批";
             items.add(new Item(req.text,gate,List.copyOf(proofs),"无法确定",fingerprint,null));
             if(!ready || diffs.isEmpty()) continue;
             if(previous!=null) previous.items.stream().filter(i->i.scenario.equals(req.text) &&
@@ -227,7 +252,7 @@ class TaskInvestigation {
     // approval history, implementation findings or reports that the reader cannot see.
     Report refreshTests(Target t,GitLab.Token token,JsonNode issue,Report previous) {
         var tests=new LinkedHashSet<>(previous.tests);
-        collectTests(new Ticket(t,token,issue,List.of()),previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>());
+        collectTests(new Ticket(t,token,issue,List.of(),List.of()),previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>());
         readJobs(t,token,previous.sha,tests);
         var additions=tests.stream().filter(r->!previous.tests.contains(r) && r.matches(t,previous.sha))
             .filter(r->previous.acceptance.containsKey(r.scenario)).filter(r->readableTest(token,r)).toList();

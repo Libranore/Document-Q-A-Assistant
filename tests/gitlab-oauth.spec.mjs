@@ -114,6 +114,18 @@ test('网页双向切换同一身份的授权方式，刷新可见且失效不�
   expect((await (await api.get(root+'/search?q=重试')).json()).hits).toEqual([]);
 });
 const state=async(api,root)=>(await (await api.get(root+'/connection')).json()).gitlab;
+test('旧连接和个人授权并发使用同一 GitLab 身份时只能归属一个成员',async({request,page})=>{
+  const other=page.request,first=await project(request),second=await project(other);
+  await post(request,first.root+'/connection',{token:'pat-613'});
+  for(const url of [second.root+'/connection','/api/gitlab/token'])
+    expect((await other.post(url,{data:{token:'pat-613-alt'}})).status()).toBe(409);
+  expect((await request.delete(first.root+'/connection')).ok()).toBe(true);
+  const results=await Promise.all([
+    request.post(first.root+'/connection',{data:{token:'pat-613'}}),
+    other.post('/api/gitlab/token',{data:{token:'pat-613-alt'}})
+  ]);
+  expect(results.map(r=>r.status()).sort()).toEqual([200,409]);
+});
 test('手动授权须核实只读权限和本人身份，拒绝时保留当前绑定和连接',async({page,request})=>{
   const {root}=await project(request),other=await project(page.request);
   const submit=token=>request.post(root+'/gitlab/token',{data:{token}});
