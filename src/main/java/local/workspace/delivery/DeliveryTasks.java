@@ -98,7 +98,10 @@ class DeliveryTasks {
         }
     }
     private static Status state(boolean completed,Integer version,String cancellationReason) {
-        if(cancellationReason!=null) return Status.CANCELLED;
+        return state(completed,version,cancellationReason!=null);
+    }
+    static Status state(boolean completed,Integer version,boolean cancelled) {
+        if(cancelled) return Status.CANCELLED;
         return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
     }
     record Summary(String id,String creator,String owner,boolean completed,Status status) {}
