@@ -1,0 +1,23 @@
+{
+  "source": "第4批审查与验收，.scratch/gitlab-oauth/batch-4-review.md，修订 1a9f693。",
+  "impact": "一个成员无法访问的事件可能导致其他人重复处理。",
+  "cause": "事件的消费状态未正确区分仓库和修订。",
+  "gap": "需要覆盖的组合为重复通知和部分成员无权同时出现。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的资料、来源或任务状态。",
+  "prevention": "复核仓库和事件修订号去重，并为失败来源保留完整对账恢复路径。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"同号 MR 独立同步，重复事件去重，故障保留上次成功时间，恢复补齐缺失版本\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "同号 MR 独立同步，重复事件去重，故障保留上次成功时间，恢复补齐缺失版本"
+  },
+  "evidence": "历史审查记录与修订 1a9f693，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。关联用例只覆盖部分条件，需结合原批次记录核实。",
+  "review": {
+    "before": "f2026d231503ce2ca946dc1ebac7c07befa27545",
+    "after": "1a9f6938c7a347b80380860a2b1d4e2d8adbec08",
+    "files": [
+      "src/main/java/local/workspace/delivery/RepositorySync.java"
+    ],
+    "prompt": "检查多仓库同步和后台对账，说明可由代码支持的错误、触发条件、位置和后果。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。一个成员无法访问的事件可能导致其他人重复处理。事件的消费状态未正确区分仓库和修订。仅笼统提示风险不计命中。"
+  }
+}

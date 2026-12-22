@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b01 需求与规范初审，使用本地替身对照。",
+  "impact": "单仓取证期间新提交到达，旧报告可能获准标读或确认。",
+  "cause": "仅多仓结束取证时检查当前头提交，单仓未复核。",
+  "gap": "final-confirm-version 覆盖多仓，未覆盖单仓选择历史版本的路径。",
+  "risk": "高，影响交付任务阅读或最终确认。",
+  "prevention": "单仓复核取证开始时观察到的头提交，保留主动选择历史版本能力。",
+  "regression": "mvn package 后运行 npx playwright test tests/delivery-tasks.spec.mjs",
+  "test": {
+    "file": "tests/delivery-tasks.spec.mjs",
+    "anchor": "单仓取证期间头提交变化拒绝旧 complete"
+  },
+  "evidence": "取证中推进头提交，标读和确认实测均为 200，期望 409。对照结果见 .workflow-retro/ai-workbench-b01/acceptance.md。",
+  "pending": "缺陷与修复为未提交补丁，无提交配对盲审结论。"
+}

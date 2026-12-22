@@ -1,0 +1,18 @@
+{
+  "accepted": {},
+  "tasks": [
+    {
+      "id": "01",
+      "files": [
+        "ops/parallel-plan.mjs",
+        "ops/parallel-plan.test.mjs"
+      ]
+    },
+    {
+      "id": "02",
+      "files": [
+        "ops/parallel-smoke.mjs"
+      ]
+    }
+  ]
+}

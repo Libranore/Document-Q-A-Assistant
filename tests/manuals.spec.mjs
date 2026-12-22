@@ -41,3 +41,12 @@ test('只有 UTF-8 字节序标记和空白的文件需要更换', async ({ page
   await expect(row.getByRole('button', { name: '重试' })).toHaveCount(0);
   await expect(row.getByRole('link', { name: '提问' })).toHaveCount(0);
 });
+
+test('单人启动访问工作台及项目深链均回到原手册，无登录循环', async ({page}) => {
+  for (const path of ['/workbench/', '/workbench/p/aa101010-bb12-cc34-dd56-ee0000000010']) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByLabel('选择 Markdown 手册')).toBeAttached();
+    await expect(page.getByLabel('密码')).toHaveCount(0);
+  }
+});

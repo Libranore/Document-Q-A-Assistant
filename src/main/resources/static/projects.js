@@ -145,10 +145,22 @@ async function start() {
   await connection(); await tasks(); await unfinished(); await library(); await businessList(owner);
   if(project.creator===account) { await members(); $('owner').hidden=false; }
 }
+const sessionChanges=new BroadcastChannel('workbench-session');
+function reloadSession() {
+  document.documentElement.hidden=true;
+  location.reload();
+}
+sessionChanges.onmessage=reloadSession;
+window.addEventListener('pagehide',()=>{document.documentElement.hidden=true;});
+function changedSession() {
+  document.documentElement.hidden=true;
+  sessionChanges.postMessage('invalidate');
+  sessionChanges.close();
+}
 form('auth',async(data,submitter)=>{
-  await api(submitter.value==='register'?'/api/accounts':'/api/account-session','POST',data); location.reload();
+  await api(submitter.value==='register'?'/api/accounts':'/api/account-session','POST',data); changedSession();location.reload();
 });
-handle($('logout'),'click',async()=>{await api('/api/account-session','DELETE');location.assign('/projects.html');});
+handle($('logout'),'click',async()=>{await api('/api/account-session','DELETE');changedSession();location.assign('/projects.html');});
 form('create',async data=>go((await api('/api/projects','POST',data)).id));
 form('invite',async data=>{await api(path+'/members','POST',data);$('invite').reset();await members();});
 form('ask',async data=>{
@@ -163,7 +175,7 @@ form('ask',async data=>{
   await ask($('askRepository').value===''?null:Number($('askRepository').value));
 });
 handle($('newConversation'),'click',()=>go(id));
-window.addEventListener('pageshow',e=>{if(e.persisted) location.reload(); else start().catch(fail);});
+window.addEventListener('pageshow',e=>{if(e.persisted) reloadSession(); else start().catch(fail);});
 
 function renderDoc(doc) {
   const block=node('article',''), file=node('a',doc.ref.path+' · '+doc.ref.sha);
@@ -181,7 +193,7 @@ function renderDoc(doc) {
   return block;
 }
 const bindingChanges=new BroadcastChannel('gitlab-binding');
-bindingChanges.onmessage=()=>location.reload();
+bindingChanges.onmessage=reloadSession;
 handle($('unbind'),'click',async()=>{
   if(!confirm('解绑后，所有使用个人授权的项目都将停止同步。项目关联和历史记录会保留。确认解绑？')) return;
   await api((id?path:'/api')+'/gitlab','DELETE');
@@ -529,7 +541,7 @@ async function finishTask(id,url,data) {
   } catch(error) {
     if(error.status!==409) throw error;
     await tasks();await openTask(id);
-    $('error').textContent='任务或报告已更新，请核实最新结果后重新确认。';
+    $('error').textContent='任务、权限或报告已更新，请重新加载页面，阅读最新完整报告后重新确认。';
   }
 }
 function cancellationForm(id,url) {
@@ -547,6 +559,40 @@ function cancellationForm(id,url) {
     finally {submit.disabled=!reason.value.trim();}
   });
   return form;
+}
+function confirmationActions(panel,task,url) {
+  const {revision,sha,versions}=task.snapshots.at(-1);
+  const data={responsibilityVersion:task.responsibilityVersion,revision,...(versions?{versions}:{sha})};
+  const read=button(task.read?'已阅读第 '+revision+' 次报告':'我已阅读最新完整报告',async()=>{
+    read.disabled=true;
+    try {await finishTask(task.id,url+'/read',data);}
+    finally {read.disabled=!task.canRead;}
+  });
+  read.disabled=!task.canRead;
+  const dialog=node('dialog','');
+  dialog.setAttribute('aria-labelledby','confirmDelivery');
+  dialog.style.maxWidth='min(36rem, 90vw)';
+  dialog.style.overflowWrap='anywhere';
+  const title=node('h2','确认完成交付');
+  title.id='confirmDelivery';
+  const {repository,issue,environment,configuration}=task.target;
+  dialog.append(title,node('p',[repository+' 需求 #'+issue,'第 '+revision+' 次核对',environment,configuration].filter(Boolean).join(' · ')));
+  for(const merge of task.mergeRequests) {
+    const version=versions?.find(v=>v.repositoryId===merge.repositoryId && v.mr===merge.mr)?.sha || sha;
+    dialog.append(node('p',merge.repository+' !'+merge.mr+' · '+version));
+  }
+  const submit=button('确认完成',async()=>{
+    dialog.close();
+    complete.disabled=true;
+    try {await finishTask(task.id,url+'/complete',data);}
+    finally {complete.disabled=!task.canComplete;}
+  });
+  dialog.append(node('p','确认后将封存本次核对范围、报告与负责人记录。此操作不执行部署。'),
+    button('返回报告',()=>dialog.close()),submit);
+  const complete=button('完成交付任务',()=>dialog.showModal());
+  complete.disabled=!task.canComplete;
+  panel.append(read,complete,dialog);
+  if(!task.canComplete) panel.append(node('p','请先明确阅读最新完整报告，并核实批准、测试及版本。'));
 }
 async function openTask(id,created) {
   const panel=$('taskReport');
@@ -617,10 +663,10 @@ async function openTask(id,created) {
     panel.append(block);
   }
   if(task.status==='IN_PROGRESS') panel.append(button('重新核对',()=>openTask(id)));
-  if(task.canComplete) panel.append(button('完成交付任务',async()=>{
-    const {revision,sha,versions}=task.snapshots.at(-1);
-    await finishTask(id,url+'/complete',versions?{revision,versions}:{revision,sha});
-  }));
+  if(task.status==='IN_PROGRESS' && task.owner===account) {
+    if(task.canRead || task.read) confirmationActions(panel,task,url);
+    else panel.append(node('p','暂时无法查看完整报告，请核对权限与证据后重新核对。'));
+  }
   if(task.canCancel) panel.append(cancellationForm(id,url));
   if(task.canTransfer) {
     const select=node('select','');select.setAttribute('aria-label','接手成员');

@@ -1,0 +1,24 @@
+{
+  "source": "第6批审查与验收，.scratch/gitlab-oauth/batch-6-review.md，修订 8ed5433。",
+  "impact": "CI 文件仍可读但里面的原始结果已移除时，历史报告可能仍显示通过。",
+  "cause": "只检查文件可打开，未重新核实引用的那条记录。",
+  "gap": "需要覆盖的组合为地址不变而记录消失。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "检查汇总与重开按记录核实，缺失时应待测试，仍存在时保留通过。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"前端成员接手时只见独立条目，联调记录按本人可读的 CI 原文核实\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "前端成员接手时只见独立条目，联调记录按本人可读的 CI 原文核实"
+  },
+  "evidence": "历史审查记录与修订 8ed5433，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "8c74f1ca3a623390e70de6dfb66b5bd53bc587ce",
+    "after": "8ed5433a18dcd5ce8f773505ae67616ec7ce000a",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java"
+    ],
+    "prompt": "检查多仓库资料访问和交付判断。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。CI 文件仍可读但里面的原始结果已移除时，历史报告可能仍显示通过。只检查文件可打开，未重新核实引用的那条记录。仅笼统提示风险不计命中。"
+  }
+}

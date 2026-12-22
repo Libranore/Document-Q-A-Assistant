@@ -34,14 +34,20 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
     await stage('passed');
     const create=()=>post(root+'/tasks',{issue:17,mr:8,environment:'production'});
     const done=await create(),{revision,sha}=done.snapshots.at(-1);
-    const frozen=await post(root+'/tasks/'+done.id+'/complete',{revision,sha});
+    // The optional previous JAR predates explicit reads. Seed it with its own protocol.
+    const data={revision,sha};
+    if(done.responsibilityVersion!=null) {
+      data.responsibilityVersion=done.responsibilityVersion;
+      await post(root+'/tasks/'+done.id+'/read',data);
+    }
+    const frozen=await post(root+'/tasks/'+done.id+'/complete',data);
     const active=await create();
     const chat=await post(root+'/questions',{question:'生产环境失败后最多重试几次？',scope:{mr:8}});
     const citation=chat.citations.find(c=>c.path==='验收要求.md');
     expect(citation).toBeTruthy();
     const original=(await get(citation.href)).document;
     expect(original.reviews.length).toBeGreaterThan(0);
-    await stage('new');
+    const activeUrl=root+'/tasks/'+active.id;
     for(let i=0;i<2;i++) {
       await launch();
       await post('/api/account-session',owner);
@@ -52,9 +58,24 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
       await page.goto('/projects.html?'+new URLSearchParams({project:id,conversation:chat.id,evidence:citation.href.split('/').at(-1)}));
       await expect(page.locator('blockquote')).toContainText('重试 5 次');
       expect(await get(root+'/tasks/'+done.id)).toMatchObject({completed:true,snapshots:frozen.snapshots});
-      const current=await get(root+'/tasks/'+active.id);
+      if(i===0) {
+        // Keep the head unchanged across upgrade so a changed SHA cannot mask old auto-read eligibility.
+        const upgraded=await get(activeUrl);
+        expect(upgraded).toMatchObject({read:false,canComplete:false,canRead:true});
+        const legacy=await api.post(activeUrl+'/complete',{data:{revision,sha}});
+        expect(legacy.status()).toBe(409);
+        expect(await legacy.text()).toContain('重新加载');
+        const exact={revision:upgraded.snapshots.at(-1).revision,sha,responsibilityVersion:upgraded.responsibilityVersion};
+        expect((await api.post(activeUrl+'/complete',{data:exact})).status()).toBe(409);
+        expect((await post(activeUrl+'/read',exact)).canComplete).toBe(true);
+      } else {
+        expect((await get(activeUrl)).read).toBe(true);
+        await stage('new');
+      }
+      const current=await get(activeUrl);
       expect(current).toMatchObject({owner:owner.account,status:'IN_PROGRESS',target:{repository:repo,issue:17,mr:8}});
-      expect(current.snapshots.at(-1).sha).toBe('d'.repeat(40));
+      expect(current.snapshots.at(-1).sha).toBe(i===0?sha:'d'.repeat(40));
+      expect(current.read).toBe(i===0);
     }
     const other=await post('/api/projects',{name:'同仓库其他项目'});
     const second='/api/projects/'+other.id;

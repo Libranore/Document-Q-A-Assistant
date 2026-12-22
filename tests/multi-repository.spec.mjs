@@ -465,7 +465,9 @@ test('前端成员接手时只见独立条目，联调记录按本人可读的 C
     const moved=await post(api,url+'/transfer',{account});
     expect(moved.mergeRequests).toEqual(opened.mergeRequests);
     const limited=await read();
-    expect(limited).toMatchObject({owner:account,status:'IN_PROGRESS',canComplete:false});
+    expect(limited).toMatchObject({owner:account,status:'IN_PROGRESS',canRead:false,canComplete:false});
+    const data={responsibilityVersion:limited.responsibilityVersion,revision:1,versions:opened.snapshots[0].versions};
+    expect((await member.post(url+'/read',{data})).status()).toBe(409);
     expect(JSON.stringify(limited)).not.toMatch(/联调失败|team\/pay|bbbbbbbb/);
     expect((await member.post(url+'/complete',{data:{}})).status()).toBe(409);
     expect((await api.post(url+'/complete',{data:{}})).status()).toBe(403);
@@ -512,6 +514,15 @@ test('断开期间改名的原仓库按数字身份恢复原文、审批和检�
 const original=[{repositoryId:31,mr:12,sha:'a'.repeat(40)},{repositoryId:21,mr:12,sha:'b'.repeat(40)}];
 const revised=[original[0],{...original[1],sha:'c'.repeat(40)}];
 const retest={scenario:'联调失败后最多重试 5 次。',versions:revised,environment:'production',result:'pass'};
+function confirmation(view) {
+  const {revision,versions}=view.snapshots.at(-1);
+  return {responsibilityVersion:view.responsibilityVersion,revision,versions};
+}
+async function readVerified(api,url,view) {
+  const data=confirmation(view);
+  expect((await post(api,url+'/read',data)).canComplete).toBe(true);
+  return data;
+}
 async function versionedTask(page,user) {
   const setupResult=await setup(page,user,[32,31,21]);
   const {root,api}=setupResult;
@@ -554,9 +565,9 @@ test('撤批通知漏送时完成前复核当前审批状态',async({page})=>{
   const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId:32,issue:12,environment:'production',mergeRequests:original});
   const url=root+'/tasks/'+draft.id;
   const started=await post(api,url+'/start',{version:1});
-  expect(started.canComplete).toBe(true);
+  const data=await readVerified(api,url,started);
   await api.post(state(951,'withdraw-pay','update'));
-  expect((await api.post(url+'/complete',{data:started.snapshots[0]})).status()).toBe(409);
+  expect((await api.post(url+'/complete',{data})).status()).toBe(409);
   expect((await get(api,url)).snapshots.at(-1).items[1].todo).toContain('核实 MR 审批');
 });
 
@@ -651,11 +662,23 @@ test('后端新提交只影响关联场景，重复通知和同提交补测保�
 test('多版本报告须由现任负责人亲自查看并确认，完成后保留报告和版本',async({page,request})=>{
   test.setTimeout(90000);
   const {api,root,url,started}=await versionedTask(page,942);
-  expect(started).toMatchObject({canComplete:true,status:'IN_PROGRESS'});
-  const confirmation={revision:1,versions:original};
-  const finish=(client,data=confirmation)=>client.post(url+'/complete',{data});
-  for(const versions of [undefined,original.slice(0,1),[original[0],original[0]],revised])
-    expect((await finish(api,{revision:1,versions})).status()).toBe(409);
+  expect(started).toMatchObject({canRead:true,canComplete:false,status:'IN_PROGRESS'});
+  const data=confirmation(started);
+  const finish=(client,body=data)=>client.post(url+'/complete',{data:body});
+  expect((await finish(api)).status()).toBe(409);
+  const invalid=[undefined,original.slice(0,1),[original[0],original[0]],revised,[...original,...original],
+    original.map(v=>({...v,sha:v.sha.slice(0,8)})),original.map(v=>({...v,mr:99}))];
+  for(const versions of invalid)
+    expect((await api.post(url+'/read',{data:{...data,versions}})).status()).toBe(409);
+  expect((await api.post(url+'/read',{data:{...data,sha:original[0].sha}})).status()).toBe(409);
+  const fractions=['mr','repositoryId'].map(key=>({...data,
+    versions:original.map(v=>({...v,[key]:v[key]+0.5}))}));
+  for(const payload of fractions)
+    expect((await api.post(url+'/read',{data:payload})).status()).toBe(400);
+  await readVerified(api,url,started);
+  for(const payload of fractions) expect((await finish(api,payload)).status()).toBe(400);
+  for(const versions of invalid)
+    expect((await finish(api,{...data,versions})).status()).toBe(409);
   const account=await inviteReviewer(api,root,request,943);
   await post(request,root+'/sync');
   await get(request,url);
@@ -663,9 +686,10 @@ test('多版本报告须由现任负责人亲自查看并确认，完成后保�
   expect((await finish(api)).status()).toBe(403);
   expect((await finish(request)).status()).toBe(409);
   const read=await get(request,url);
-  expect(read.canComplete).toBe(true);
-  const latest=read.snapshots.at(-1);
-  const accepted={revision:latest.revision,versions:latest.versions.toReversed()};
+  expect(read).toMatchObject({canRead:true,read:false,canComplete:false});
+  const accepted={...confirmation(read),versions:read.snapshots.at(-1).versions.toReversed()};
+  expect((await finish(request,accepted)).status()).toBe(409);
+  expect((await post(request,url+'/read',accepted)).canComplete).toBe(true);
   const done=await post(request,url+'/complete',accepted);
   expect(done).toMatchObject({completed:true,canComplete:false,status:'COMPLETED'});
   expect(done.history.at(-1)).toMatchObject({action:'完成',actor:account});
@@ -683,65 +707,87 @@ test('多版本报告须由现任负责人亲自查看并确认，完成后保�
 
 test('网页拒绝旧报告，提交、审批和证据改变后须重新查看最新通过的组合',async({page})=>{
   test.setTimeout(90000);
-  const {api,id,url,tests}=await versionedTask(page,944);
-  const finish=data=>api.post(url+'/complete',{data});
+  const {api,id,url,tests,started}=await versionedTask(page,944);
+  const body=({revision,versions})=>({revision,versions,responsibilityVersion:started.responsibilityVersion});
+  const finish=snapshot=>api.post(url+'/complete',{data:body(snapshot)});
   const latest=async()=> (await get(api,url)).snapshots.at(-1);
   await page.goto('/projects.html?project='+id);
   await page.locator('#taskList button').first().click();
   const button=page.getByRole('button',{name:'完成交付任务'});
-  await expect(button).toBeVisible();
-  await api.post(state(944,21,'update'));
+  const read=page.getByRole('button',{name:'我已阅读最新完整报告'});
+  const confirm=page.getByRole('button',{name:'确认完成',exact:true});
+  await expect(button).toBeDisabled();
+  await read.click();
   await button.click();
+  await expect(page.getByRole('dialog')).toContainText(original[1].sha);
+  await api.post(state(944,21,'update'));
+  await confirm.click();
   await expect(page.locator('#error')).toContainText('重新确认');
   await expect(page.locator('#taskReport details[open]')).toContainText('联调测试 · 待测试');
   const missing=await latest();
+  expect((await post(api,url+'/read',body(missing))).canComplete).toBe(false);
   expect((await finish(missing)).status()).toBe(409);
   await tests([retest]);
   expect((await finish({revision:missing.revision+1,versions:revised})).status()).toBe(409);
   const passing=await latest();
   expect(passing.verified).toBe(true);
+  expect((await post(api,url+'/read',body(passing))).canComplete).toBe(true);
   await api.post(state(944,'pending','update'));
   expect((await finish(passing)).status()).toBe(409);
   expect((await latest()).items[1].todo).toContain('核实 MR 审批');
   await api.delete(state(944,'pending','update'));
   const approved=await latest();
+  expect((await post(api,url+'/read',body(approved))).canComplete).toBe(true);
   await api.post(state(944,'artifact','revoke'));
   expect((await finish(approved)).status()).toBe(409);
   await api.delete(state(944,'artifact','revoke'));
   const restored=await latest();
+  expect((await post(api,url+'/read',body(restored))).canComplete).toBe(true);
   await tests([retest,{...retest,scenario:restored.items[0].scenario,versions:undefined,sha:original[0].sha}]);
   expect((await finish(restored)).status()).toBe(409);
   await page.getByRole('button',{name:'重新核对'}).click();
+  await read.click();
   await button.click();
+  await confirm.click();
   await expect(page.locator('#taskReport h3')).toContainText('已完成');
   expect((await get(api,url)).history.filter(e=>e.action==='完成')).toHaveLength(1);
 });
 
 test('同一组合的失败记录失去阅读权限后仍须解决分歧，不能只凭可见的通过结果完成',async({page})=>{
   const {api,url,tests,started}=await versionedTask(page,945);
+  await readVerified(api,url,started);
   const fail={...retest,versions:original,result:'fail'};
   await tests([fail]);
-  const finish=data=>api.post(url+'/complete',{data});
+  const body=({revision,versions})=>({revision,versions,responsibilityVersion:started.responsibilityVersion});
+  const finish=snapshot=>api.post(url+'/complete',{data:body(snapshot)});
   expect((await finish(started.snapshots[0])).status()).toBe(409);
   const conflict=(await get(api,url)).snapshots.at(-1);
   expect(conflict.items[1].integrationTest).toBe('结果矛盾');
+  expect((await post(api,url+'/read',body(conflict))).canComplete).toBe(false);
   expect((await finish(conflict)).status()).toBe(409);
   await tests([]);
   const hidden=await get(api,url);
   expect(JSON.stringify(hidden)).not.toContain('note_101');
   expect(hidden.canComplete).toBe(false);
+  expect(hidden.canRead).toBe(false);
+  expect((await api.post(url+'/read',{data:confirmation(hidden)})).status()).toBe(409);
   expect((await finish(hidden.snapshots.at(-1))).status()).toBe(409);
   await api.post(state(945,21,'update'));
   await tests([retest]);
-  expect((await get(api,url)).canComplete).toBe(true);
+  await readVerified(api,url,await get(api,url));
   await api.delete(state(945,21,'update'));
-  expect((await get(api,url)).canComplete).toBe(false);
+  const rollback=await get(api,url);
+  expect(rollback.snapshots.at(-1).verified).toBe(false);
+  expect(rollback.canComplete).toBe(false);
+  expect(rollback.canRead).toBe(false);
+  expect((await api.post(url+'/read',{data:confirmation(rollback)})).status()).toBe(409);
 });
 
 test('确认读取后端证据期间前端又有提交，整组复验阻止旧报告完成',async({page})=>{
   const {api,url,started}=await versionedTask(page,948);
+  const data=await readVerified(api,url,started);
   await api.post(state(948,'concurrent','update'));
-  expect((await api.post(url+'/complete',{data:started.snapshots[0]})).status()).toBe(409);
+  expect((await api.post(url+'/complete',{data})).status()).toBe(409);
   const current=await get(api,url);
   expect(current.status).toBe('IN_PROGRESS');
   expect(current.snapshots.at(-1).versions[0].sha).toBe('c'.repeat(40));
@@ -750,8 +796,9 @@ test('确认读取后端证据期间前端又有提交，整组复验阻止旧�
 
 test('确认读取后端证据期间前端撤批，提交不变也要保存撤批后的新报告',async({page})=>{
   const {api,url,started}=await versionedTask(page,949);
+  const data=await readVerified(api,url,started);
   await api.post(state(949,'concurrent-review','update'));
-  expect((await api.post(url+'/complete',{data:started.snapshots[0]})).status()).toBe(409);
+  expect((await api.post(url+'/complete',{data})).status()).toBe(409);
   const current=await get(api,url);
   expect(current.canComplete).toBe(false);
   expect(current.snapshots.at(-1).items[0].merges[0].review).toBe('审批规则尚未满足');
@@ -764,16 +811,17 @@ test('漏掉通知后定期补齐新版本和补测，后台通过不等于负�
   const owner=await browser.newPage({baseURL}),viewer=await browser.newPage({baseURL});
   try {
     await expect.poll(async()=> (await owner.request.get('/projects.html').catch(()=>null))?.status(),{timeout:30000}).toBe(200);
-    const {api,root,url,tests}=await versionedTask(owner,946);
+    const {api,root,url,tests,started}=await versionedTask(owner,946);
     await inviteReviewer(api,root,viewer.request,947);
     for(const user of [946,947]) await api.post(state(user,21,'update'));
     const observe=async()=> (await get(viewer.request,url)).snapshots;
     await expect.poll(async()=> (await observe()).at(-1).versions,{timeout:20000}).toEqual(revised);
     await tests([retest]);
     await expect.poll(async()=> (await observe()).length,{timeout:20000}).toBe(3);
-    const data={revision:3,versions:revised};
+    const data={responsibilityVersion:started.responsibilityVersion,revision:3,versions:revised};
     expect((await api.post(url+'/complete',{data})).status()).toBe(409);
-    expect((await get(api,url)).canComplete).toBe(true);
+    expect((await get(api,url)).canComplete).toBe(false);
+    expect((await post(api,url+'/read',data)).canComplete).toBe(true);
     expect((await post(api,url+'/complete',data)).completed).toBe(true);
   } finally {await stop(app);await owner.close();await viewer.close();}
 });

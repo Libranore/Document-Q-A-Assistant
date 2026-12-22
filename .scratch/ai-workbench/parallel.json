@@ -1,0 +1,69 @@
+{
+  "accepted": {},
+  "tasks": [
+    {
+      "id": "01",
+      "files": [
+        "frontend/.gitignore",
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "frontend/tsconfig.json",
+        "frontend/vite.config.ts",
+        "frontend/index.html",
+        "frontend/components.json",
+        "frontend/src/main.tsx",
+        "frontend/src/app/App.tsx",
+        "frontend/src/app/session.tsx",
+        "frontend/src/app/Shell.tsx",
+        "frontend/src/app/Overview.tsx",
+        "frontend/src/app/Login.tsx",
+        "frontend/src/app/App.test.tsx",
+        "frontend/src/ui/button.tsx",
+        "frontend/src/ui/dialog.tsx",
+        "frontend/src/ui/utils.ts",
+        "frontend/src/ui/Brand.tsx",
+        "frontend/src/ui/Landscape.tsx",
+        "frontend/src/style.css",
+        "frontend/src/transport/api.ts",
+        "src/main/java/local/workspace/delivery/Workbench.java",
+        "src/main/java/local/workspace/delivery/Accounts.java",
+        "tests/workbench.spec.mjs"
+      ],
+      "resources": [
+        "React 工作台",
+        "入口路由",
+        "会话代次",
+        "前端锁文件"
+      ]
+    },
+    {
+      "id": "02",
+      "files": [
+        "pom.xml",
+        "src/main/java/local/workspace/delivery/DeliveryDatabase.java",
+        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+        "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+        "src/main/java/local/workspace/delivery/PrivateProjects.java",
+        "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+        "src/main/java/local/workspace/delivery/DeliveryMigrations.java",
+        "src/main/java/local/workspace/delivery/GitLabReadGuard.java",
+        "src/main/resources/application.properties",
+        "src/main/resources/db/migration/V1__explicit_read.sql",
+        "src/main/resources/static/projects.js",
+        "src/main/resources/static/projects.html",
+        "tests/delivery-tasks.spec.mjs",
+        "tests/multi-repository.spec.mjs",
+        "tests/repository-upgrade.spec.mjs",
+        "tests-release/restore.spec.mjs",
+        "tests/explicit-read-upgrade.spec.mjs"
+      ],
+      "resources": [
+        "交付命令",
+        "阅读资格",
+        "Flyway 基线",
+        "Maven 依赖",
+        "固定端口专项回归"
+      ]
+    }
+  ]
+}

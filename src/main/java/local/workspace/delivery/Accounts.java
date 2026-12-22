@@ -20,6 +20,8 @@ public class Accounts {
     Accounts(DeliveryDatabase data,LegacyImport migration) { this.data = data; this.migration=migration; }
     record Credentials(String account, String password) {}
     record Identity(String account) {}
+    // A public cache partition, never a session credential.
+    record Login(String account, String generation) {}
 
     public static String current(HttpServletRequest request) {
         var session = request.getSession(false);
@@ -33,13 +35,16 @@ public class Accounts {
         catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
         finally { spec.clearPassword(); }
     }
-    private Identity enter(String account, HttpServletRequest request) {
+    private Login enter(String account, HttpServletRequest request) {
         if (request.getSession(false) != null) request.getSession().invalidate();
-        request.getSession().setAttribute("account", account);
-        return new Identity(account);
+        var session = request.getSession();
+        var login = new Login(account, UUID.randomUUID().toString());
+        session.setAttribute("account", account);
+        session.setAttribute("generation", login.generation());
+        return login;
     }
     @PostMapping(value="/api/accounts", consumes="application/json")
-    Identity register(@RequestBody Credentials input, HttpServletRequest request) {
+    Login register(@RequestBody Credentials input, HttpServletRequest request) {
         if (input.account == null || !input.account.matches("[\\p{L}0-9_.-]{2,64}") || input.password == null ||
             input.password.length() < 8 || input.password.length() > 256) throw new ResponseStatusException(BAD_REQUEST);
         byte[] salt = new byte[16]; RANDOM.nextBytes(salt);
@@ -54,7 +59,7 @@ public class Accounts {
         return enter(input.account, request);
     }
     @PostMapping(value="/api/account-session", consumes="application/json")
-    Identity login(@RequestBody Credentials input, HttpServletRequest request) {
+    Login login(@RequestBody Credentials input, HttpServletRequest request) {
         if (input.password == null || input.password.length() > 256) throw new ResponseStatusException(UNAUTHORIZED);
         var matches = data.db.query("select salt,password_hash from delivery_account where account=?", (r,i) -> {
             var decode = Base64.getDecoder();
@@ -63,7 +68,9 @@ public class Accounts {
         if (!matches.contains(true)) throw new ResponseStatusException(UNAUTHORIZED);
         return enter(input.account, request);
     }
-    @GetMapping("/api/account-session") Identity identity(HttpServletRequest request) { return new Identity(current(request)); }
+    @GetMapping("/api/account-session") Login identity(HttpServletRequest request) {
+        return new Login(current(request), (String) request.getSession(false).getAttribute("generation"));
+    }
     @DeleteMapping("/api/account-session") void logout(HttpServletRequest request) {
         if (request.getSession(false) != null) request.getSession().invalidate();
     }

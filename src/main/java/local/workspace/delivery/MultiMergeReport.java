@@ -165,7 +165,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         boolean completeScope=ticket.access!=null && readers.size()==revision.parts.size();
         boolean allDeployed=completeScope;
         var hidden=new HashSet<String>();
-        boolean verified=completeScope;
+        boolean verified=completeScope,fullyVisible=completeScope;
         for(var part:revision.parts) if(!readers.containsKey(part.merge.id())) hidden.addAll(part.scenarios);
         for(var part:revision.parts) {
             var reader=readers.get(part.merge.id());
@@ -197,6 +197,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             boolean reviewed=review.proof!=null && reader.allows(review.proof)
                 && (historical || rule!=null && label(rule).equals(review.proof.quote()));
             String status=reviewed || review.proof==null?review.status:"待核实";
+            fullyVisible &= projected.fullyVisible() && (review.proof==null || reviewed);
             verified &= reviewed && status.equals("已获批") && projected.verified();
             // A missing proof must never turn a joint requirement into an independent one.
             for(var scenario:part.scenarios)
@@ -220,22 +221,23 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             if(hidden.contains(scenario)) continue;
             var checks=entry.getValue();
             var joint=integration(scenario,checks,integrations);
+            fullyVisible &= joint.fullyVisible;
             rows.add(summarize(target,scenario,checks,decisions.get(scenario),joint));
         }
         verified &= hidden.isEmpty() && !rows.isEmpty() && rows.stream().allMatch(r->r.todo().isEmpty());
         return new Snapshot(revision.number,revision.at,"",target.environment(),target.configuration(),rows,
-            List.copyOf(releases),allDeployed?List.copyOf(deployments):List.of(),verified,versions);
+            List.copyOf(releases),allDeployed?List.copyOf(deployments):List.of(),verified,fullyVisible && hidden.isEmpty() && !rows.isEmpty(),versions);
     }
 
-    record Integration(String status,List<Citation> evidence) {}
+    record Integration(String status,List<Citation> evidence,boolean fullyVisible) {}
     private Integration integration(String scenario,List<MergeCheck> checks,Map<TestResult,Reader> records) {
         if(checks.stream().map(MergeCheck::repositoryId).distinct().count()<2)
-            return new Integration("",List.of());
+            return new Integration("",List.of(),true);
         var expected=new HashSet<TestedVersion>();
         for(var check:checks) expected.add(new TestedVersion(check.repositoryId(),check.mr(),check.sha()));
         var outcomes=new HashSet<String>();
         var evidence=new ArrayList<Citation>();
-        boolean unresolved=false;
+        boolean unresolved=false,fullyVisible=true;
         for(var entry:records.entrySet()) {
             var record=entry.getKey();
             var reader=entry.getValue();
@@ -244,6 +246,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             if(!record.sha().isEmpty() && expected.stream().noneMatch(v->v.sha().equals(record.sha()) &&
                     (ticket.owns(source) || v.repositoryId()==reader.access.id()))) continue;
             if(!reader.allows(source)) {
+                fullyVisible=false;
                 unresolved |= record.outcome().equals("fail");
                 continue;
             }
@@ -251,7 +254,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             outcomes.add(record.outcome());
         }
         return new Integration(outcomes.size()>1?"结果矛盾":outcomes.contains("fail")?"失败":
-            outcomes.contains("pass") && !unresolved?"通过":"待测试",List.copyOf(evidence));
+            outcomes.contains("pass") && !unresolved?"通过":"待测试",List.copyOf(evidence),fullyVisible);
     }
     private Row summarize(Target target,String scenario,List<MergeCheck> checks,List<Row> decisions,Integration joint) {
         String approval=decisions.stream().map(Row::approval).filter(s->!s.equals("已获批")).findFirst().orElse("已获批");

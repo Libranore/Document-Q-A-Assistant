@@ -1,0 +1,114 @@
+@import "tailwindcss" source("./");
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-sidebar: var(--side);
+  --color-body: var(--txt);
+  --color-muted: var(--muted);
+  --color-input: var(--line2);
+  --color-primary: var(--primary);
+  --color-link: var(--blue);
+  --color-accent: var(--hover);
+  --color-tint: var(--tint);
+  --color-destructive: var(--red);
+}
+
+:root {
+  --bg: #fff; --side: #f7f8fb; --ink: #191e2d; --txt: #384054; --muted: #606d85;
+  --line: #e7eaf0; --line2: #dce0e9; --hover: #eef1f7;
+  --primary: #465af0; --blue: #4054e8; --tint: #e9edff; --red: #be3b40;
+  --pale: #f1f4ff; --sky: #bcd1ff; --haze: #f9edf3; --lake: #b6d0fc;
+}
+:root.dark {
+  color-scheme: dark;
+  --bg: #181a21; --side: #13151b; --ink: #edf0fa; --txt: #d6daeb; --muted: #a2abc0;
+  --line: #2e323f; --line2: #3c4154; --hover: #282e3c;
+  --primary: #485de8; --blue: #99aaff; --tint: #29335e; --red: #ff8889;
+  --pale: #242d4d; --sky: #344880; --haze: #be94aa; --lake: #758dd3;
+}
+
+@layer base {
+  * { border-color: var(--line); }
+  body {
+    font: 14px/1.55 Inter, 'Segoe UI', 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: var(--ink);
+    background: var(--bg);
+    overflow-wrap: anywhere;
+  }
+  svg { flex-shrink: 0; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  h1 { font-size: 25px; font-weight: 600; letter-spacing: -.6px; }
+  h2 { font-size: 17px; font-weight: 600; letter-spacing: -.25px; }
+  input { @apply mt-2 block w-full rounded-lg border border-input bg-background px-3 py-2; }
+  #root > :is([role="status"], [role="alert"], a) {
+    @apply flex min-h-dvh flex-wrap items-center justify-center gap-4 p-4 text-body;
+  }
+}
+
+.side {
+  @apply flex w-[222px] max-w-[88vw] shrink-0 flex-col overflow-auto border-r bg-sidebar px-3.5;
+}
+.nav-item {
+  @apply my-px min-h-10 w-full justify-start gap-3 text-left font-normal;
+}
+.nav-item svg { color: var(--muted); }
+.nav-item[aria-current] {
+  @apply bg-tint font-semibold text-link;
+}
+.nav-item[aria-current] svg { color: currentColor; }
+.badge { @apply inline-grid size-[22px] shrink-0 place-items-center rounded-md; }
+.badge[style] { color: white; }
+main { flex: 1; overflow: auto; container-type: inline-size; }
+.content { margin: auto; max-width: 1350px; padding: 31px clamp(24px, 3.7cqw, 58px) 80px; }
+.landscape {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--pale);
+  box-shadow: inset 0 0 0 1px #7286df19;
+}
+.content .landscape { border-radius: 14px; }
+.art {
+  position: absolute;
+  z-index: -2;
+  right: 0;
+  top: 0;
+  width: 62%;
+  height: 100%;
+  mask-image: linear-gradient(90deg, transparent, #000 55%);
+}
+.landscape::before {
+  position: absolute;
+  content: '';
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--pale) 33%, transparent 75%);
+}
+.dark .art { filter: brightness(.72) saturate(.8); }
+.landscape p { color: var(--txt); max-width: 55%; }
+.landscape b { color: var(--blue); }
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: clamp(30px, 4cqw, 58px);
+  margin-top: 30px;
+}
+.section-head { @apply mb-1 flex min-h-12 flex-wrap items-center gap-2 border-b pb-2; }
+.section-head > svg { color: var(--blue); }
+.entry { @apply flex min-h-14 w-full items-center justify-start gap-3 border-b px-2 py-3 text-left; }
+.entry .badge { @apply size-7; }
+.empty { @apply px-1 py-6 leading-7 text-muted; }
+
+@container (max-width: 745px) {
+  .content { padding: 22px 18px 60px; }
+  .columns { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 20px; }
+  .landscape p { max-width: 90%; }
+  .landscape::before { background: linear-gradient(90deg, var(--pale) 35%, transparent 100%); }
+  .content .landscape { padding-inline: 16px; }
+  .content .landscape .art { top: auto; bottom: 0; height: 100%; width: 72%; opacity: .45; }
+  .dark .content .landscape .art { opacity: .28; }
+  h1 { font-size: 22px; }
+}

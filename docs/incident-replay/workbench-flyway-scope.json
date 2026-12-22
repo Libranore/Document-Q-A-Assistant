@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b01，02 首轮隔离冒烟，在本地单人 H2 复现。",
+  "impact": "替换 Spring 默认配置文件后，单人服务尝试执行多人交付迁移并在启动时退出。",
+  "cause": "首次实现只用 application.properties 禁用 Flyway 自动初始化。独立配置未加载该属性，自动初始化在 delivery_task 建立前执行 V1。",
+  "gap": "普通单人启动读取默认配置，未覆盖 spring.config.location 替换配置的路径。",
+  "risk": "高，单人手册不可用，可能在非目标库产生不应存在的迁移记录。",
+  "prevention": "在应用配置层排除自动初始化，只有多人 DeliveryDatabase 完成存量初始化与结构检查后才执行 Flyway。复查单人库无历史表，多人空库重复启动仅执行一次 V1。",
+  "regression": "mvn package 后执行 npx playwright test tests/explicit-read-upgrade.spec.mjs，另由 npm run parallel -- smoke ai-workbench 在分工工作树核对隔离。",
+  "test": {
+    "file": "tests/explicit-read-upgrade.spec.mjs",
+    "anchor": "单人模式不接管交付基线，空多人库启动后只迁移一次"
+  },
+  "evidence": "c8ecd5d 上的首版补丁在隔离启动触发 flywayInitializer 异常，独立复跑同一启动参数复现。修正后 01、02 同轮分别回读 1 份独有手册。集成轮记录见 .workflow-retro/ai-workbench-b01/。",
+  "pending": "首版和修正均为未提交补丁，未做提交配对盲审。"
+}

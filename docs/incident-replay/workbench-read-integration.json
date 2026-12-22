@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b01 需求与规范初审，使用本地替身对照。",
+  "impact": "部分联调证据被隐藏时，负责人仍可提交正式阅读。",
+  "cause": "隐藏的联调失败影响测试结果，但未纳入完整可见性。",
+  "gap": "只查能否完成，未断言能否标读。",
+  "risk": "高，影响交付任务阅读或最终确认。",
+  "prevention": "逐项汇总联调证据可见性，同时断言 canRead 与直接标读请求。",
+  "regression": "mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "同一组合的失败记录失去阅读权限后仍须解决分歧，不能只凭可见的通过结果完成"
+  },
+  "evidence": "撤销失败证据读取权后，canRead 实测 true，期望 false。对照结果见 .workflow-retro/ai-workbench-b01/acceptance.md。",
+  "pending": "缺陷与修复为未提交补丁，无提交配对盲审结论。"
+}

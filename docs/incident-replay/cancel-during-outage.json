@@ -1,0 +1,23 @@
+{
+  "source": "第2批审查与验收，.scratch/gitlab-oauth/batch-2-review.md，修订 4e4fe04。",
+  "impact": "GitLab 不可用时，本地取消操作可能回滚。",
+  "cause": "取消依赖远端核权和报告读取成功。",
+  "gap": "需要覆盖的组合为取消与上游故障同时发生。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "检查本地终态能否保留，故障期间隐藏受限内容，恢复后按当前权限回查。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/delivery-tasks.spec.mjs -g \"GitLab 故障时取消仍生效，恢复后可重开取消前的问答与依据\"",
+  "test": {
+    "file": "tests/delivery-tasks.spec.mjs",
+    "anchor": "GitLab 故障时取消仍生效，恢复后可重开取消前的问答与依据"
+  },
+  "evidence": "历史审查记录与修订 4e4fe04，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "49627c8bcb6899eb53348c3a1c08f06f56f139de",
+    "after": "4e4fe04335a2c55de21905c2a65c1ab20e9e4953",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java"
+    ],
+    "prompt": "检查项目连接、授权身份或交付任务的状态变化。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。GitLab 不可用时，本地取消操作可能回滚。取消依赖远端核权和报告读取成功。仅笼统提示风险不计命中。"
+  }
+}

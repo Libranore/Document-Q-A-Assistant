@@ -1,0 +1,23 @@
+{
+  "source": "第2批审查与验收，.scratch/gitlab-oauth/batch-2-review.md，修订 4e4fe04。",
+  "impact": "断开旧项目连接后，刷新或同步可能重新启用个人授权。",
+  "cause": "删除连接后缺少项目级暂停状态。",
+  "gap": "需要覆盖的组合为个人授权与旧连接并存时断开。原审查者的遗漏原因未核实。",
+  "risk": "高，涉及身份、授权或来源可信度。",
+  "prevention": "暂停后不可自动重连，显式重新授权应恢复。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/gitlab-oauth.spec.mjs -g \"无权读取原仓库的 OAuth 身份不能覆盖项目旧连接\"",
+  "test": {
+    "file": "tests/gitlab-oauth.spec.mjs",
+    "anchor": "无权读取原仓库的 OAuth 身份不能覆盖项目旧连接"
+  },
+  "evidence": "历史审查记录与修订 4e4fe04，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "49627c8bcb6899eb53348c3a1c08f06f56f139de",
+    "after": "4e4fe04335a2c55de21905c2a65c1ab20e9e4953",
+    "files": [
+      "src/main/java/local/workspace/delivery/RepositorySync.java"
+    ],
+    "prompt": "检查项目连接、授权身份或交付任务的状态变化。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。断开旧项目连接后，刷新或同步可能重新启用个人授权。删除连接后缺少项目级暂停状态。仅笼统提示风险不计命中。"
+  }
+}

@@ -65,6 +65,11 @@ class PrivateProjects {
         String creator=Accounts.current(request);
         owner(id,creator);
         if (creator.equals(member)) throw new ResponseStatusException(BAD_REQUEST);
-        data.db.update("delete from delivery_member where project=? and account=?",id,member);
+        data.tx.executeWithoutResult(tx->{
+            // Serialize with create/start/transfer and invalidate before deleting the membership.
+            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
+            DeliveryTasks.endResponsibility(data,id,member);
+            data.db.update("delete from delivery_member where project=? and account=?",id,member);
+        });
     }
 }

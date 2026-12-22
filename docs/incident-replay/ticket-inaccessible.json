@@ -1,0 +1,24 @@
+{
+  "source": "第6批审查与验收，.scratch/gitlab-oauth/batch-6-review.md，修订 8ed5433。",
+  "impact": "无法读取需求仓库时，成员可能看不到前端 MR 自身可证明的独立条目。",
+  "cause": "展示原报告时将需求仓库可读性作为整份报告的前提。",
+  "gap": "需要覆盖的组合为仅能读前端且无法打开需求原文。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的资料、来源或任务状态。",
+  "prevention": "独立条目保留，需求审批待核实，受限后端和联调信息不得展示。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联调项\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联调项"
+  },
+  "evidence": "历史审查记录与修订 8ed5433，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。关联用例只覆盖部分条件，需结合原批次记录核实。",
+  "review": {
+    "before": "8c74f1ca3a623390e70de6dfb66b5bd53bc587ce",
+    "after": "8ed5433a18dcd5ce8f773505ae67616ec7ce000a",
+    "files": [
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java"
+    ],
+    "prompt": "检查多仓库资料访问和交付判断。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。无法读取需求仓库时，成员可能看不到前端 MR 自身可证明的独立条目。展示原报告时将需求仓库可读性作为整份报告的前提。仅笼统提示风险不计命中。"
+  }
+}
