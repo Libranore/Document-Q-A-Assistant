@@ -1,6 +1,6 @@
 # AI 研发工作台 V1 · 开发交接
 
-**B01 已实现，等待人工验收。** [01 登录与工作台入口](issues/01-entry.md) 和 [02 旧入口显式阅读与存量迁移](issues/02-explicit-read.md) 已完成技术验证，暂未在 parallel.json 中登记 accepted。排期工具仍列出 01、02，请勿重复派工。[B02](batches.md#b02) 的 03、04、05 均需先核实 01 的正式验收记录和本次分工。
+**B01 已通过人工验收。当前交给协作开发者的是 [B02](batches.md#b02) 的 03、04、05 三张票。** [验收依据](collaboration.md#b01)和[分工](parallel.json)已登记。排期工具列出的其他可启动任务不属于本批。
 
 [双人协作和 B01 验证摘要](collaboration.md) · [正式规格](spec.md) · [57 张 Ticket 索引](ticket-plan.md) · [23 个开发批次](batches.md)
 
@@ -8,7 +8,7 @@
 
 首次打开项目时可将以下指令发给 Codex。
 
-> 请先只读核对当前分支、未提交改动和远端基点，阅读 AGENTS.md、.scratch/ai-workbench/handoff.md、collaboration.md 和 batches.md，确认已验收的前置、本人负责的 Ticket、共享文件和分工。不要重做已实现的 B01，也不要提前启动未获授权的批次。不使用生产数据或真实模型。
+> 我是负责 B02 的协作开发者。请先核对 Git 状态和远端 `codex/ai-workbench-v1` 的最新基点，阅读 AGENTS.md、.scratch/ai-workbench/ 下的 handoff.md、collaboration.md、batches.md、03–05 任务单和相关规格、设计、ADR、原型与历史案例。按下方流程检查分工和共享资源，在独立任务分支实施 B02（ai-workbench-b02），仅做 03、04、05。只用合成数据和本地替身。按项目规则验证、独立审查并复盘，向 `codex/ai-workbench-v1` 提交草稿 PR，交由项目负责人审查合入。不得自行合并或代签人工验收。
 
 | 版本 | 批次入口 | 联合验收 |
 | --- | --- | --- |
@@ -25,14 +25,14 @@
 
 1. **核对就绪状态**　在仓库根目录运行 `npm run retro -- --summary`、`npm run parallel -- plan ai-workbench` 和 `npm run risk-review`。查看[待复验措施](../../docs/workflow-retro/README.md)及[历史案例](../../docs/incident-replay/catalog.md)。排期工具给出的 16 个理论层与 23 个开发批次用途不同。核实已验收任务及其前置链，再按实际证据维护分工，不能仅凭 `ready-for-agent` 开工。
 2. **明确范围与资源**　按任务单核对接口、可编辑文件、迁移、端口和测试数据。使用 risk-review、parallel-development 和适用的 TDD 流程。并行实施时按项目规则在 `parallel.json` 登记真实证据和当批精确分工，使用隔离工作树。固定端口的完整验证放在合入后执行。
-3. **验证与复盘**　下表以 B01 为例。项目命令只接受小写批次标识，后续从批次表原样复制，返工沿用原标识。普通验证与并行合入验证按实际情况选用。涉及模型、提示词、检索、范围或工具行为时按 [AI Evals](../../evals/README.md)核对本地结果。真实模型须当次明确授权数据与轮次。确认缺陷时按[历史回放](../../docs/incident-replay/README.md)保留修复前后证据。
+3. **验证与复盘**　下表以 B02 为例。项目命令只接受小写批次标识，后续从批次表原样复制，返工沿用原标识。普通验证与并行合入验证按实际情况选用。涉及模型、提示词、检索、范围或工具行为时按 [AI Evals](../../evals/README.md)核对本地结果。真实模型须当次明确授权数据与轮次。确认缺陷时按[历史回放](../../docs/incident-replay/README.md)保留修复前后证据。
 4. **审查与交接**　按[验证与交付检查](../../docs/agents/verification.md)完成独立审查并核实人工决定，按[批次复盘](../../docs/workflow-retro/README.md)保留首次验收及返工记录。逐票说明已验证、未运行和待补证据，重新核对下一批前置。未经授权不提前实施其他批次。
 
-| B01 执行时点 | 仓库根目录命令 |
+| B02 执行时点 | 仓库根目录命令 |
 | --- | --- |
-| 普通开发完成后 | `npm run verify -- --batch ai-workbench-b01` |
-| 并行合入后 | `npm run parallel:verify -- --batch ai-workbench-b01` |
-| 补齐本批可核实证据后 | `npm run retro -- --batch ai-workbench-b01` |
+| 普通开发完成后 | `npm run verify -- --batch ai-workbench-b02` |
+| 并行合入后 | `npm run parallel:verify -- --batch ai-workbench-b02` |
+| 补齐本批可核实证据后 | `npm run retro -- --batch ai-workbench-b02` |
 | 交付前核对门禁 | `npm run gate` |
 
 ## 已确认的技术方向
