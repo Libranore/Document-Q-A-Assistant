@@ -30,7 +30,26 @@ class WorkbenchSummary {
     record Evidence(String coverage,List<Source> items) {}
     record Source(String repository,int mr,String sha,String at) {}
     record Sections(Tasks tasks,Evidence evidence) {}
-    record Result(String asOf,String factsRevision,Sections sections) {}
+    record Result(String asOf,String factsRevision,Sections sections,String accessRevision) {}
+    record Access(String accessRevision) {}
+
+    // Used only by an open drawer. Never refresh GitLab or the report on a timer.
+    @GetMapping("/projects/{project}/tasks/{task}/summary/access")
+    Access access(@PathVariable String project,@PathVariable String task,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return new Access(accessRevision(account,project,task));
+    }
+
+    private String accessRevision(String account,String project,String task) {
+        var status=data.db.query("""
+            select completed,draft_version,cancellation_reason is not null,owner_account
+            from delivery_task where project=? and id=?
+            """,(r,i)->List.of(DeliveryTasks.state(r.getBoolean(1),r.getObject(2,Integer.class),r.getBoolean(3)),
+                r.getString(4)),project,task);
+        if(status.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+        return EvidenceSearch.digest(sync.encode(List.of(account,project,task,sync.personal.readVersion(account),status)));
+    }
 
     @GetMapping("/overview")
     Result overview(@RequestParam(required=false) String project,@RequestParam(required=false) String cursor,
@@ -48,6 +67,7 @@ class WorkbenchSummary {
         String account=Accounts.current(request);
         String asOf=Instant.now().toString();
         if(project!=null) projects.require(project,account);
+        String access=task==null?null:accessRevision(account,project,task);
         String scope=project==null?"t.owner_account=?":"t.project=?";
         var args=new ArrayList<Object>(List.of(account,project==null?account:project));
         if(task!=null) {
@@ -95,13 +115,24 @@ class WorkbenchSummary {
             return new Tasks("complete",count,items,next);
         },args.toArray());
         if(task!=null && tasks.items.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
-        var evidence=task==null ? new Evidence("unknown",List.of()) : evidenceReader.read(project,task,account);
+        var evidence=new Evidence("unknown",List.of());
+        if(task!=null) {
+            var item=tasks.items.get(0);
+            // Terminal reports freeze their versions. Live GitLab results cannot
+            // establish historical evidence, so only return shared local facts.
+            if(item.state==Status.IN_PROGRESS) {
+                var findings=evidenceReader.read(project,task,account);
+                evidence=findings.evidence();
+                tasks.items.set(0,new Item(project,task,item.owner,item.state,item.at,findings.reason(),findings.nextAction()));
+            }
+            if(!access.equals(accessRevision(account,project,task))) throw new ResponseStatusException(CONFLICT);
+        }
         var sections=new Sections(tasks,evidence);
         if(project!=null) projects.require(project,account);
         else if(!tasks.items.isEmpty()) {
             var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
             if(tasks.items.stream().anyMatch(item->!joined.contains(item.projectId))) throw new ResponseStatusException(CONFLICT);
         }
-        return new Result(asOf,EvidenceSearch.digest(sync.encode(List.of(account,scope,args,sections))),sections);
+        return new Result(asOf,EvidenceSearch.digest(sync.encode(List.of(account,scope,args,sections))),sections,access);
     }
 }

@@ -109,6 +109,40 @@ test('个人概览进入项目查看摘要不产生阅读，换绑中的旧响�
   expect(await stale.text()).not.toContain('team/');
 });
 
+test('另一设备解绑后，前台摘要自动移除旧来源',async({page,request})=>{
+  const {identity}=await fixture(page.request,954);
+  await post(request,'/api/account-session',{account:identity.account,password:'synthetic-only'});
+  await page.goto('/workbench/');
+  await page.getByRole('button',{name:'查看摘要'}).click();
+  await expect(page.getByText('team/frontend !12')).toBeVisible();
+  expect((await request.delete('/api/gitlab')).ok()).toBe(true);
+  await expect(page.getByText('team/frontend !12')).toHaveCount(0);
+});
+
+test('仅用可见版本解释核对进度、阻塞，终态不引入后续提交',async({page})=>{
+  const api=page.request;
+  const {summary,url}=await fixture(api,959);
+  const read=async()=>{
+    const response=await api.get(summary);
+    expect(response.status(),await response.text()).toBe(200);
+    return (await response.json()).sections;
+  };
+  expect((await read()).evidence.coverage).toBe('pending');
+  const update=gitlab+'/source-state?user=959&repo=31&mode=update';
+  await api.post(update);
+  try {
+    const blocked=await read();
+    expect(blocked.tasks.items[0].reason).toContain('冲突');
+    expect(blocked.evidence.items.find(item=>item.repository==='team/frontend').sha).toBeTruthy();
+    await post(api,url+'/cancel',{reason:'终止核对'});
+    const frozen=await read();
+    expect(frozen.tasks.items[0].state).toBe('CANCELLED');
+    expect(frozen.evidence.items).toEqual([]);
+    await api.delete(update);
+    expect(await read()).toEqual(frozen);
+  } finally { await api.delete(update); }
+});
+
 test('分页游标不能跨项目或跨会话复用',async({page})=>{
   const api=page.request;
   await login(api);

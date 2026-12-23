@@ -60,10 +60,13 @@ class SummaryEvidence {
             project,account,link.connection).stream().findFirst().orElse(null);
     }
 
-    Evidence read(String project,String task,String account) {
+    record Findings(Evidence evidence, String reason, String nextAction) {}
+
+    Findings read(String project,String task,String account) {
         var picks=selection(project,task);
         var sources=new ArrayList<Source>();
         var used=new ArrayList<Link>();
+        boolean checking=false,conflict=false,draft=false;
         for(var link:links(project,account)) {
             var ids=picks.stream().filter(p->p.repositoryId()==link.id).limit(50).toList();
             if(ids.isEmpty()) continue;
@@ -83,6 +86,12 @@ class SummaryEvidence {
                     sources.add(new Source(repo.path(),merge.path("iid").asInt(),merge.path("sha").textValue(),
                         merge.path("updated_at").textValue()));
                     used.add(link);
+                    if(!merge.path("sha").asText("").isBlank()) {
+                        String status=merge.path("detailed_merge_status").asText();
+                        conflict|=merge.path("has_conflicts").asBoolean() || "conflict".equals(status);
+                        checking|=Set.of("checking","preparing","ci_still_running").contains(status);
+                        draft|=merge.path("draft").asBoolean();
+                    }
                 }
             } catch(ResponseStatusException e) {
                 if(e.getStatusCode()==CONFLICT) throw e;
@@ -92,6 +101,11 @@ class SummaryEvidence {
         if(!used.isEmpty() && (!links(project,account).containsAll(used) || !selection(project,task).equals(picks)))
             throw new ResponseStatusException(CONFLICT);
         // This subset never claims to establish the full report or disclose hidden counts.
-        return new Evidence(sources.isEmpty()?"unknown":"partial",sources);
+        var available=new Evidence("partial",sources);
+        if(conflict) return new Findings(available,"可见的合并请求存在冲突","解决冲突后重新核对提交版本");
+        if(draft) return new Findings(available,"可见的合并请求仍是草稿","待草稿就绪后核对交付依据");
+        if(checking) return new Findings(new Evidence("pending",sources),"可见的合并请求仍在检查中","稍后刷新摘要核对检查结果");
+        if(sources.isEmpty()) return new Findings(new Evidence("unknown",sources),"暂无可独立核实的合并请求","请核对个人授权与项目连接");
+        return new Findings(available,"已核实部分来源，完整交付结论待核对","前往项目资料与交付查看完整报告");
     }
 }

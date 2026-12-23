@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ClipboardList, RefreshCw } from 'lucide-react'
 import { type Space, useWorkspace } from '@/app/session'
@@ -15,7 +15,7 @@ type Task = {
 type Evidence = { repository: string; mr: number; sha: string | null; at: string | null }
 type Section<T> = { coverage: keyof typeof coverage; items: T[] }
 type Facts = {
-  asOf: string; factsRevision: string
+  asOf: string; factsRevision: string; accessRevision: string | null
   sections: { tasks: Section<Task> & { count?: number; nextCursor?: string | null }; evidence: Section<Evidence> }
 }
 
@@ -48,8 +48,26 @@ function time(at: string | null) {
 
 type Preview = { task: Task; generation: string; revision: string; projectName: string }
 
-function Details({ task, generation, revision, projectName }: Preview) {
+function Details({ task, generation, revision, projectName, setOpen }: Preview & { setOpen: (open: boolean) => void }) {
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
+  const access = result.data?.accessRevision
+  const check = useQuery({
+    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access],
+    enabled: !!access,
+    refetchInterval: 2000,
+    queryFn: async ({ signal }) => {
+      const path = '/api/workbench/projects/' + encodeURIComponent(task.projectId)
+        + '/tasks/' + encodeURIComponent(task.taskId) + '/summary/access'
+      const response = await fetch(path, {
+        signal, headers: { 'X-Session-Generation': generation }, cache: 'no-store', redirect: 'error',
+      })
+      if (!response.ok) throw new RequestError(response.status)
+      return (await response.json()).accessRevision === access
+    },
+  })
+  const invalid = check.isError || check.data === false
+  useEffect(() => { if (invalid) setOpen(false) }, [invalid, setOpen])
+  if (invalid) return null
   const current = result.data?.sections.tasks.items.find(item =>
     item.taskId === task.taskId && item.projectId === task.projectId)
   if (result.isPending || result.isFetching) return <p role="status">正在读取摘要…</p>
@@ -99,6 +117,7 @@ function Details({ task, generation, revision, projectName }: Preview) {
 function TaskRow({ personal, ...preview }: Preview & { personal: boolean }) {
   const { go } = useWorkspace()
   const { task, projectName } = preview
+  const [open, setOpen] = useState(false)
   return (
     <div className="entry flex flex-wrap">
       <div className="min-w-0 flex-1 basis-48">
@@ -112,11 +131,11 @@ function TaskRow({ personal, ...preview }: Preview & { personal: boolean }) {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {personal && <Button variant="link" onClick={() => go(task.projectId)}>进入项目</Button>}
-        <Dialog>
+        <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild><Button variant="outline">查看摘要</Button></DialogTrigger>
           <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px] sm:p-7">
             <DialogTitle className="pr-10 text-xl">任务摘要</DialogTitle>
-            <Details {...preview} />
+            <Details {...preview} setOpen={setOpen} />
           </DialogContent>
         </Dialog>
       </div>

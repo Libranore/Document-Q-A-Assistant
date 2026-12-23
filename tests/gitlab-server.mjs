@@ -214,6 +214,9 @@ createServer(async(req,res)=>{
       if(path==='/merge_requests/'+iid+'/closes_issues') return send([{project_id:id===31?32:id,iid:12}]);
       if(path==='/merge_requests/'+iid) return send({iid,sha,description:id===12 && !updates.has(key)?'Closes #12 and other/team/docs#12 or team/docs#123':'See team/docs#12'});
     }
+    if(path==='/merge_requests' && userId===959 && id===31)
+      return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
+        detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
     if(path==='/merge_requests') return send([{iid:12}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
