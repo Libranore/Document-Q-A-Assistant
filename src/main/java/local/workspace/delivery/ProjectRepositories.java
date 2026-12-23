@@ -37,6 +37,86 @@ class ProjectRepositories {
         }
         return result;
     }
+    // Read only the saved sync position after checking the viewer's current access.
+    // Unlike the legacy listing, opening this view must never start a history scan.
+    record Position(String id,String path,boolean connected,String lastSuccess) {}
+    record Choice(String id,String path) {}
+    record Coverage(String instance,String revision,boolean authorized,boolean legacy,boolean paused,
+                    boolean partial,List<Position> repositories,List<Choice> choices) {}
+    record Change(String instance,String revision,List<Long> repositoryIds) {}
+
+    @GetMapping("/repository-coverage")
+    Coverage coverage(@PathVariable String id,HttpServletRequest request) {
+        return snapshot(id,Accounts.current(request),false);
+    }
+    @GetMapping("/repository-coverage/choices")
+    Coverage choices(@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.owner(id,account);
+        return snapshot(id,account,true);
+    }
+    private Coverage snapshot(String id,String account,boolean choosing) {
+        projects.require(id,account);
+        var state=sync.status(id,account);
+        boolean authorized=state.gitlab()!=null && !state.expired();
+        var ids=sync.repositories(id);
+        var positions=new ArrayList<Position>();
+        if(!state.paused() && (authorized || state.legacyConnection())) {
+            for(long number:ids) {
+                try {
+                    var source=sync.verified(id,account,number);
+                    if(source!=null) positions.add(new Position(Long.toString(number),source.repository(),
+                        source.healthy(),source.lastSuccess()));
+                } catch(ResponseStatusException e) {
+                    if(!e.getStatusCode().is5xxServerError()) throw e;
+                    // No name or timestamp when even the current permission cannot be checked.
+                }
+            }
+        }
+        var choices=new ArrayList<Choice>();
+        if(choosing && authorized) {
+            for(var repo:candidates(sync.personal.current(account),null).values())
+                choices.add(new Choice(Long.toString(repo.id()),repo.path()));
+        }
+        if(choosing) projects.owner(id,account);
+        else projects.require(id,account);
+        boolean partial=positions.size()<ids.size() || (state.associated() && ids.isEmpty()) ||
+            positions.stream().anyMatch(source->!source.connected());
+        return new Coverage(git.host,Long.toString(sync.personal.revision(account)),authorized,
+            state.legacyConnection(),state.paused(),partial,positions,choices);
+    }
+
+    @PostMapping(value="/repository-coverage/{action:associate|detach|sync}",consumes="application/json")
+    Map<String,Boolean> change(@PathVariable String id,@PathVariable String action,
+                              @RequestBody Change input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(action.equals("sync")) projects.require(id,account);
+        else projects.owner(id,account);
+        if(!git.host.equals(input.instance()) || !Long.toString(sync.personal.revision(account)).equals(input.revision()))
+            throw new ResponseStatusException(CONFLICT);
+        switch(action) {
+            case "associate" -> associate(id,new Selection(input.repositoryIds()),request);
+            case "detach" -> {
+                var ids=input.repositoryIds();
+                if(ids==null || ids.size()!=1 || ids.get(0)==null || ids.get(0)<=0)
+                    throw new ResponseStatusException(BAD_REQUEST);
+                if(sync.verified(id,account,ids.get(0))==null) throw new ResponseStatusException(NOT_FOUND);
+                if(!detach(id,ids.get(0),request).getStatusCode().is2xxSuccessful())
+                    throw new ResponseStatusException(CONFLICT,"请先核对相关交付任务");
+            }
+            case "sync" -> {
+                var state=sync.status(id,account);
+                if(state.paused() || !state.legacyConnection() && (state.gitlab()==null || state.expired()))
+                    throw new ResponseStatusException(FORBIDDEN);
+                sync.reconcile(id,account);
+            }
+            default -> throw new ResponseStatusException(BAD_REQUEST);
+        }
+        projects.require(id,account);
+        // Do not expose webhook secrets or task titles through the workbench.
+        return Map.of("processed",true);
+    }
+
     @GetMapping("/repository-candidates")
     Listing candidates(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
@@ -74,6 +154,7 @@ class ProjectRepositories {
         projects.owner(id,account);
         return data.tx.execute(tx->{
             Long original=data.db.queryForObject("select repository_id from delivery_project where id=? for update",Long.class,id);
+            projects.owner(id,account);
             if(!sync.repositories(id).contains(number)) throw new ResponseStatusException(NOT_FOUND);
             var blockers=tasks.dependingOn(id,number,original);
             if(!blockers.isEmpty()) {
@@ -110,6 +191,7 @@ class ProjectRepositories {
     private Map<String,Object> attach(String id,String account,GitLab.Token token,List<Repository> selection) {
         return data.tx.execute(tx->{
             var current=data.db.queryForMap("select repository,repository_id,gitlab_host,hook_secret from delivery_project where id=? for update",id);
+            projects.owner(id,account);
             if(data.db.queryForList("""
                 select user_id from delivery_gitlab_binding where account=? and instance=? and credential=?
                 and (expires_at is null or expires_at<>0) for update

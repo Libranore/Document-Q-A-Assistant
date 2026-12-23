@@ -37,7 +37,9 @@ class Workbench {
 
 @Component
 class WorkbenchSession implements WebMvcConfigurer, HandlerInterceptor {
+    private static final String COVERAGE = "/api/projects/*/repository-coverage/**";
     @Override public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(this).addPathPatterns(COVERAGE);
         registry.addInterceptor(this).addPathPatterns("/api/account-session", "/api/accounts", "/api/projects",
             "/api/projects/*/tasks/*/read", "/api/projects/*/tasks/*/complete");
     }
