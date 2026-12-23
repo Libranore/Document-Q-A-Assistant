@@ -10,7 +10,7 @@ export const legacy = (path: string) => import.meta.env.LEGACY_ORIGIN + path
 
 const sessionPath = '/api/account-session'
 
-async function request(path: string, options: RequestInit) {
+export async function request(path: string, options: RequestInit) {
   const response = await fetch(path, { cache: 'no-store', redirect: 'error', ...options })
   if (!response.ok) throw new RequestError(response.status)
   return response
