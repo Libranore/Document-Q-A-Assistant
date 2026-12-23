@@ -1,12 +1,13 @@
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useMatch } from 'react-router'
-import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard, Settings } from 'lucide-react'
+import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard } from 'lucide-react'
 import { type Identity, legacy, projects, identity as checkIdentity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
+import { IdentityDialog, useBindingChanges } from './GitLabIdentity'
 import { Overview } from './Overview'
 
 function Switcher({ current, joined }: Space) {
@@ -65,9 +66,7 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
           </Button>
         ))}
       </nav>
-      <Button asChild variant="ghost" className="nav-item">
-        <a href={legacy('/projects.html?account')}><Settings size={18} />账号设置</a>
-      </Button>
+      <IdentityDialog identity={identity} current={current} />
       <div className="mt-3 flex items-center gap-3 border-t px-2 py-4">
         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-tint text-link">{identity.account[0]}</span>
         <b className="truncate">{identity.account}</b>
@@ -134,6 +133,7 @@ export function Shell({ identity, onExit, onChange }: {
   identity: Identity; onExit: () => void; onChange: () => void
 }) {
   const { go } = useWorkspace()
+  useBindingChanges(onChange)
   const location = useLocation()
   const id = useMatch('/p/:id')?.params.id
   const firstVisit = useRef(true)

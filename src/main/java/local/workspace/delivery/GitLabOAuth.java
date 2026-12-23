@@ -29,23 +29,42 @@ class GitLabOAuth {
     GitLabOAuth(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,MemberTokens tokens,OAuthSettings settings) {
         this.data=data; this.projects=projects; this.sync=sync; this.tokens=tokens; this.settings=settings;
     }
-    private record Pending(String project,String account,String state,String verifier,Instant expires,boolean migrate,long revision) {}
+    private record Pending(String project,String account,String state,String verifier,Instant expires,boolean migrate,long revision,
+                           String returnTo) {}
     private static String nonce() {
         byte[] bytes=new byte[32];
         RANDOM.nextBytes(bytes);
         return BASE64.encodeToString(bytes);
     }
+    private static final String REVISION="X-GitLab-Revision";
+    private long expectedRevision(String account,HttpServletRequest request) {
+        long current=sync.personal.revision(account);
+        String expected=request.getHeader(REVISION);
+        if(expected!=null && !expected.equals(Long.toString(current))) throw new ResponseStatusException(CONFLICT);
+        return current;
+    }
+
+    private RepositorySync.Authorization checkedResult(String account,long revision,HttpServletRequest request) {
+        var result=sync.authorization(account);
+        if(!account.equals(Accounts.current(request)) || sync.personal.revision(account)!=revision)
+            throw new ResponseStatusException(CONFLICT);
+        return result;
+    }
+
     @GetMapping("/api/gitlab")
-    RepositorySync.Authorization authorization(HttpServletRequest request) {
+    RepositorySync.Authorization authorization(HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
+        long revision=sync.personal.revision(account);
         sync.personal.check(account);
-        return sync.authorization(account);
+        var result=checkedResult(account,revision,request);
+        response.setHeader(REVISION,Long.toString(revision));
+        return result;
     }
     @DeleteMapping({"/api/gitlab","/api/projects/{project}/gitlab"})
     void unbind(@PathVariable(required=false) String project,HttpServletRequest request) {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
-        long revision=sync.personal.revision(account);
+        long revision=expectedRevision(account,request);
         data.tx.executeWithoutResult(tx->{
             sync.personal.advance(account,revision);
             data.db.update("delete from delivery_gitlab_binding where account=? and instance=?",account,sync.git.host);
@@ -56,17 +75,28 @@ class GitLabOAuth {
 
     @PostMapping(value={"/api/gitlab/authorize","/api/projects/{project}/gitlab/authorize"},consumes="application/json")
     Map<String,String> authorize(@PathVariable(required=false) String project,@RequestParam(defaultValue="false") boolean migrate,
-                                 HttpServletRequest request) throws NoSuchAlgorithmException {
+                                 @RequestParam(required=false) String returnTo, HttpServletRequest request) throws NoSuchAlgorithmException {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
+        if(returnTo!=null) {
+            if(project!=null || migrate) throw new ResponseStatusException(BAD_REQUEST);
+            checkReturn(returnTo,account);
+        }
         if(!settings.enabled()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
-        var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600),migrate,sync.personal.revision(account));
+        var pending=new Pending(project,account,nonce(),nonce(),Instant.now().plusSeconds(600),migrate,expectedRevision(account,request),returnTo);
         var challenge=MessageDigest.getInstance("SHA-256").digest(pending.verifier.getBytes(StandardCharsets.US_ASCII));
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending);}
         return Map.of("url",sync.git.host+"/oauth/authorize?"+settings.clientParameters()+
             "&response_type=code&scope=read_api&state="+pending.state+
             "&code_challenge_method=S256&code_challenge="+BASE64.encodeToString(challenge));
+    }
+    // Return space is navigation only. It never opts a legacy project into credential migration.
+    private void checkReturn(String path,String account) {
+        if(path.equals("/workbench/")) return;
+        if(!path.matches("/workbench/p/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"))
+            throw new ResponseStatusException(BAD_REQUEST);
+        projects.require(path.substring("/workbench/p/".length()),account);
     }
     private Pending consume(HttpServletRequest request,String state) {
         String account=Accounts.current(request);
@@ -85,20 +115,25 @@ class GitLabOAuth {
         var pending=consume(request,state);
         if(pending.project!=null) projects.require(pending.project,pending.account);
         String back=pending.project==null?"/projects.html?account":"/projects.html?project="+encode(pending.project);
-        if(error!=null || code==null || code.isBlank()) return redirect(back+"&oauth=cancelled");
+        if(pending.returnTo!=null) {
+            checkReturn(pending.returnTo,pending.account);
+            back=pending.returnTo;
+        }
+        String result=back+(pending.returnTo==null?"&":"?")+"oauth=";
+        if(error!=null || code==null || code.isBlank()) return redirect(result+"cancelled");
         try {
             bind(pending,code,request);
         } catch(DuplicateKeyException e) {
-            return redirect(back+"&oauth=conflict");
+            return redirect(result+"conflict");
         } catch(ResponseStatusException e) {
             if(e.getStatusCode()==NOT_FOUND || e.getStatusCode()==UNAUTHORIZED) throw e;
-            return redirect(back+(e.getStatusCode()==CONFLICT?"&oauth=conflict":"&oauth=failed"));
+            return redirect(result+(e.getStatusCode()==CONFLICT?"conflict":"failed"));
         }
         if(pending.project!=null) {
             sync.reconcile(pending.project,pending.account);
             projects.require(pending.project,pending.account);
         }
-        return redirect(back);
+        return redirect(pending.returnTo==null?back:result+"connected");
     }
     private ResponseEntity<Void> redirect(String path) {
         return ResponseEntity.status(SEE_OTHER).location(URI.create(path)).header("Cache-Control","no-store")
@@ -111,7 +146,7 @@ class GitLabOAuth {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
         var token=input.personalToken();
-        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600),migrate,sync.personal.revision(account));
+        var pending=new Pending(project,account,nonce(),null,Instant.now().plusSeconds(600),migrate,expectedRevision(account,request),null);
         var session=request.getSession(false);
         synchronized(session) {session.setAttribute(KEY,pending.state);}
         try {
@@ -120,7 +155,7 @@ class GitLabOAuth {
             throw new ResponseStatusException(CONFLICT);
         }
         if(project!=null) sync.reconcile(project,account);
-        return sync.authorization(account);
+        return checkedResult(account,pending.revision+1,request);
     }
     private void bind(Pending pending,String code,HttpServletRequest request) {
         var grant=sync.personal.exchange("grant_type=authorization_code&code="+encode(code)+"&code_verifier="+pending.verifier);
