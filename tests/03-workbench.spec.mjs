@@ -76,7 +76,7 @@ test('摘要只展示本人可独立核实的 MR，隐藏来源的变化不改�
 
 test('个人概览进入项目查看摘要不产生阅读，换绑中的旧响应被丢弃',async({page},info)=>{
   const api=page.request;
-  const {summary,url}=await fixture(api,958);
+  const {summary,url,root}=await fixture(api,958);
   const before=await (await api.get(url)).json();
   expect(before.read).toBe(false);
   const requests=[];
@@ -101,6 +101,14 @@ test('个人概览进入项目查看摘要不产生阅读，换绑中的旧响�
   expect(after.history).toEqual(before.history);
 
   const barrier=gitlab+'/hold-task-tool?token=pat-958';
+  await api.put(barrier);
+  const syncing=api.get(summary);
+  try {
+    await expect.poll(async()=> (await (await api.get(barrier)).json()).reading).toBe(true);
+    await post(api,root+'/sync');
+  } finally { await api.delete(barrier); }
+  expect((await syncing).status()).toBe(200);
+
   await api.put(barrier);
   const reading=api.get(summary);
   try {

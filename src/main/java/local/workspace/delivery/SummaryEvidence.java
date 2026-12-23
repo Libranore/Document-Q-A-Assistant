@@ -76,7 +76,11 @@ class SummaryEvidence {
     record Findings(Evidence evidence, String reason, String nextAction) {}
 
     Findings read(String project,String task,String account) {
-        var picks=selection(project,task);
+        return read(project,task,account,selection(project,task),sync.personal.readVersion(account),true);
+    }
+
+    private Findings read(String project,String task,String account,List<MergeRequestId> picks,
+                          PersonalAuthorization.ReadVersion authorization,boolean allowRefresh) {
         var sources=new ArrayList<Source>();
         var used=new ArrayList<Link>();
         boolean checking=false,conflict=false,draft=false;
@@ -111,8 +115,17 @@ class SummaryEvidence {
                 // A failed source cannot invalidate independently readable local facts.
             }
         }
-        if(!used.isEmpty() && (!links(project,account).containsAll(used) || !selection(project,task).equals(picks)))
-            throw new ResponseStatusException(CONFLICT);
+        if(!used.isEmpty()) {
+            if(!selection(project,task).equals(picks) || !authorization.equals(sync.personal.readVersion(account)))
+                throw new ResponseStatusException(CONFLICT);
+            if(!links(project,account).containsAll(used)) {
+                // A background sync can advance the repository generation mid-read.
+                // Discard that result. Re-read once only for unchanged, healthy connections.
+                if(!allowRefresh) throw new ResponseStatusException(CONFLICT);
+                requireSources(project,account,sources.stream().map(Source::accessKey).distinct().toList());
+                return read(project,task,account,picks,authorization,false);
+            }
+        }
         // This subset never claims to establish the full report or disclose hidden counts.
         var available=new Evidence("partial",sources);
         if(conflict) return new Findings(available,"可见的合并请求存在冲突","解决冲突后重新核对提交版本");
