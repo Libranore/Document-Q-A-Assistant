@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router'
-import { BookOpen, Files, RefreshCw } from 'lucide-react'
-import { type Space, useWorkspace } from '@/app/session'
+import { useSearchParams } from 'react-router'
+import { BookOpen, RefreshCw } from 'lucide-react'
+import { type Space } from '@/app/session'
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { ShareAction, UploadAction } from './actions'
@@ -12,19 +12,6 @@ import { libraryApi, message, type Manual } from './api'
 
 export function useLibraryView() {
   return useSearchParams()[0].get('view') === 'library'
-}
-
-export function LibraryLink({ current }: Pick<Space, 'current'>) {
-  const { dispatch } = useWorkspace()
-  const active = useLibraryView()
-  return (
-    <Button asChild variant="ghost" className="nav-item">
-      <Link to="?view=library" aria-current={active ? 'page' : undefined}
-        onClick={() => dispatch({ type: 'mobile', open: false })}>
-        <Files size={18} />{current ? '项目资料' : '个人资料'}
-      </Link>
-    </Button>
-  )
 }
 
 const labels = { RECEIVED: '等待处理', PROCESSING: '处理中', READY: '可提问', FAILED: '处理失败', EMPTY: '正文为空，请上传新版' }

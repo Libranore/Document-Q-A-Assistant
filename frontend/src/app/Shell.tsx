@@ -1,14 +1,14 @@
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useLocation, useMatch } from 'react-router'
-import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, LayoutDashboard, Settings } from 'lucide-react'
+import { Link, useLocation, useMatch } from 'react-router'
+import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard, Settings } from 'lucide-react'
 import { type Identity, legacy, projects, identity as checkIdentity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
 import { Overview } from './Overview'
-import { Library, LibraryLink, useLibraryView } from '@/features/library/Library'
+import { Library, useLibraryView } from '@/features/library/Library'
 
 function Switcher({ current, joined }: Space) {
   const { go } = useWorkspace()
@@ -39,7 +39,7 @@ function Switcher({ current, joined }: Space) {
 
 function Navigation(space: Space & { toggle?: ReactNode }) {
   const { current, joined, identity } = space
-  const { view, go } = useWorkspace()
+  const { view, go, dispatch } = useWorkspace()
   const library = useLibraryView()
   const recent = view.recent.map(id => joined.find(p => p.id === id)).filter(p => !!p)
   return (
@@ -52,7 +52,12 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
         <Button variant="ghost" className="nav-item" aria-current={library ? undefined : 'page'} onClick={() => go(current?.id)}>
           <LayoutDashboard size={18} />{current ? '项目概览' : '工作概览'}
         </Button>
-        <LibraryLink current={current} />
+        <Button asChild variant="ghost" className="nav-item">
+          <Link to="?view=library" aria-current={library ? 'page' : undefined}
+            onClick={() => dispatch({ type: 'mobile', open: false })}>
+            <Files size={18} />{current ? '项目资料' : '个人资料'}
+          </Link>
+        </Button>
         <Button asChild variant="ghost" className="nav-item">
           <a href={legacy('/projects.html')}><Boxes size={18} />我的项目</a>
         </Button>

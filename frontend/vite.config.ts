@@ -34,14 +34,25 @@ export default defineConfig(({ command }) => ({
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = req.url ?? ''
+        const libraryRoute = libraryRoutes.find(route => route.pattern.test(path))
+        if (libraryRoute) {
+          const local = '127.0.0.1:' + req.socket.localPort
+          if (req.headers.host !== local || !libraryRoute.methods.includes(req.method ?? '') ||
+              (req.method !== 'GET' || req.headers.origin) && req.headers.origin !== 'http://' + local) {
+            res.writeHead(403).end()
+            return
+          }
+          if (req.headers.origin) req.headers.origin = backend
+          next()
+          return
+        }
         if (/^\/workbench\/p\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?:\?|$)/i.test(path)) {
           req.url = '/workbench/index.html'
         }
         if (path.startsWith('/api/')) {
           const origin = 'http://127.0.0.1:' + req.socket.localPort
           const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE'] : ['GET']
-          const methods = libraryRoutes.find(route => route.pattern.test(path))?.methods ?? allowed
-          if (req.headers.host !== origin.slice(7) || !methods.includes(req.method ?? '') ||
+          if (req.headers.host !== origin.slice(7) || !allowed.includes(req.method ?? '') ||
               (req.method !== 'GET' || req.headers.origin) && req.headers.origin !== origin) {
             res.writeHead(403).end()
             return
