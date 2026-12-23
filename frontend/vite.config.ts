@@ -9,7 +9,7 @@ const backend = 'http://127.0.0.1:' + port
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
 const project = '/api/projects/' + uuid
 const teamPaths = new RegExp('^' + project + '(?:/accept|/members(?:/[a-zA-Z0-9_.%~-]+)?)?$')
-const summaryPaths = '^/api/workbench/(?:overview(?:[?].*)?|projects/' + uuid + '/tasks/' + uuid + '/summary)$'
+const summaryPaths = '^/api/workbench/(?:overview(?:[?].*)?|projects/' + uuid + '/tasks/' + uuid + '/summary(?:/access)?)$'
 
 export default defineConfig(({ command }) => ({
   base: '/workbench/',
@@ -29,9 +29,10 @@ export default defineConfig(({ command }) => ({
           const endpoint = path.split('?')[0]
           const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE']
             : path === '/api/projects' ? ['GET', 'POST']
-            : teamPaths.test(path) ? path.endsWith('/accept') ? ['POST']
+            : teamPaths.test(path) ? path.includes('/members/') ? ['DELETE']
+              : path.endsWith('/accept') ? ['POST']
               : path.endsWith('/members') ? ['GET', 'POST']
-              : path.includes('/members/') ? ['DELETE'] : ['PATCH']
+              : ['PATCH']
             : path === '/api/gitlab' ? ['GET', 'DELETE']
             : endpoint === '/api/gitlab/authorize' || path === '/api/gitlab/token' ? ['POST']
             : ['GET']
