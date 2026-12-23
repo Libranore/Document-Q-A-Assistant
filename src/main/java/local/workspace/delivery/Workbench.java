@@ -44,6 +44,7 @@ class WorkbenchSession implements WebMvcConfigurer, HandlerInterceptor {
         registry.addInterceptor(this).addPathPatterns("/api/manuals", "/api/manuals/**",
             "/api/projects/*/folders", "/api/projects/*/documents", "/api/projects/*/documents/**",
             "/api/projects/*/shares");
+        registry.addInterceptor(this).addPathPatterns("/api/projects/*/repository-coverage/**");
     }
 
     @Override public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
