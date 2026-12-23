@@ -9,7 +9,8 @@
       "resources": [
         "仓库同步",
         "个人授权",
-        "项目概览仓库入口"
+        "项目概览仓库入口",
+        "同步状态增量字段与验权并发替身"
       ],
       "id": "07",
       "files": [
@@ -21,7 +22,10 @@
         "src/main/java/local/workspace/delivery/Workbench.java",
         "src/main/java/local/workspace/delivery/ProjectRepositories.java",
         "tests/07-workbench.spec.mjs",
-        "tests/redis-server.mjs"
+        "tests/redis-server.mjs",
+        "src/main/resources/delivery/schema.sql",
+        "src/main/java/local/workspace/delivery/RepositorySync.java",
+        "tests/gitlab-server.mjs"
       ]
     }
   ]
