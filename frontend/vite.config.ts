@@ -11,6 +11,18 @@ const project = '/api/projects/' + uuid
 const teamPaths = new RegExp('^' + project + '(?:/accept|/members(?:/[a-zA-Z0-9_.%~-]+)?)?$')
 const summaryPaths = '^/api/workbench/(?:overview(?:[?].*)?|projects/' + uuid + '/tasks/' + uuid + '/summary(?:/access)?)$'
 
+const objectId = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
+const version = '/versions/[1-9][0-9]*'
+const personal = '/api/manuals/' + objectId
+const library = '/api/projects/' + objectId
+const document = library + '/documents/' + objectId
+const libraryRoutes = [
+  { path: '/api/manuals|' + library + '/(?:folders|documents)|' + document + '/versions', methods: ['GET', 'POST'] },
+  { path: personal + version + '/source|' + document + version, methods: ['GET'] },
+  { path: personal + '(?:/versions|' + version + '/(?:archive|retry))|' + library + '/shares', methods: ['POST'] },
+  { path: document + '/folder', methods: ['PUT'] },
+].map(route => ({ ...route, pattern: new RegExp('^(?:' + route.path + ')$') }))
+
 export default defineConfig(({ command }) => ({
   base: '/workbench/',
   appType: 'mpa',
@@ -18,9 +30,26 @@ export default defineConfig(({ command }) => ({
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   plugins: [react(), tailwindcss(), {
     name: 'workbench-routes',
+    config() {
+      const proxy = Object.fromEntries(libraryRoutes.map(({ pattern }) =>
+        [pattern.source, { target: backend, changeOrigin: true }]))
+      return { server: { proxy } }
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = req.url ?? ''
+        const libraryRoute = libraryRoutes.find(route => route.pattern.test(path))
+        if (libraryRoute) {
+          const local = '127.0.0.1:' + req.socket.localPort
+          if (req.headers.host !== local || !libraryRoute.methods.includes(req.method ?? '') ||
+              (req.method !== 'GET' || req.headers.origin) && req.headers.origin !== 'http://' + local) {
+            res.writeHead(403).end()
+            return
+          }
+          if (req.headers.origin) req.headers.origin = backend
+          next()
+          return
+        }
         if (/^\/workbench\/p\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?:\?|$)/i.test(path)) {
           req.url = '/workbench/index.html'
         }
