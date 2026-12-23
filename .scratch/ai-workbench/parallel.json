@@ -1,63 +1,27 @@
 {
   "accepted": {
     "01": "collaboration.md#b01 与 issues/01-entry.md，45a79d0，2026-12-22 项目负责人验收通过。助手登录、入口兼容、空间隔离、主题与键盘 4 项通过。",
-    "02": "collaboration.md#b01 与 issues/02-explicit-read.md，45a79d0，2026-12-22 项目负责人验收通过。显式阅读、旧客户端、迁移回退与事务 4 项通过。"
+    "02": "collaboration.md#b01 与 issues/02-explicit-read.md，45a79d0，2026-12-22 项目负责人验收通过。显式阅读、旧客户端、迁移回退与事务 4 项通过。",
+    "05": "issues/05-identity.md 与 PR #3，cad208491d2e21e5ef162c0826767d05dbcb805d，2026-12-23 项目负责人在本次会话明确回复人工验收通过，覆盖个人授权、失效清理与安全回跳。"
   },
   "tasks": [
     {
-      "id": "03",
+      "resources": [
+        "仓库同步",
+        "个人授权",
+        "项目概览仓库入口"
+      ],
+      "id": "07",
       "files": [
         "frontend/src/app/Overview.tsx",
-        "frontend/src/app/TaskSummary.tsx",
-        "frontend/src/app/TaskSummary.test.tsx",
-        "frontend/src/transport/summary.ts",
-        "src/main/java/local/workspace/delivery/WorkbenchSummary.java",
-        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
-        "tests/workbench-summary.spec.mjs",
-        "tests/delivery-tasks.spec.mjs"
-      ],
-      "resources": [
-        "概览事实",
-        "交付只读查询",
-        "摘要抽屉"
-      ]
-    },
-    {
-      "id": "04",
-      "files": [
-        "frontend/src/app/Shell.tsx",
-        "frontend/src/app/Onboarding.tsx",
-        "frontend/src/app/Members.tsx",
-        "frontend/src/app/Members.test.tsx",
-        "frontend/src/transport/members.ts",
-        "src/main/java/local/workspace/delivery/PrivateProjects.java",
-        "tests/workbench-members.spec.mjs",
-        "tests/private-projects.spec.mjs"
-      ],
-      "resources": [
-        "成员准入",
-        "空间导航",
-        "工作台外壳入口"
-      ]
-    },
-    {
-      "id": "05",
-      "files": [
-        "frontend/src/app/GitLabIdentity.tsx",
-        "frontend/src/app/GitLabIdentity.test.tsx",
-        "frontend/src/transport/identity.ts",
-        "src/main/java/local/workspace/delivery/GitLabOAuth.java",
-        "src/main/java/local/workspace/delivery/PersonalAuthorization.java",
-        "src/main/java/local/workspace/delivery/MemberTokens.java",
-        "src/main/java/local/workspace/delivery/GitLabReadGuard.java",
-        "src/main/java/local/workspace/delivery/OAuthSettings.java",
-        "tests/workbench-identity.spec.mjs",
-        "tests/gitlab-oauth.spec.mjs"
-      ],
-      "resources": [
-        "个人授权",
-        "OAuth 回跳",
-        "GitLab 身份代次"
+        "frontend/src/features/repositories/Repositories.tsx",
+        "frontend/src/features/repositories/Repositories.test.tsx",
+        "frontend/src/features/repositories/api.ts",
+        "frontend/vite.config.ts",
+        "src/main/java/local/workspace/delivery/Workbench.java",
+        "src/main/java/local/workspace/delivery/ProjectRepositories.java",
+        "tests/07-workbench.spec.mjs",
+        "tests/redis-server.mjs"
       ]
     }
   ]
