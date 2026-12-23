@@ -9,6 +9,7 @@
       "files": [
         "frontend/src/app/Shell.tsx",
         "frontend/src/features/library/Library.tsx",
+        "frontend/src/features/library/Reader.tsx",
         "frontend/src/features/library/Library.test.tsx",
         "frontend/src/features/library/ProjectDocuments.tsx",
         "frontend/src/features/library/actions.tsx",
