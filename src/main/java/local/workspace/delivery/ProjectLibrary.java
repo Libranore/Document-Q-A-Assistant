@@ -18,6 +18,7 @@ class ProjectLibrary {
     record Folder(String name) {}
     record Upload(String filename,String text,String folder) {}
     record Share(UUID manual,int version,String folder) {}
+    record Published(int number,String filename) {}
     record Entry(String id,String filename,String folder,int version,boolean sharedPersonal) {}
     final DeliveryDatabase data;
     private final PrivateProjects projects;
@@ -50,10 +51,23 @@ class ProjectLibrary {
     List<Entry> list(@PathVariable String id,HttpServletRequest request) {
         member(id,request);
         return data.db.query("""
-            select d.id,d.filename,d.folder,max(v.number),d.personal_id from delivery_document d
-            join delivery_document_version v on v.document=d.id where project=?
-            group by d.id,d.filename,d.folder,d.personal_id order by d.folder,d.filename,d.id
+            select d.id,v.filename,d.folder,v.number,d.personal_id from delivery_document d
+            join delivery_document_version v on v.document=d.id where d.project=?
+              and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id)
+            order by d.folder,v.filename,d.id
             """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null),id);
+    }
+    // A shared manual can have gaps. Never infer other versions from its highest number.
+    @GetMapping("/documents/{doc}/versions")
+    List<Published> versions(@PathVariable String id,@PathVariable String doc,HttpServletRequest request) {
+        member(id,request);
+        var rows=data.db.query("""
+            select v.number,v.filename from delivery_document_version v
+            join delivery_document d on d.id=v.document where d.project=? and d.id=?
+            order by v.number desc
+            """,(r,i)->new Published(r.getInt(1),r.getString(2)),id,doc);
+        if(rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+        return rows;
     }
     @PutMapping("/documents/{doc}/folder")
     Map<String,String> move(@PathVariable String id,@PathVariable String doc,@RequestBody Folder dest,HttpServletRequest request) {
@@ -80,8 +94,8 @@ class ProjectLibrary {
     }
     private Entry publish(String key,String filename,int number,String body,String project) {
         data.db.update("insert into delivery_document_version values(?,?,?,?,current_timestamp)",key,number,filename,body);
-        return data.db.queryForObject("select filename,folder,personal_id from delivery_document where project=? and id=?",
-            (r,i)->new Entry(key,r.getString(1),r.getString(2),number,r.getString(3)!=null),project,key);
+        return data.db.queryForObject("select folder,personal_id from delivery_document where project=? and id=?",
+            (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null),project,key);
     }
     @PostMapping("/shares")
     Entry share(@PathVariable String id,@RequestBody Share input,HttpServletRequest request) {
@@ -93,11 +107,12 @@ class ProjectLibrary {
         var body=personal.versionText(input.manual,input.version).text();
         return data.tx.execute(tx->{
             data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
+            member(id,request);
             var keys=data.db.queryForList("select id from delivery_document where personal_id=? and project=?",String.class,input.manual.toString(),id);
             String key=keys.isEmpty()?UUID.randomUUID().toString():keys.get(0);
-            if(keys.isEmpty()) data.db.update("insert into delivery_document values(?,?,?,?,?)",key,id,folder(id,input.folder),manual.filename(),input.manual.toString());
+            if(keys.isEmpty()) data.db.update("insert into delivery_document values(?,?,?,?,?)",key,id,folder(id,input.folder),version.filename(),input.manual.toString());
             var existing=data.db.queryForList("select number from delivery_document_version where document=? and number=?",Integer.class,key,input.version);
-            if(!existing.isEmpty()) return new Entry(key,manual.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true);
+            if(!existing.isEmpty()) return new Entry(key,version.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true);
             return publish(key,version.filename(),input.version,body,id);
         });
     }

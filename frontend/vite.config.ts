@@ -7,6 +7,18 @@ const port = Number(process.env.WORKBENCH_BACKEND_PORT ?? 8088)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('WORKBENCH_BACKEND_PORT 无效')
 const backend = 'http://127.0.0.1:' + port
 
+const objectId = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
+const version = '/versions/[1-9][0-9]*'
+const personal = '/api/manuals/' + objectId
+const library = '/api/projects/' + objectId
+const document = library + '/documents/' + objectId
+const libraryRoutes = [
+  { path: '/api/manuals|' + library + '/(?:folders|documents)|' + document + '/versions', methods: ['GET', 'POST'] },
+  { path: personal + version + '/source|' + document + version, methods: ['GET'] },
+  { path: personal + '(?:/versions|' + version + '/(?:archive|retry))|' + library + '/shares', methods: ['POST'] },
+  { path: document + '/folder', methods: ['PUT'] },
+].map(route => ({ ...route, pattern: new RegExp('^(?:' + route.path + ')$') }))
+
 export default defineConfig(({ command }) => ({
   base: '/workbench/',
   appType: 'mpa',
@@ -14,6 +26,11 @@ export default defineConfig(({ command }) => ({
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   plugins: [react(), tailwindcss(), {
     name: 'workbench-routes',
+    config() {
+      const proxy = Object.fromEntries(libraryRoutes.map(({ pattern }) =>
+        [pattern.source, { target: backend, changeOrigin: true }]))
+      return { server: { proxy } }
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = req.url ?? ''
@@ -23,7 +40,8 @@ export default defineConfig(({ command }) => ({
         if (path.startsWith('/api/')) {
           const origin = 'http://127.0.0.1:' + req.socket.localPort
           const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE'] : ['GET']
-          if (req.headers.host !== origin.slice(7) || !allowed.includes(req.method ?? '') ||
+          const methods = libraryRoutes.find(route => route.pattern.test(path))?.methods ?? allowed
+          if (req.headers.host !== origin.slice(7) || !methods.includes(req.method ?? '') ||
               (req.method !== 'GET' || req.headers.origin) && req.headers.origin !== origin) {
             res.writeHead(403).end()
             return

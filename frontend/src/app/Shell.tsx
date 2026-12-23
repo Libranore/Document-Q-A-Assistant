@@ -1,13 +1,14 @@
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useMatch } from 'react-router'
-import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard, Settings } from 'lucide-react'
+import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, LayoutDashboard, Settings } from 'lucide-react'
 import { type Identity, legacy, projects, identity as checkIdentity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
 import { Overview } from './Overview'
+import { Library, LibraryLink, useLibraryView } from '@/features/library/Library'
 
 function Switcher({ current, joined }: Space) {
   const { go } = useWorkspace()
@@ -39,6 +40,7 @@ function Switcher({ current, joined }: Space) {
 function Navigation(space: Space & { toggle?: ReactNode }) {
   const { current, joined, identity } = space
   const { view, go } = useWorkspace()
+  const library = useLibraryView()
   const recent = view.recent.map(id => joined.find(p => p.id === id)).filter(p => !!p)
   return (
     <>
@@ -47,14 +49,10 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
       </div>
       <Switcher {...space} />
       <nav className="grow">
-        <Button variant="ghost" className="nav-item" aria-current="page" onClick={() => go(current?.id)}>
+        <Button variant="ghost" className="nav-item" aria-current={library ? undefined : 'page'} onClick={() => go(current?.id)}>
           <LayoutDashboard size={18} />{current ? '项目概览' : '工作概览'}
         </Button>
-        <Button asChild variant="ghost" className="nav-item">
-          {current
-            ? <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}><Files size={18} />项目资料与交付</a>
-            : <a href={legacy('/')}><Files size={18} />个人资料</a>}
-        </Button>
+        <LibraryLink current={current} />
         <Button asChild variant="ghost" className="nav-item">
           <a href={legacy('/projects.html')}><Boxes size={18} />我的项目</a>
         </Button>
@@ -78,6 +76,7 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
 
 function Workspace(space: Space & { onExit: () => void }) {
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
+  const library = useLibraryView()
   const ThemeIcon = theme === '浅色' ? Sun : theme === '深色' ? Moon : Monitor
   const button = useRef<HTMLButtonElement>(null)
   const restore = useRef(false)
@@ -115,7 +114,7 @@ function Workspace(space: Space & { onExit: () => void }) {
           ) : view.collapsed && toggle}
           <span className="truncate text-muted">{current?.name ?? '个人空间'}</span>
           <ChevronRight size={14} className="text-muted" />
-          <span className="shrink-0">{current ? '项目概览' : '工作概览'}</span>
+          <span className="shrink-0">{library ? (current ? '项目资料' : '个人资料') : (current ? '项目概览' : '工作概览')}</span>
           <Button className="ml-auto" variant="ghost" size="icon" title={'切换主题 · ' + theme}
             aria-label="切换主题" aria-description={theme} onClick={cycleTheme}>
             <ThemeIcon size={18} />
@@ -124,7 +123,7 @@ function Workspace(space: Space & { onExit: () => void }) {
             <LogOut size={18} />
           </Button>
         </header>
-        <Overview {...space} />
+        {library ? <Library key={current?.id ?? 'me'} {...space} /> : <Overview {...space} />}
       </div>
     </div>
   )

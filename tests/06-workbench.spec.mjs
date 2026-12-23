@@ -1,0 +1,117 @@
+import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+async function post(api,url,data) {
+  const response=await api.post(url,{data});
+  expect(response.status(),await response.text()).toBe(200);
+  return response.json();
+}
+const register=api=>post(api,'/api/accounts',{account:'lib-'+randomUUID(),password:'synthetic-only'});
+const file=(name,text)=>({name,mimeType:'text/markdown',buffer:Buffer.from(text)});
+
+async function upload(api,manual,name,text) {
+  const path='/api/manuals'+(manual?'/'+manual+'/versions':'');
+  const result=await api.post(path,{multipart:{file:file(name,text)}});
+  expect(result.status()).toBe(201);
+  const {id,versions}=await result.json();
+  await expect.poll(async()=> (await (await api.get('/api/manuals/'+id)).json()).latestAvailableVersion?.number,
+    {timeout:10000}).toBe(versions[0].number);
+  return id;
+}
+
+test('只公开选定的改名版与原文，不泄露私人首版文件名、后续版本或会话',async({page,request})=>{
+  const api=page.request;
+  const identity=await register(api);
+  const viewer=await register(request);
+  const project=await post(api,'/api/projects',{name:'项目资料'});
+  const root='/api/projects/'+project.id;
+  await post(api,root+'/members',{account:viewer.account});
+  const manual=await upload(api,null,'私人首版.md','私人甲');
+  await upload(api,manual,'内部草稿.md','内部乙');
+  await upload(api,manual,'支付规则.md','周三发布');
+  const input={manual,version:3};
+  const first=await post(api,root+'/shares',input);
+  expect((await post(api,root+'/shares',input)).id).toBe(first.id);
+  await upload(api,manual,'尚未发布.md','私人丁');
+  const doc=root+'/documents/'+first.id;
+  expect((await request.get(doc+'/versions/3')).status()).toBe(404);
+  await post(request,root+'/accept',{});
+  const visible=await (await request.get(root+'/documents')).json();
+  expect(visible).toMatchObject([{filename:'支付规则.md',version:3,sharedPersonal:true}]);
+  expect(await (await request.get(doc+'/versions')).json()).toEqual([{number:3,filename:'支付规则.md'}]);
+  expect((await (await request.get(doc+'/versions/3')).json()).text).toBe('周三发布');
+  expect((await request.get(doc+'/versions/4')).status()).toBe(404);
+  expect((await request.get('/api/manuals/'+manual+'/versions/3/source')).status()).toBe(404);
+  expect((await request.post(root+'/shares',{data:input})).status()).toBe(404);
+  expect(await (await request.get(root+'/conversations')).json()).toEqual([]);
+  expect((await api.get('/api/manuals',{headers:{'X-Session-Generation':'stale'}})).status()).toBe(409);
+  const headers={'X-Session-Generation':identity.generation,Origin:'https://outside.invalid'};
+  expect((await api.post(root+'/shares',{headers,data:{manual,version:4}})).status()).toBe(403);
+  expect((await request.get(doc+'/versions/3')).headers()['cache-control']).toContain('no-store');
+  expect((await api.delete(root+'/members/'+viewer.account)).ok()).toBe(true);
+  expect((await request.get(doc+'/versions')).status()).toBe(404);
+  expect((await request.get(doc+'/versions/3')).status()).toBe(404);
+});
+
+const button=(page,name)=>page.getByRole('button',{name,exact:true});
+
+test('工作台指定版本共享、归档与项目目录整理，失去成员资格时遮蔽原文',async({page,request},info)=>{
+  test.setTimeout(60000);
+  await register(request);
+  const viewer=await register(page.request);
+  const project=await post(request,'/api/projects',{name:'发布指南'});
+  const root='/api/projects/'+project.id;
+  await post(request,root+'/members',{account:viewer.account});
+  await post(page.request,root+'/accept',{});
+  const library='/workbench/p/'+project.id+'?view=library';
+  await page.goto('/workbench/');
+  await page.getByRole('link',{name:'个人资料'}).click();
+  await button(page,'上传资料').click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Markdown 文件').setInputFiles(file('窗口.md','仅限本人'));
+  await button(dialog,'确认上传').click();
+  await expect(page.getByText('默认提问 V1')).toBeVisible();
+  await button(page,'上传新版').click();
+  await dialog.getByLabel('Markdown 文件').setInputFiles(file('公示.md','周一更新'));
+  await button(dialog,'确认上传').click();
+  await expect(page.getByText('默认提问 V2')).toBeVisible();
+  await button(page,'版本记录').click();
+  await button(page,'归档 V1').click();
+  await expect(page.getByText('已归档')).toBeVisible();
+  await button(page,'查看 V1 原文').click();
+  await expect(dialog).toContainText('仅限本人');
+  await page.keyboard.press('Escape');
+  await button(page,'共享 V2').click();
+  await dialog.getByLabel('目标项目').selectOption(project.id);
+  await expect(dialog).toContainText('公示.md');
+  await button(dialog,'确认共享 V2').click();
+  await expect(page.getByRole('status')).toContainText('已共享 V2');
+  await page.screenshot({path:info.outputPath('personal.png')});
+  await page.goto(library);
+  await expect(page.getByRole('heading',{name:'公示.md'})).toBeVisible();
+  await button(page,'新建目录').click();
+  await dialog.getByLabel('目录名称').fill('发布窗口');
+  await button(dialog,'确认创建').click();
+  await page.getByLabel('公示.md 所在目录').selectOption('发布窗口');
+  await expect(page.getByRole('status')).toContainText('已移动');
+  await page.reload();
+  await expect(page.getByLabel('公示.md 所在目录')).toHaveValue('发布窗口');
+  await button(page,'版本记录').click();
+  await button(page,'查看 V2 原文').click();
+  await expect(dialog).toContainText('周一更新');
+  await page.keyboard.press('Escape');
+  await button(page,'上传资料').click();
+  await dialog.getByLabel('Markdown 文件').setInputFiles(file('部署.md','第一版'));
+  await button(dialog,'确认上传').click();
+  await button(page,'上传新版').click();
+  await dialog.getByLabel('Markdown 文件').setInputFiles(file('部署更新.md','第二版'));
+  await button(dialog,'确认上传').click();
+  await expect(page.getByRole('heading',{name:'部署更新.md'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('project.png')});
+  await button(page,'查看 V2 原文').click();
+  await expect(dialog).toContainText('周一更新');
+  expect((await request.delete(root+'/members/'+viewer.account)).ok()).toBe(true);
+  await expect(page.locator('body')).not.toContainText('周一更新');
+  await expect(page.locator('body')).not.toContainText('公示.md');
+  expect((await request.get(root+'/documents')).status()).toBe(200);
+});
