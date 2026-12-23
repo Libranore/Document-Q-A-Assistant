@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useLocation, useMatch } from 'react-router'
+import { useLocation, useMatch } from 'react-router'
 import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard, Settings } from 'lucide-react'
 import { type Identity, legacy, projects, identity as checkIdentity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
@@ -8,6 +8,7 @@ import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
 import { Overview } from './Overview'
+import { Link } from 'react-router'
 import { Library, useLibraryView } from '@/features/library/Library'
 
 function Switcher({ current, joined }: Space) {
