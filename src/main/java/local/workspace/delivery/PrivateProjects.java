@@ -14,7 +14,7 @@ import static org.springframework.http.HttpStatus.*;
 class PrivateProjects {
     private final DeliveryDatabase data;
     PrivateProjects(DeliveryDatabase data) { this.data = data; }
-    record Project(String id, String name, String creator, boolean accepted) {}
+    record Project(String id, String name, String creator, boolean accepted, String membershipRevision) {}
     record Name(String name) {}
     record Rename(String expectedName, String name) {}
 
@@ -23,13 +23,15 @@ class PrivateProjects {
             throw new ResponseStatusException(BAD_REQUEST);
         return name.strip();
     }
-    record Member(String account, boolean accepted) {}
+    record Member(String account, boolean accepted, String membershipRevision) {}
     static final String SELECT = """
-        select p.id,p.name,p.creator,m.accepted from delivery_project p join delivery_member m on m.project=p.id
+        select p.id,p.name,p.creator,m.accepted,coalesce(v.revision,'initial')
+        from delivery_project p join delivery_member m on m.project=p.id
+        left join delivery_membership_revision v on v.project=m.project and v.account=m.account
         where m.account=?
         """;
     private List<Project> projects(String sql, Object... args) {
-        return data.db.query(SELECT + sql, (r,i) -> new Project(r.getString(1), r.getString(2), r.getString(3), r.getBoolean(4)), args);
+        return data.db.query(SELECT + sql, (r,i) -> new Project(r.getString(1), r.getString(2), r.getString(3), r.getBoolean(4),r.getString(5)), args);
     }
     Project require(String id, String account) {
         return projects(" and p.id=? and m.accepted=true", account, id).stream().findFirst()
@@ -64,16 +66,34 @@ class PrivateProjects {
     }
     @GetMapping("/{id}/members") List<Member> members(@PathVariable String id,HttpServletRequest request) {
         owner(id,Accounts.current(request));
-        return data.db.query("select account,accepted from delivery_member where project=? order by account",
-            (r,i) -> new Member(r.getString(1),r.getBoolean(2)), id);
+        return data.db.query("""
+            select m.account,m.accepted,coalesce(v.revision,'initial') from delivery_member m
+            left join delivery_membership_revision v on v.project=m.project and v.account=m.account
+            where m.project=? order by m.account
+            """, (r,i) -> new Member(r.getString(1),r.getBoolean(2),r.getString(3)), id);
     }
     @PostMapping(value="/{id}/members", consumes="application/json") Member invite(@PathVariable String id, @RequestBody Accounts.Identity member, HttpServletRequest request) {
         owner(id, Accounts.current(request));
         if (data.db.queryForList("select account from delivery_account where account=?",String.class,member.account()).isEmpty())
             throw new ResponseStatusException(NOT_FOUND);
-        try { data.db.update("insert into delivery_member values(?,?,false)", id,member.account()); }
-        catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
-        return new Member(member.account(),false);
+        return data.tx.execute(tx -> {
+            try { data.db.update("insert into delivery_member values(?,?,false)", id,member.account()); }
+            catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
+            String revision=UUID.randomUUID().toString();
+            data.db.update("insert into delivery_membership_revision(project,account,revision) values(?,?,?)",
+                id,member.account(),revision);
+            return new Member(member.account(),false,revision);
+        });
+    }
+
+    // The membership row must already be locked in this transaction.
+    private void checkRevision(HttpServletRequest request,String project,String account) {
+        String expected=request.getHeader("X-Membership-Revision");
+        if(expected==null && request.getHeader("X-Session-Generation")==null) return; // Legacy page.
+        String current=data.db.queryForList(
+            "select revision from delivery_membership_revision where project=? and account=?",
+            String.class,project,account).stream().findFirst().orElse("initial");
+        if(!current.equals(expected)) throw new ResponseStatusException(CONFLICT);
     }
     @PostMapping(value="/{id}/accept", consumes="application/json") Project accept(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
@@ -83,6 +103,7 @@ class PrivateProjects {
                 require(id,account); // Hide invitations which no longer exist.
                 throw new ResponseStatusException(CONFLICT);
             }
+            checkRevision(request,id,account);
             return require(id,account);
         });
     }
@@ -100,6 +121,7 @@ class PrivateProjects {
                 "select accepted from delivery_member where project=? and account=? for update",Boolean.class,id,member)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
             if (expected != null && expected != accepted) throw new ResponseStatusException(CONFLICT);
+            checkRevision(request,id,member);
             DeliveryTasks.endResponsibility(data,id,member);
             data.db.update("delete from delivery_member where project=? and account=?",id,member);
         });

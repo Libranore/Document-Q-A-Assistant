@@ -154,7 +154,8 @@ export function Shell({ identity, onExit, onChange }: {
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])
   const previous = useRef(joined)
-  const removed = !!result.data && previous.current.some(p => !joined.some(current => current.id === p.id))
+  const removed = !!result.data && previous.current.some(p => !joined.some(current =>
+    current.id === p.id && current.membershipRevision === p.membershipRevision))
   useEffect(() => { if (result.data) previous.current = joined }, [result.data, joined])
   const stale = removed || result.error instanceof RequestError && [401, 409].includes(result.error.status)
   useEffect(() => { if (stale) onChange() }, [stale, onChange])

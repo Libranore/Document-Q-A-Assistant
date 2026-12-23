@@ -10,6 +10,29 @@ const register = async api => {
 const projects = '/api/projects';
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 
+test('撤回再邀请或重新加入后，旧确认无法接受新邀请或移除新关系', async ({ request, page }) => {
+  await register(request);
+  const { account } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '重复邀请' } })).json();
+  const path = projects + '/' + id;
+  const invite = async () => (await (await request.post(path + '/members', { data: { account } })).json()).membershipRevision;
+  const headers = version => ({ 'X-Membership-Revision': version ?? 'missing' });
+  const accept = version => page.request.post(path + '/accept', { data: {}, headers: headers(version) });
+  const remove = (version, accepted) => request.delete(path + '/members/' + account, {
+    headers: { ...headers(version), 'X-Expected-Accepted': String(accepted) },
+  });
+  const first = await invite();
+  expect((await remove(first, false)).ok()).toBe(true);
+  const second = await invite();
+  expect((await accept(first)).status()).toBe(409);
+  expect((await accept(second)).ok()).toBe(true);
+  expect((await remove(second, true)).ok()).toBe(true);
+  const third = await invite();
+  expect((await accept(third)).ok()).toBe(true);
+  expect((await remove(second, true)).status()).toBe(409);
+  expect((await page.request.get(path)).status()).toBe(200);
+});
+
 test('项目创建者改名要核对旧值，直接请求不能自报角色或跨站改写', async ({ request, page }) => {
   const owner = await register(request);
   const { id } = await (await request.post(projects, { data: { name: '合成项目' } })).json();

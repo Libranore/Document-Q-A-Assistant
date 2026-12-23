@@ -7,7 +7,7 @@ import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 
 type Props = { identity: Identity; project: Project }
-type Member = { account: string; accepted: boolean }
+type Member = { account: string; accepted: boolean; membershipRevision: string }
 
 const modal = 'left-1/2 top-1/2 w-[min(460px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-xl p-6'
 
@@ -81,7 +81,9 @@ export function AcceptInvitation({ identity, project }: Props) {
   const { pending, error, submit } = useCommand(identity)
   function accept() {
     void submit(async () => {
-      await projectRequest(identity, '/' + project.id + '/accept', { method: 'POST', body: '{}' })
+      await projectRequest(identity, '/' + project.id + '/accept', {
+        method: 'POST', body: '{}', headers: { 'X-Membership-Revision': project.membershipRevision },
+      })
       go(project.id)
     }, '此邀请已处理，请刷新项目列表。', '该邀请已失效，请联系创建者重新邀请。')
   }
@@ -151,7 +153,9 @@ function Editor({ identity, project }: Props) {
     setNotice('')
     void submit(async () => {
       await projectRequest(identity, path + '/members/' + encodeURIComponent(member.account), {
-        method: 'DELETE', headers: { 'X-Expected-Accepted': String(member.accepted) },
+        method: 'DELETE', headers: {
+          'X-Expected-Accepted': String(member.accepted), 'X-Membership-Revision': member.membershipRevision,
+        },
       })
       setRemoving(undefined)
       setNotice(member.accepted ? '已移除成员' : '已撤回邀请')
@@ -188,7 +192,8 @@ function Editor({ identity, project }: Props) {
                 <span className="text-sm text-muted">{creator ? '创建者' : member.accepted ? '已加入' : '待接受'}</span>
                 {!creator && <Button size="sm" variant="link" disabled={pending}
                   aria-label={action + ' ' + member.account} onClick={() => setRemoving(member)}>{action}</Button>}
-                {removing?.account === member.account && removing.accepted === member.accepted && (
+                {removing?.account === member.account && removing.accepted === member.accepted &&
+                  removing.membershipRevision === member.membershipRevision && (
                   <div className="w-full rounded-lg bg-sidebar p-3">
                     <p>{member.accepted ? '移除后该成员将失去访问权限，项目共享版本会保留。' : '撤回后原邀请将失效。'}</p>
                     <div className="mt-2 flex justify-end gap-2">

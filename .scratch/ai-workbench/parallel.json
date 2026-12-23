@@ -35,6 +35,8 @@
         "frontend/src/features/settings/Membership.tsx",
         "src/main/java/local/workspace/delivery/PrivateProjects.java",
         "src/main/java/local/workspace/delivery/Workbench.java",
+        "src/main/resources/db/migration/V2__membership_revision.sql",
+        "tests/explicit-read-upgrade.spec.mjs",
         "tests/04-workbench.spec.mjs",
         ".scratch/ai-workbench/parallel.json"
       ],
@@ -67,6 +69,7 @@
     "frontend/src/app/Overview.tsx 由 03 挂接任务摘要，04 接入引导、邀请与成员入口。",
     "frontend/src/app/Shell.tsx 由 04 处理成员资格失效，05 接入独立身份弹窗及变更通知。",
     "src/main/java/local/workspace/delivery/Workbench.java 由 04 登记成员接口，05 单独登记 GitLab 接口。",
+    "frontend/src/transport/api.ts 中 04 仅声明项目成员关系版本字段，05 负责共用请求函数导出。",
     "frontend/vite.config.ts 由 05 统一接入三票开发代理。固定端口全套回归仅在集成工作树运行。"
   ]
 }
