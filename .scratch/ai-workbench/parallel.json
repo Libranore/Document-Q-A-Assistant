@@ -18,6 +18,7 @@
         "src/main/java/local/workspace/delivery/Workbench.java",
         "src/main/java/local/workspace/delivery/ProjectLibrary.java",
         "tests/06-workbench.spec.mjs",
+        "tests/private-projects.spec.mjs",
         "tests/redis-server.mjs"
       ],
       "resources": [
