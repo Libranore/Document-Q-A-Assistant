@@ -129,7 +129,7 @@ function Workspace(space: Space & { onExit: () => void }) {
             <LogOut size={18} />
           </Button>
         </header>
-        {library ? <Library key={current?.id ?? 'me'} {...space} /> : <Overview {...space} />}
+        {library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}
       </div>
     </div>
   )
@@ -142,7 +142,10 @@ export function Shell({ identity, onExit, onChange }: {
   const location = useLocation()
   const id = useMatch('/p/:id')?.params.id
   const firstVisit = useRef(true)
+  const library = useLibraryView()
   const result = useQuery({
+    // Personal sharing dialogs also depend on project membership.
+    ...(library ? { refetchInterval: 2000 } : {}),
     queryKey: [identity.generation, id ?? 'me', 'projects', location.key],
     queryFn: async ({ signal }) => {
       if (!firstVisit.current) {

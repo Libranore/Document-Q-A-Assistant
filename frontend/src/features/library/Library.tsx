@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { BookOpen, RefreshCw } from 'lucide-react'
 import { type Space } from '@/app/session'
@@ -103,14 +103,11 @@ function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps
 
 export function Library({ identity, current, joined }: Space) {
   const [notice, notify] = useState('')
-  const scope = { api: libraryApi(identity.generation), generation: identity.generation, project: current?.id }
-  const access = useQuery({
-    queryKey: [identity.generation, current?.id, 'library-access'],
-    refetchInterval: 2000,
-    queryFn: ({ signal }) => scope.api.read<unknown>(current ? 'projects/' + current.id + '/folders' : 'account-session', signal),
+  const client = useQueryClient()
+  const api = libraryApi(identity.generation, () => {
+    void client.invalidateQueries({ queryKey: [identity.generation, current?.id ?? 'me', 'projects'] })
   })
-  if (access.isError) return <main className="content" role="alert">{message(access.error)}
-    <Button variant="link" onClick={() => access.refetch()}>重新核对</Button></main>
+  const scope = { api, generation: identity.generation, project: current?.id }
   return (
     <main>
       <div className="content">
