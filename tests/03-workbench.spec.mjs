@@ -67,6 +67,9 @@ test('摘要只展示本人可独立核实的 MR，隐藏来源的变化不改�
   await page.request.post(gitlab+'/source-state?user=956&repo=21&mode=update');
   await post(page.request,root+'/sync');
   expect((await read(request)).factsRevision).toBe(partial.factsRevision);
+  // A successful resync with the same visible facts is not a revocation.
+  await post(request,root+'/sync');
+  expect((await read(request)).factsRevision).toBe(partial.factsRevision);
   await request.post(gitlab+'/source-state?user=957&repo=31&mode=revoke');
   expect((await read(request)).sections.evidence.items).toEqual([]);
 });

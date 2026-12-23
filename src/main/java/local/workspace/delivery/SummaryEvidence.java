@@ -45,7 +45,9 @@ class SummaryEvidence {
     // Only revalidate opaque handles for sources that were actually displayed.
     // A change in another repository must not invalidate a partial preview.
     private String accessKey(String project,String account,Link link) {
-        return EvidenceSearch.digest(sync.encode(List.of(project,account,link)));
+        // A normal sync rotates the read fence even if the connection and
+        // visible facts are unchanged. Keep that fence only on in-flight reads.
+        return EvidenceSearch.digest(sync.encode(List.of(project,account,link.id,link.path,link.connection,link.personal)));
     }
     void requireSources(String project,String account,List<String> shown) {
         if(shown.isEmpty()) return;
