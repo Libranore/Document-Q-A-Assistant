@@ -5,59 +5,24 @@
   },
   "tasks": [
     {
-      "id": "03",
-      "files": [
-        "frontend/src/app/Overview.tsx",
-        "frontend/src/app/TaskSummary.tsx",
-        "frontend/src/app/TaskSummary.test.tsx",
-        "frontend/src/transport/summary.ts",
-        "src/main/java/local/workspace/delivery/WorkbenchSummary.java",
-        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
-        "tests/workbench-summary.spec.mjs",
-        "tests/delivery-tasks.spec.mjs"
-      ],
-      "resources": [
-        "概览事实",
-        "交付只读查询",
-        "摘要抽屉"
-      ]
-    },
-    {
-      "id": "04",
+      "id": "06",
       "files": [
         "frontend/src/app/Shell.tsx",
-        "frontend/src/app/Onboarding.tsx",
-        "frontend/src/app/Members.tsx",
-        "frontend/src/app/Members.test.tsx",
-        "frontend/src/transport/members.ts",
-        "src/main/java/local/workspace/delivery/PrivateProjects.java",
-        "tests/workbench-members.spec.mjs",
-        "tests/private-projects.spec.mjs"
+        "frontend/src/features/library/Library.tsx",
+        "frontend/src/features/library/Library.test.tsx",
+        "frontend/src/features/library/ProjectDocuments.tsx",
+        "frontend/src/features/library/actions.tsx",
+        "frontend/src/features/library/api.ts",
+        "frontend/vite.config.ts",
+        "src/main/java/local/workspace/delivery/Workbench.java",
+        "src/main/java/local/workspace/delivery/ProjectLibrary.java",
+        "tests/06-workbench.spec.mjs",
+        "tests/redis-server.mjs"
       ],
       "resources": [
-        "成员准入",
-        "空间导航",
-        "工作台外壳入口"
-      ]
-    },
-    {
-      "id": "05",
-      "files": [
-        "frontend/src/app/GitLabIdentity.tsx",
-        "frontend/src/app/GitLabIdentity.test.tsx",
-        "frontend/src/transport/identity.ts",
-        "src/main/java/local/workspace/delivery/GitLabOAuth.java",
-        "src/main/java/local/workspace/delivery/PersonalAuthorization.java",
-        "src/main/java/local/workspace/delivery/MemberTokens.java",
-        "src/main/java/local/workspace/delivery/GitLabReadGuard.java",
-        "src/main/java/local/workspace/delivery/OAuthSettings.java",
-        "tests/workbench-identity.spec.mjs",
-        "tests/gitlab-oauth.spec.mjs"
-      ],
-      "resources": [
-        "个人授权",
-        "OAuth 回跳",
-        "GitLab 身份代次"
+        "资料版本",
+        "共享目录",
+        "资料导航与开发代理"
       ]
     }
   ]
