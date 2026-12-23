@@ -109,13 +109,13 @@ test('个人概览进入项目查看摘要不产生阅读，换绑中的旧响�
   expect(await stale.text()).not.toContain('team/');
 });
 
-test('另一设备解绑后，前台摘要自动移除旧来源',async({page,request})=>{
-  const {identity}=await fixture(page.request,954);
+for(const disconnect of [true,false]) test('另一设备'+(disconnect?'断开项目连接':'解绑')+'后，前台摘要自动移除旧来源',async({page,request})=>{
+  const {identity,root}=await fixture(page.request,disconnect?953:954);
   await post(request,'/api/account-session',{account:identity.account,password:'synthetic-only'});
   await page.goto('/workbench/');
   await page.getByRole('button',{name:'查看摘要'}).click();
   await expect(page.getByText('team/frontend !12')).toBeVisible();
-  expect((await request.delete('/api/gitlab')).ok()).toBe(true);
+  expect((await request.delete(disconnect?root+'/connection':'/api/gitlab')).ok()).toBe(true);
   await expect(page.getByText('team/frontend !12')).toHaveCount(0);
 });
 

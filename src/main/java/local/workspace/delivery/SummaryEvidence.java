@@ -42,6 +42,17 @@ class SummaryEvidence {
             project,account,sync.git.host);
     }
 
+    // Only revalidate opaque handles for sources that were actually displayed.
+    // A change in another repository must not invalidate a partial preview.
+    private String accessKey(String project,String account,Link link) {
+        return EvidenceSearch.digest(sync.encode(List.of(project,account,link)));
+    }
+    void requireSources(String project,String account,List<String> shown) {
+        if(shown.isEmpty()) return;
+        var current=links(project,account).stream().map(link->accessKey(project,account,link)).collect(Collectors.toSet());
+        if(!current.containsAll(shown)) throw new ResponseStatusException(CONFLICT);
+    }
+
     private List<MergeRequestId> selection(String project,String task) {
         return data.db.queryForObject("""
             select merge_requests,issue_repository_id,mr from delivery_task where project=? and id=?
@@ -84,7 +95,7 @@ class SummaryEvidence {
                 for(var merge:merges) {
                     if(ids.stream().noneMatch(p->p.matches(merge))) continue;
                     sources.add(new Source(repo.path(),merge.path("iid").asInt(),merge.path("sha").textValue(),
-                        merge.path("updated_at").textValue()));
+                        merge.path("updated_at").textValue(),accessKey(project,account,link)));
                     used.add(link);
                     if(!merge.path("sha").asText("").isBlank()) {
                         String status=merge.path("detailed_merge_status").asText();

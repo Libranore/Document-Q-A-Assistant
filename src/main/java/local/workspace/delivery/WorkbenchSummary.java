@@ -28,16 +28,18 @@ class WorkbenchSummary {
     record Item(String projectId,String taskId,String owner,Status state,String at,String reason,String nextAction) {}
     record Tasks(String coverage,long count,List<Item> items,String nextCursor) {}
     record Evidence(String coverage,List<Source> items) {}
-    record Source(String repository,int mr,String sha,String at) {}
+    record Source(String repository,int mr,String sha,String at,String accessKey) {}
     record Sections(Tasks tasks,Evidence evidence) {}
     record Result(String asOf,String factsRevision,Sections sections,String accessRevision) {}
     record Access(String accessRevision) {}
 
     // Used only by an open drawer. Never refresh GitLab or the report on a timer.
     @GetMapping("/projects/{project}/tasks/{task}/summary/access")
-    Access access(@PathVariable String project,@PathVariable String task,HttpServletRequest request) {
+    Access access(@PathVariable String project,@PathVariable String task,HttpServletRequest request,
+                  @RequestHeader(name="X-Preview-Sources",required=false) List<String> shown) {
         String account=Accounts.current(request);
         projects.require(project,account);
+        if(shown!=null) evidenceReader.requireSources(project,account,shown);
         return new Access(accessRevision(account,project,task));
     }
 

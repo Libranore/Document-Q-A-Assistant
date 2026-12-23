@@ -12,7 +12,7 @@ type Task = {
   projectId: string; taskId: string; owner: string; state: keyof typeof states
   at: string | null; reason: string; nextAction: string
 }
-type Evidence = { repository: string; mr: number; sha: string | null; at: string | null }
+type Evidence = { repository: string; mr: number; sha: string | null; at: string | null; accessKey: string }
 type Section<T> = { coverage: keyof typeof coverage; items: T[] }
 type Facts = {
   asOf: string; factsRevision: string; accessRevision: string | null
@@ -51,15 +51,18 @@ type Preview = { task: Task; generation: string; revision: string; projectName: 
 function Details({ task, generation, revision, projectName, setOpen }: Preview & { setOpen: (open: boolean) => void }) {
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
   const access = result.data?.accessRevision
+  const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
   const check = useQuery({
-    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access],
+    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access, sources],
     enabled: !!access,
     refetchInterval: 2000,
     queryFn: async ({ signal }) => {
       const path = '/api/workbench/projects/' + encodeURIComponent(task.projectId)
         + '/tasks/' + encodeURIComponent(task.taskId) + '/summary/access'
+      const headers = new Headers({ 'X-Session-Generation': generation })
+      if (sources) headers.set('X-Preview-Sources', sources)
       const response = await fetch(path, {
-        signal, headers: { 'X-Session-Generation': generation }, cache: 'no-store', redirect: 'error',
+        signal, headers, cache: 'no-store', redirect: 'error',
       })
       if (!response.ok) throw new RequestError(response.status)
       return (await response.json()).accessRevision === access
