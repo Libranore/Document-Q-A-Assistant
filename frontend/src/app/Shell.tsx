@@ -55,8 +55,8 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
             ? <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}><Files size={18} />项目资料与交付</a>
             : <a href={legacy('/')}><Files size={18} />个人资料</a>}
         </Button>
-        <Button asChild variant="ghost" className="nav-item">
-          <a href={legacy('/projects.html')}><Boxes size={18} />我的项目</a>
+        <Button variant="ghost" className="nav-item" onClick={() => go()}>
+          <Boxes size={18} />我的项目
         </Button>
         {!!recent.length && <p className="mb-2 mt-5 border-t px-3 pt-4 text-xs text-muted">最近项目</p>}
         {recent.map(p => (
@@ -139,6 +139,9 @@ export function Shell({ identity, onExit, onChange }: {
   const firstVisit = useRef(true)
   const result = useQuery({
     queryKey: [identity.generation, id ?? 'me', 'projects', location.key],
+    // Member removal can originate on another device. Never leave protected views
+    // mounted after a denied or failed check, even with a cached project list.
+    refetchInterval: 2000,
     queryFn: async ({ signal }) => {
       if (!firstVisit.current) {
         const latest = await checkIdentity(signal)
@@ -150,7 +153,11 @@ export function Shell({ identity, onExit, onChange }: {
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])
-  const stale = result.error instanceof RequestError && [401, 409].includes(result.error.status)
+  const previous = useRef(joined)
+  const removed = !!result.data && previous.current.some(p => !joined.some(current =>
+    current.id === p.id && current.membershipRevision === p.membershipRevision))
+  useEffect(() => { if (result.data) previous.current = joined }, [result.data, joined])
+  const stale = removed || result.error instanceof RequestError && [401, 409].includes(result.error.status)
   useEffect(() => { if (stale) onChange() }, [stale, onChange])
   if (result.isPending || stale) return <p role="status">正在读取项目…</p>
   if (result.isError) return <div role="alert">无法读取项目。<Button onClick={() => result.refetch()}>重试</Button></div>
