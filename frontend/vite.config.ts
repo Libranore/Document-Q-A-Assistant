@@ -27,6 +27,9 @@ export default defineConfig(({ command }) => ({
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const path = req.url ?? ''
+        if (/^\/workbench\/p\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?:\?|$)/i.test(path)) {
+          req.url = '/workbench/index.html'
+        }
         if (readCoverage.test(path) || writeCoverage.test(path)) {
           const local = '127.0.0.1:' + req.socket.localPort
           if (req.headers.host !== local || req.method !== (writeCoverage.test(path) ? 'POST' : 'GET') ||
@@ -37,9 +40,6 @@ export default defineConfig(({ command }) => ({
           if (req.headers.origin) req.headers.origin = backend
           next()
           return
-        }
-        if (/^\/workbench\/p\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?:\?|$)/i.test(path)) {
-          req.url = '/workbench/index.html'
         }
         if (path.startsWith('/api/')) {
           const origin = 'http://127.0.0.1:' + req.socket.localPort

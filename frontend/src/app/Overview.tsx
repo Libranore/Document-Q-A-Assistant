@@ -1,8 +1,8 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
-import { Repositories } from '@/features/repositories/Repositories'
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Landscape } from '@/ui/Landscape'
+import { Repositories } from '@/features/repositories/Repositories'
 import { Badge } from '@/ui/Brand'
 import { type Space, useWorkspace } from './session'
 
