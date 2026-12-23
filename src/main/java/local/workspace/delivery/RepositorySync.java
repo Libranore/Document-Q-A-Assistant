@@ -179,7 +179,8 @@ class RepositorySync {
     private void markUnavailable(String id,String account,Access access,boolean failed) {
         data.tx.executeWithoutResult(tx->{
             if(data.db.update("""
-                update delivery_repository_sync set healthy=false,sync_failed=? where project=? and account=? and instance=? and repository_id=? and generation=?
+                update delivery_repository_sync set healthy=false,sync_failed=(sync_failed or ?)
+                where project=? and account=? and instance=? and repository_id=? and generation=?
                 """,failed,id,account,git.host,access.id(),access.generation)==1 && access.primary)
                 data.db.update("update delivery_connection set healthy=false where project=? and account=?",id,account);
         });

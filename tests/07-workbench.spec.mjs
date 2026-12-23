@@ -101,6 +101,14 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
   await api.post(control(959,21,'fail'));
   await dialog.getByRole('button',{name:'立即同步'}).click();
   await expect(dialog.getByText('同步失败')).toBeVisible();
+  const offline='http://127.0.0.1:18173/offline?token=pat-959';
+  await api.post(offline);
+  try {
+    expect((await read(api,url)).repositories).toEqual([]);
+  } finally {
+    await api.delete(offline);
+  }
+  expect((await read(api,url)).repositories.find(r=>r.id==='21').failed).toBe(true);
   await api.delete(control(959,21,'fail'));
   await page.reload();
   await trigger.click();
