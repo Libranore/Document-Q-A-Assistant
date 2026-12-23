@@ -39,7 +39,7 @@ class ProjectRepositories {
     }
     // Read only the saved sync position after checking the viewer's current access.
     // Unlike the legacy listing, opening this view must never start a history scan.
-    record Position(String id,String path,boolean connected,String lastSuccess) {}
+    record Position(String id,String path,boolean connected,boolean failed,String lastSuccess) {}
     record Choice(String id,String path) {}
     record Coverage(String instance,String revision,boolean authorized,boolean legacy,boolean paused,
                     boolean partial,List<Position> repositories,List<Choice> choices) {}
@@ -59,14 +59,12 @@ class ProjectRepositories {
         projects.require(id,account);
         var state=sync.status(id,account);
         boolean authorized=state.gitlab()!=null && !state.expired();
-        var ids=sync.repositories(id);
-        var positions=new ArrayList<Position>();
+        var verified=new HashMap<Long,String>();
         if(!state.paused() && (authorized || state.legacyConnection())) {
-            for(long number:ids) {
+            for(long number:sync.repositories(id)) {
                 try {
                     var source=sync.verified(id,account,number);
-                    if(source!=null) positions.add(new Position(Long.toString(number),source.repository(),
-                        source.healthy(),source.lastSuccess()));
+                    if(source!=null) verified.put(number,source.repository());
                 } catch(ResponseStatusException e) {
                     if(!e.getStatusCode().is5xxServerError()) throw e;
                     // No name or timestamp when even the current permission cannot be checked.
@@ -78,10 +76,20 @@ class ProjectRepositories {
             for(var repo:candidates(sync.personal.current(account),null).values())
                 choices.add(new Choice(Long.toString(repo.id()),repo.path()));
         }
+        // A preceding repository can be detached or renamed while the next check is in flight.
+        // Re-read the live associations and per-account state together, without counting hidden sources.
+        var positions=data.db.query("""
+            select s.repository_id,r.path,s.healthy,s.sync_failed,s.last_success from delivery_repository_sync s
+            join delivery_repository r on r.project=s.project and r.instance=s.instance and r.repository_id=s.repository_id
+            join delivery_connection c on c.project=s.project and c.account=s.account
+            where s.project=? and s.account=? and s.instance=? and r.attached=true and c.paused=false
+            order by s.repository_id
+            """,(r,i)->new Position(r.getString(1),r.getString(2),r.getBoolean(3),r.getBoolean(4),r.getString(5)),
+            id,account,git.host).stream()
+            .filter(row->row.path().equals(verified.get(Long.valueOf(row.id())))).toList();
         if(choosing) projects.owner(id,account);
         else projects.require(id,account);
-        boolean partial=positions.size()<ids.size() || (state.associated() && ids.isEmpty()) ||
-            positions.stream().anyMatch(source->!source.connected());
+        boolean partial=positions.stream().anyMatch(source->!source.connected());
         return new Coverage(git.host,Long.toString(sync.personal.revision(account)),authorized,
             state.legacyConnection(),state.paused(),partial,positions,choices);
     }
@@ -148,11 +156,17 @@ class ProjectRepositories {
         return new Listing(visible,visible.size()<ids.size() || visible.stream().anyMatch(r->!r.connected));
     }
     record Detachment(String message,List<String> tasks) {}
+    // Serialize the final check with credential replacement before modifying project or sync rows.
+    private void lockAuthorization(HttpServletRequest request,String account) {
+        data.db.queryForObject("select gitlab_revision from delivery_account where account=? for update",Long.class,account);
+        GitLabReadGuard.requireCurrent(request,sync.personal,account);
+    }
     @DeleteMapping("/repositories/{number}")
     ResponseEntity<Detachment> detach(@PathVariable String id,@PathVariable long number,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
         return data.tx.execute(tx->{
+            lockAuthorization(request,account);
             Long original=data.db.queryForObject("select repository_id from delivery_project where id=? for update",Long.class,id);
             projects.owner(id,account);
             if(!sync.repositories(id).contains(number)) throw new ResponseStatusException(NOT_FOUND);
@@ -166,7 +180,7 @@ class ProjectRepositories {
                 update delivery_repository set attached=false,hook_secret=null where project=? and instance=? and repository_id=?
                 """,id,git.host,number);
             data.db.update("""
-                update delivery_repository_sync set healthy=false,generation=? where project=? and instance=? and repository_id=?
+                update delivery_repository_sync set healthy=false,sync_failed=false,generation=? where project=? and instance=? and repository_id=?
                 """,UUID.randomUUID().toString(),id,git.host,number);
             data.db.update("delete from delivery_repository_change where project=? and instance=? and repository_id=?",id,git.host,number);
             if(Objects.equals(original,number)) {
@@ -186,10 +200,11 @@ class ProjectRepositories {
         var token=sync.personal.current(account);
         var allowed=candidates(token,ids);
         if(!allowed.keySet().containsAll(ids)) throw new ResponseStatusException(FORBIDDEN);
-        return attach(id,account,token,ids.stream().map(allowed::get).toList());
+        return attach(request,id,account,token,ids.stream().map(allowed::get).toList());
     }
-    private Map<String,Object> attach(String id,String account,GitLab.Token token,List<Repository> selection) {
+    private Map<String,Object> attach(HttpServletRequest request,String id,String account,GitLab.Token token,List<Repository> selection) {
         return data.tx.execute(tx->{
+            lockAuthorization(request,account);
             var current=data.db.queryForMap("select repository,repository_id,gitlab_host,hook_secret from delivery_project where id=? for update",id);
             projects.owner(id,account);
             if(data.db.queryForList("""
@@ -249,7 +264,7 @@ class ProjectRepositories {
             var token=sync.personal.current(account);
             var candidate=candidates(token,null).values().stream().filter(r->repo.equals(r.path())).findFirst()
                 .orElseThrow(()->new ResponseStatusException(FORBIDDEN));
-            var response=attach(id,account,token,List.of(candidate));
+            var response=attach(request,id,account,token,List.of(candidate));
             response.put("repository",repo);
             return response;
         }

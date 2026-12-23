@@ -8,7 +8,7 @@ export type Coverage = {
   paused: boolean
   legacy: boolean
   partial: boolean
-  repositories: (Repository & { connected: boolean; lastSuccess: string | null })[]
+  repositories: (Repository & { connected: boolean; failed: boolean; lastSuccess: string | null })[]
   choices: Repository[]
 }
 export type Action = 'associate' | 'detach' | 'sync'

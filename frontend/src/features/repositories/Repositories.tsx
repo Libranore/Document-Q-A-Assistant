@@ -123,7 +123,7 @@ function Sources({ data, owner, choosing, choose, change }: SourceProps) {
   const [selected, setSelected] = useState<string[]>([])
   const [remove, setRemove] = useState<string>()
   const { authorized, legacy: limited, paused, partial, repositories, choices } = data
-  const failed = repositories.some(r => !r.connected && r.lastSuccess)
+  const failed = repositories.some(r => r.failed || (!r.connected && r.lastSuccess))
   return (
     <div className="mt-4">
       <div className="mb-3 break-all text-sm text-muted">{data.instance}</div>
@@ -168,7 +168,7 @@ function Sources({ data, owner, choosing, choose, change }: SourceProps) {
                 </Button>}
               </div>
               <div className="mt-1 text-sm text-muted">
-                {repo.connected ? '已同步' : repo.lastSuccess ? '同步失败' : '等待首次同步'}
+                {repo.connected ? '已同步' : repo.failed ? '同步失败' : repo.lastSuccess ? '待重新同步' : '等待首次同步'}
                 {repo.lastSuccess && <time dateTime={repo.lastSuccess}> · 最近成功 {new Date(repo.lastSuccess).toLocaleString('zh-CN')}</time>}
               </div>
               {remove === repo.id && <div className="mt-3 rounded-lg bg-tint p-3">

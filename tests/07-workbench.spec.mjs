@@ -1,5 +1,16 @@
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
+import {startApp,stop} from './runtime-app.mjs';
+
+// Keep periodic reconciliation outside the measurement of reads and explicit retries.
+test.use({baseURL:'http://127.0.0.1:18257'});
+let app;
+test.beforeAll(async({request})=>{
+  test.setTimeout(60000);
+  app=startApp(18257,18174,{DELIVERY_SYNC_PERIOD_MS:'600000'});
+  await expect.poll(async()=> (await request.get('/projects.html').catch(()=>null))?.status(),{timeout:45000}).toBe(200);
+});
+test.afterAll(async()=>{if(app) await stop(app)});
 
 const control=(user,repo,mode)=>'http://127.0.0.1:18173/source-state?user='+user+'&repo='+repo+'&mode='+mode;
 async function post(api,url,data={}) {
@@ -56,11 +67,13 @@ test('同步覆盖按本人核权，刷新不抓取，部分失败保留成功�
   for(const action of ['associate','detach'])
     expect((await request.post(url+'/'+action,{data:command(guest,'31')})).status()).toBe(403);
   await post(request,url+'/sync',command(guest));
-  expect((await read(request,url)).repositories[0].connected).toBe(true);
+  const guestResult=await read(request,url);
+  expect(guestResult.repositories[0].connected).toBe(true);
+  expect(guestResult.partial).toBe(false);
   await api.post(control(932,21,'fail'));
   await post(api,url+'/sync',command(view));
   const failed=await read(api,url);
-  expect(failed.repositories.find(r=>r.id==='21')).toMatchObject({connected:false,lastSuccess:last});
+  expect(failed.repositories.find(r=>r.id==='21')).toMatchObject({connected:false,failed:true,lastSuccess:last});
   expect(failed.partial).toBe(true);
   await api.delete(control(932,21,'fail'));
   await post(api,url+'/detach',command(view,'31'));
@@ -85,7 +98,13 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
   await dialog.getByRole('checkbox',{name:/team\/pay/}).check();
   await dialog.getByRole('button',{name:'确认关联'}).click();
   await expect(dialog.getByText('等待首次同步')).toHaveCount(2);
+  await api.post(control(959,21,'fail'));
   await dialog.getByRole('button',{name:'立即同步'}).click();
+  await expect(dialog.getByText('同步失败')).toBeVisible();
+  await api.delete(control(959,21,'fail'));
+  await page.reload();
+  await trigger.click();
+  await dialog.getByRole('button',{name:'重试同步'}).click({timeout:7000});
   await expect(dialog.getByText(/最近成功/)).toHaveCount(2);
   await page.screenshot({path:info.outputPath('coverage.png')});
   await api.post(control(959,'rename','update'));
@@ -106,4 +125,31 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
   await expect(dialog.getByText('确认解除')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
+});
+
+test('慢核权期间解绑不提交解除，复核第二仓时第一仓解除不回传旧名称',async({page})=>{
+  const api=page.request;
+  const {url}=await setup(api,958);
+  const view=await read(api,url);
+  await post(api,url+'/associate',command(view,'21','31'));
+  const barrier='http://127.0.0.1:18173/hold-repository?key=958/31';
+  async function overlap(send,change) {
+    await api.put(barrier);
+    const pending=send();
+    try {
+      await expect.poll(async()=> (await (await api.get(barrier)).json()).reading).toBe(true);
+      await change();
+    } finally {
+      await api.delete(barrier);
+    }
+    return pending;
+  }
+  const listing=await overlap(()=>api.get(url),()=>post(api,url+'/detach',command(view,'21')));
+  expect(listing.status()).toBe(200);
+  expect(JSON.stringify(await listing.json())).not.toContain('team/pay');
+  const detached=await overlap(()=>api.post(url+'/detach',{data:command(view,'31')}),
+    async()=>expect((await api.delete('/api/gitlab')).ok()).toBe(true));
+  expect(detached.status()).toBe(409);
+  await post(api,'/api/gitlab/token',{token:'pat-958'});
+  expect((await read(api,url)).repositories.map(r=>r.id)).toEqual(['31']);
 });
