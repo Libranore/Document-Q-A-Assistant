@@ -27,7 +27,7 @@ class DeliveryTasks {
     record SelectedMerge(long repositoryId,String repository,int mr) {
         MergeRequestId id() {return new MergeRequestId(repositoryId,mr);}
     }
-    record TaskInput(int issue,int mr,String environment,String sha,String configuration,int version,
+    record TaskInput(int issue,int mr,String environment,String sha,String configuration,JsonNode version,
                      Long issueRepositoryId,List<MergeRequestId> mergeRequests) {
         DraftScope selection(long issueSource,int ticket) {
             if(mergeRequests!=null && mr!=0) throw new ResponseStatusException(BAD_REQUEST);
@@ -77,7 +77,7 @@ class DeliveryTasks {
     record Transfer(String account) {}
     record Cancellation(String reason) {}
     enum Status { DRAFT, IN_PROGRESS, COMPLETED, CANCELLED }
-    record Start(int version) {}
+    record Start(JsonNode version) {}
     record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha,String cancellationReason,
                 Long issueRepositoryId,List<MergeRequestId> picks,int responsibilityVersion,Integer viewedRevision,String viewedBy,String viewedAt) {
         Reading reading(String account,boolean visible,Snapshot latest) {
@@ -92,9 +92,9 @@ class DeliveryTasks {
         boolean canCancel(String account,String projectCreator) {
             return status()==Status.IN_PROGRESS && (owner.equals(account) || projectCreator.equals(account));
         }
-        void requireDraft(String account,int version) {
+        void requireDraft(String account,JsonNode version) {
             if(!owner.equals(account)) throw new ResponseStatusException(FORBIDDEN);
-            if(status()!=Status.DRAFT || version!=draftVersion) throw new ResponseStatusException(CONFLICT);
+            if(status()!=Status.DRAFT || version==null || Confirmation.integer(version)!=draftVersion) throw new ResponseStatusException(CONFLICT);
         }
     }
     private static Status state(boolean completed,Integer version,String cancellationReason) {
@@ -297,7 +297,9 @@ class DeliveryTasks {
     }
     private Task task(String project,String id) {
         // An event-driven review can hold this row longer than H2's default two seconds.
-        String lock=data.postgres?"for update":"for update wait 15";
+        return loadTask(project,id,data.postgres?"for update":"for update wait 15");
+    }
+    private Task loadTask(String project,String id,String lock) {
         return data.db.query("select * from delivery_task where project=? and id=? "+lock,(r,i)->
             new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
                 r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha"),r.getString("cancellation_reason"),
@@ -346,11 +348,68 @@ class DeliveryTasks {
             return new RelatedMerges(sync,source,issue).discover(project,account);
         });
     }
+    record DraftSource(long id,String path) {}
+    record ScopeView(String id,String owner,Status status,Integer draftVersion,Long issueRepositoryId,
+                     Target target,List<SelectedMerge> mergeRequests,boolean repair,String sha) {}
+
+    record DraftSources(List<DraftSource> sources,boolean partial) {}
+    @GetMapping("/sources")
+    DraftSources sources(@PathVariable String project,HttpServletRequest request,HttpServletResponse response) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return runs.execute("draft-sources",response,()->{
+            var sources=new ArrayList<DraftSource>();
+            boolean partial=false;
+            for(long id:sync.repositories(project)) {
+                try {
+                    var access=sync.verified(project,account,id);
+                    if(access!=null) sources.add(new DraftSource(id,access.repository()));
+                } catch(ResponseStatusException error) {
+                    if(!error.getStatusCode().is5xxServerError()) throw error;
+                    partial=true;
+                }
+            }
+            projects.require(project,account);
+            return new DraftSources(sources,partial);
+        });
+    }
+
+    // Reading a scope must not refresh evidence, open a report or reveal inaccessible MR identifiers.
+    @GetMapping("/{id}/scope")
+    ScopeView scope(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
+        String account=Accounts.current(request);
+        projects.require(project,account);
+        return runs.execute("draft-scope",response,()->{
+            // Do not hold task or member locks while checking GitLab for the open editor.
+            var task=loadTask(project,id,"");
+            var access=sync.verified(project,account,task.issueRepositoryId);
+            if(access==null) throw new ResponseStatusException(NOT_FOUND);
+            var target=task.target.at(access.repository());
+            var issue=sync.git.optional(access.token(),issuePath(target));
+            if(issue.path("iid").asInt()!=target.issue()) throw new ResponseStatusException(NOT_FOUND);
+            var picks=target.mr()==0?task.picks:List.of(new MergeRequestId(access.id(),target.mr()));
+            var visible=readableMerges(project,account,picks);
+            boolean partial=visible.size()!=picks.size();
+            boolean repair=partial && task.status()==Status.DRAFT && task.owner.equals(account);
+            Target filtered=partial ? (repair ? new Target(target.repository(),target.issue(),0,
+                target.environment(),target.configuration()) : null) : target;
+            projects.require(project,account);
+            return new ScopeView(id,task.owner,task.status(),task.draftVersion,filtered==null?null:access.id(),
+                filtered,visible,repair,partial?null:task.sha);
+        });
+    }
+
+    private View checkedDraftWrite(HttpServletRequest request,String project,String account,View result) {
+        // The returned draft/report already locked accepted membership in report().
+        projects.require(project,account);
+        GitLabReadGuard.requireCurrent(request,sync.personal,account);
+        return result;
+    }
     @PostMapping("/drafts")
     View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return runs.execute("draft",response,()->data.tx.execute(tx->createDraft(project,account,input)));
+        return runs.execute("draft",response,()->data.tx.execute(tx->checkedDraftWrite(request,project,account,createDraft(project,account,input))));
     }
     @PostMapping("/{id}/copy")
     View copy(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
@@ -366,11 +425,11 @@ class DeliveryTasks {
             var picks=t.mr()==0?original.picks:List.of(new MergeRequestId(source.id(),t.mr()));
             var readable=readableMerges(project,account,picks).stream()
                 .map(SelectedMerge::id).toList();
-            return createDraft(project,account,new TaskInput(t.issue(),0,t.environment(),null,t.configuration(),0,source.id(),readable));
+            return checkedDraftWrite(request,project,account,createDraft(project,account,new TaskInput(t.issue(),0,t.environment(),null,t.configuration(),null,source.id(),readable)));
         }));
     }
     private View createDraft(String project,String account,TaskInput input) {
-        var access=sync.access(project,account,input.issueRepositoryId);
+        var access=sync.verified(project,account,input.issueRepositoryId);
         if(access==null) throw new ResponseStatusException(NOT_FOUND);
         var scope=input.selection(access.id(),input.issue);
         String id=UUID.randomUUID().toString();
@@ -389,7 +448,7 @@ class DeliveryTasks {
         return runs.execute("edit-draft",response,()->data.tx.execute(tx->{
             var task=task(project,id);
             task.requireDraft(account,input.version);
-            var access=sync.access(project,account,input.issueRepositoryId==null?task.issueRepositoryId:input.issueRepositoryId);
+            var access=sync.verified(project,account,input.issueRepositoryId==null?task.issueRepositoryId:input.issueRepositoryId);
             if(access==null) throw new ResponseStatusException(NOT_FOUND);
             if(task.needsMultiReport() && input.mergeRequests==null) throw new ResponseStatusException(CONFLICT);
             int ticket=input.issue==0?task.target.issue():input.issue;
@@ -399,7 +458,7 @@ class DeliveryTasks {
                     issue_repository_id=?,merge_requests=?,repository=?,ticket=? where id=?
                 """,scope.single,field(input.environment),field(input.configuration),input.sha,access.id(),sync.encode(scope.picks),access.repository(),ticket,id);
             event(id,"修改草稿",account,account);
-            return savedDraft(project,id,account);
+            return checkedDraftWrite(request,project,account,savedDraft(project,id,account));
         }));
     }
     @PostMapping("/{id}/start")
@@ -417,8 +476,8 @@ class DeliveryTasks {
             data.db.update("update delivery_task set draft_version=null where id=?",id);
             event(id,"开始核对",account,account);
             var started=report(project,task(project,id),account,true,draft.sha);
-            if(started.target==null) throw new ResponseStatusException(NOT_FOUND);
-            return started;
+            if(started.target==null || started.snapshots.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            return checkedDraftWrite(request,project,account,started);
         }));
     }
     @PostMapping View create(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
@@ -562,7 +621,8 @@ class DeliveryTasks {
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected) {
-        var access=sync.access(project,account,task.issueRepositoryId);
+        var access=task.status()==Status.DRAFT?sync.verified(project,account,task.issueRepositoryId):
+            sync.access(project,account,task.issueRepositoryId);
         var t=access==null?task.target:task.target.at(access.repository());
         var reader=new Reader(project,account,access,task.target.repository());
         var issue=reader.read(issuePath(t));
