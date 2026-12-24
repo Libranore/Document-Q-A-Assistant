@@ -17,7 +17,9 @@
         "src/main/java/local/workspace/delivery/Workbench.java",
         "tests/redis-server.mjs",
         "src/main/java/local/workspace/delivery/ApprovalHistory.java",
-        "tests/gitlab-server.mjs"
+        "tests/gitlab-server.mjs",
+        "tests/query-scope.spec.mjs",
+        "playwright.config.mjs"
       ],
       "id": "09",
       "resources": [
