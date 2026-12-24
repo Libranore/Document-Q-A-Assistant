@@ -92,20 +92,27 @@ class ProjectEvidence {
         return sources(project,account,Instant.now(),null,Selection.ALL);
     }
     Sources sources(String project,String account,Instant at,Reference pinned,Selection selection) {
+        return sources(project,account,at,pinned,selection,false);
+    }
+    // A workbench review reads project material only. Rechecking access must not initiate reconciliation.
+    Sources decisionSources(String project,String account,Instant at) {
+        return sources(project,account,at,null,Selection.ALL,true);
+    }
+    private Sources sources(String project,String account,Instant at,Reference pinned,Selection selection,boolean review) {
         projects.require(project,account);
         boolean includeLocal=selection.local;
         var docs=new ArrayList<Document>();
         if(includeLocal && (pinned==null || pinned.repository().equals("shared"))) docs.addAll(library.readable(project,at,pinned));
-        if(includeLocal && (pinned==null || pinned.repository().equals("personal"))) docs.addAll(library.personal(account,at,pinned));
+        if(!review && includeLocal && (pinned==null || pinned.repository().equals("personal"))) docs.addAll(library.personal(account,at,pinned));
         if(selection.ids!=null && selection.ids.isEmpty() || pinned!=null && local(pinned)) return new Sources(docs,false);
         var roots=new TreeSet<String>();
         var readable=new LinkedHashMap<String,Long>();
-        var associated=sync.associated(project,account);
+        var associated=review?sync.repositories(project):sync.associated(project,account);
         for(long number:associated) {
             if(!selection.includes(number)) continue;
             RepositorySync.Access access=null;
             try {
-                access=sync.access(project,account,number);
+                access=review?sync.verified(project,account,number):sync.access(project,account,number);
                 if(access==null || !access.healthy()) continue;
                 if(pinned!=null && !pinned.repository().isEmpty() &&
                     (pinned.repositoryId()!=null?pinned.repositoryId()!=number:!pinned.repository().equals(access.repository()))) continue;
@@ -113,7 +120,7 @@ class ProjectEvidence {
                 var remote=new ArrayList<Document>();
                 if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path(),access));
                 if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
-                var modules=sync.git.optionalList(access.token(),root+"/repository/tree").stream()
+                var modules=review?List.<String>of():sync.git.optionalList(access.token(),root+"/repository/tree").stream()
                     .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
                 var current=sync.verified(project,account,number);
                 if(current==null || !current.healthy() || !current.token().equals(access.token())) continue;
@@ -124,6 +131,15 @@ class ProjectEvidence {
                 if(e.getStatusCode()==NOT_FOUND) throw e;
                 if(access!=null) sync.unavailable(project,account,access);
             }
+        }
+        if(review) {
+            // An earlier repository may have been detached while a later one was being read.
+            var attached=sync.repositories(project);
+            readable.values().removeIf(number->!attached.contains(number));
+            if(sync.status(project,account).paused()) readable.clear();
+            docs.removeIf(doc->!local(doc.ref()) && !readable.containsKey(doc.ref().repository()));
+            // Derive the filter from visible versions at the requested time, not the current repository tree.
+            roots.clear();
         }
         int expected=selection.ids==null?associated.size():selection.ids.size();
         return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,readable.size()<expected);

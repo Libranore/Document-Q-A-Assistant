@@ -102,6 +102,51 @@ class ProjectSearch {
         var visible=evidence.businesses(id,evidence.searchable(id,account));
         return projects.require(id,account).creator().equals(account)?visible:visible.stream().filter(b->!b.excluded()).toList();
     }
+    record ReviewEntry(String category,Reference ref,String text,String status,String business,String url,
+                       String actor,java.time.Instant observed,String rules) {}
+    record DecisionReview(List<String> businesses,List<ReviewEntry> entries) {}
+
+    @GetMapping("/decision-review")
+    DecisionReview review(@PathVariable String id,@RequestParam(required=false) String business,
+                          @RequestParam(required=false) String asOf,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(business!=null && business.length()>120) throw new ResponseStatusException(BAD_REQUEST);
+        var sources=evidence.decisionSources(id,account,ProjectQuestions.cutoff(asOf));
+        var businesses=evidence.businesses(id,sources).stream().filter(b->!b.excluded())
+            .map(ProjectEvidence.Business::name).distinct().sorted().toList();
+        var entries=new ArrayList<ReviewEntry>();
+        var notes=new HashSet<String>();
+        var scope=new ProjectEvidence.Scope("",null,null,business);
+        for(var doc:evidence.scoped(id,sources,scope)) {
+            var ref=doc.ref();
+            boolean merge=ref.kind()==SourceKind.MERGE_REQUEST;
+            var state=merge?documentStatus(doc.reviews()):null;
+            boolean approved=state!=null && Set.of("approved","rules_met").contains(state.action());
+            String text=doc.text();
+            if(business!=null && !business.isBlank()) {
+                text=doc.context().ranges().stream().filter(range->doc.context().accepts(range.start()))
+                    .map(range->doc.text().substring(range.start(),range.end()))
+                    .collect(java.util.stream.Collectors.joining("\n"));
+            }
+            String label=business==null || business.isBlank()?businessLabel(doc):business;
+            String status=merge?(state==null?"未确认整体批准":label(state)):
+                ref.kind()==SourceKind.ISSUE?"需求版本":"项目资料";
+            entries.add(new ReviewEntry(!merge?"original":approved?"approved":"proposal",ref,text,status,label,
+                doc.fileUrl(),state==null?"":state.actor(),state==null?null:state.at(),state==null?"":state.rules()));
+            // Discussion and suggestions remain separate even on an approved revision.
+            for(var event:doc.reviews()) {
+                if(!Set.of("discussion","suggestion").contains(event.action())) continue;
+                String url=doc.mrUrl()+"#note_"+event.note();
+                if(notes.add(url)) entries.add(new ReviewEntry("proposal",ref.notice(event.note()),event.rules(),
+                    event.action().equals("discussion")?"讨论意见":"修改建议",label,url,event.actor(),event.at(),""));
+            }
+        }
+        projects.require(id,account);
+        entries.sort(Comparator.comparing((ReviewEntry e)->e.ref().at()).reversed()
+            .thenComparing(e->e.ref().repository()).thenComparing(e->e.ref().path()).thenComparing(e->e.ref().blob()));
+        return new DecisionReview(businesses,entries);
+    }
+
     record Decision(Document document,String status,String business) {}
     @GetMapping("/decisions")
     List<Decision> decisions(@PathVariable String id,@RequestParam(required=false) String business,HttpServletRequest request) {
