@@ -4,7 +4,7 @@ import { ArrowLeft, FilePenLine, Plus } from 'lucide-react'
 import { RequestError, type Identity, type Project } from '@/transport/api'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { Button } from '@/ui/button'
-import { draftApi, type Command, type Task } from './api'
+import { draftApi, type Command, type Scope, type Task } from './api'
 import { Editor } from './Editor'
 
 type Props = { identity: Identity; project: Project }
@@ -29,7 +29,7 @@ function Panel({ identity, project }: Props) {
   const api = draftApi(project.id, identity.generation)
   const [selected, select] = useState<string>()
   const [epoch, reload] = useState(0)
-  const [notice, notify] = useState('')
+  const [feedback, notify] = useState<{ message: string; result?: Pick<Scope, 'status' | 'draftVersion'> }>()
   const [pending, setPending] = useState(false)
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
@@ -57,8 +57,12 @@ function Panel({ identity, project }: Props) {
   })
   const current = query.data && 'sources' in query.data ? query.data : undefined
   const task = current?.task
-  function open(id?: string, message = '') {
-    notify(message)
+  const result = feedback?.result
+  const notice = !result || (task?.status === result.status && task.draftVersion === result.draftVersion)
+    ? feedback?.message : undefined
+
+  function open(id?: string, message = '', updated?: Scope) {
+    notify({ message, result: updated && { status: updated.status, draftVersion: updated.draftVersion } })
     select(id)
     reload(n => n + 1)
   }
@@ -68,12 +72,12 @@ function Panel({ identity, project }: Props) {
     const abort = new AbortController()
     controller.current = abort
     setPending(true)
-    notify('')
+    notify(undefined)
     try {
       const updated = await api.submit(command, task, abort.signal)
       if (abort.signal.aborted) return
       open(updated.id, command.action === 'copy' ? '已复制可读范围，请核对是否需要补充 MR。'
-        : command.action === 'save' ? '已保存草稿。' : '已开始核对。')
+        : command.action === 'save' ? '已保存草稿。' : '已开始核对。', updated)
     } catch (error) {
       if (abort.signal.aborted) return
       const status = error instanceof RequestError ? error.status : 0

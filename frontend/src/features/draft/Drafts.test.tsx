@@ -54,6 +54,29 @@ test('原 MR 不可读，保留可读需求，保存修正前禁止开始', asyn
   expect(screen.getByText('确认开始核对')).toBeEnabled()
 })
 
+test('保存后其他标签开始核对，锁定清单清除原草稿提示', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  let current = draft
+  let locked = false
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/tasks')) return Response.json([draft])
+    if (url.endsWith('/sources')) return Response.json({ sources: [{ id: 21, path: 'order' }], partial: false })
+    if (init.method === 'PUT') current = { ...draft, draftVersion: 2 }
+    return Response.json(locked ? { ...current, status: 'IN_PROGRESS', draftVersion: null } : current)
+  })
+  const user = open()
+  await user.click(screen.getByText('交付草稿'))
+  await user.click(await screen.findByRole('button', { name: /draft-1/ }))
+  await user.type(await screen.findByLabelText('配置'), '-2')
+  await user.click(screen.getByText('保存草稿'))
+  expect(await screen.findByText(/草稿 v2/)).toBeVisible()
+  expect(screen.getByText('已保存草稿。')).toBeVisible()
+  locked = true
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(await screen.findByText(/清单已锁定/)).toBeVisible()
+  expect(screen.queryByText('已保存草稿。')).toBeNull()
+})
+
 test('旧版本开始冲突后重新获取范围，已锁定记录只允许复制', async () => {
   let started = false
   let submissions = 0
