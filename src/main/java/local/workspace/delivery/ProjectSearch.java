@@ -104,14 +104,14 @@ class ProjectSearch {
     }
     record ReviewEntry(String category,Reference ref,String text,String status,String business,String url,
                        String actor,java.time.Instant observed,String rules) {}
-    record DecisionReview(List<String> businesses,List<ReviewEntry> entries) {}
+    record DecisionReview(List<String> businesses,List<ReviewEntry> entries,boolean partial) {}
 
     @GetMapping("/decision-review")
     DecisionReview review(@PathVariable String id,@RequestParam(required=false) String business,
                           @RequestParam(required=false) String asOf,HttpServletRequest request) {
         String account=Accounts.current(request);
         if(business!=null && business.length()>120) throw new ResponseStatusException(BAD_REQUEST);
-        var sources=evidence.decisionSources(id,account,ProjectQuestions.cutoff(asOf));
+        var sources=evidence.decisionSources(id,account,asOf);
         var businesses=evidence.businesses(id,sources).stream().filter(b->!b.excluded())
             .map(ProjectEvidence.Business::name).distinct().sorted().toList();
         var entries=new ArrayList<ReviewEntry>();
@@ -144,7 +144,7 @@ class ProjectSearch {
         projects.require(id,account);
         entries.sort(Comparator.comparing((ReviewEntry e)->e.ref().at()).reversed()
             .thenComparing(e->e.ref().repository()).thenComparing(e->e.ref().path()).thenComparing(e->e.ref().blob()));
-        return new DecisionReview(businesses,entries);
+        return new DecisionReview(businesses,entries,sources.partial());
     }
 
     record Decision(Document document,String status,String business) {}

@@ -92,13 +92,25 @@ class ProjectEvidence {
         return sources(project,account,Instant.now(),null,Selection.ALL);
     }
     Sources sources(String project,String account,Instant at,Reference pinned,Selection selection) {
-        return sources(project,account,at,pinned,selection,false);
+        return sources(project,account,at,pinned,selection,ReadMode.STANDARD);
     }
     // A workbench review reads project material only. Rechecking access must not initiate reconciliation.
-    Sources decisionSources(String project,String account,Instant at) {
-        return sources(project,account,at,null,Selection.ALL,true);
+    private String connectionGeneration(String project,String account) {
+        return library.data.db.queryForList("""
+            select generation from delivery_connection where project=? and account=? and paused=false
+            """,String.class,project,account).stream().findFirst().orElse(null);
     }
-    private Sources sources(String project,String account,Instant at,Reference pinned,Selection selection,boolean review) {
+    private enum ReadMode { STANDARD, CURRENT, HISTORICAL }
+    Sources decisionSources(String project,String account,String asOf) {
+        var now=Instant.now();
+        var at=ProjectQuestions.cutoff(asOf);
+        return sources(project,account,at,null,Selection.ALL,at.isBefore(now)?ReadMode.HISTORICAL:ReadMode.CURRENT);
+    }
+    private Sources sources(String project,String account,Instant at,Reference pinned,Selection selection,ReadMode mode) {
+        boolean review=mode!=ReadMode.STANDARD;
+        boolean incomplete=false;
+        String generation=null;
+        var verified=new HashMap<Long,RepositorySync.Access>();
         projects.require(project,account);
         boolean includeLocal=selection.local;
         var docs=new ArrayList<Document>();
@@ -113,36 +125,55 @@ class ProjectEvidence {
             RepositorySync.Access access=null;
             try {
                 access=review?sync.verified(project,account,number):sync.access(project,account,number);
-                if(access==null || !access.healthy()) continue;
+                if(access==null) continue;
+                if(!access.healthy()) { incomplete=true; continue; }
+                if(review && generation==null) generation=connectionGeneration(project,account);
                 if(pinned!=null && !pinned.repository().isEmpty() &&
                     (pinned.repositoryId()!=null?pinned.repositoryId()!=number:!pinned.repository().equals(access.repository()))) continue;
                 String root=GitLab.project(access.repository());
                 var remote=new ArrayList<Document>();
-                if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path(),access));
+                if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path(),access,mode==ReadMode.CURRENT));
                 if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
                 var modules=review?List.<String>of():sync.git.optionalList(access.token(),root+"/repository/tree").stream()
                     .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
                 var current=sync.verified(project,account,number);
                 if(current==null || !current.healthy() || !current.token().equals(access.token())) continue;
+                if(review) verified.put(number,current);
                 docs.addAll(remote);
                 roots.addAll(modules);
                 readable.put(access.repository(),number);
             } catch(ResponseStatusException e) {
                 if(e.getStatusCode()==NOT_FOUND) throw e;
-                if(access!=null) sync.unavailable(project,account,access);
+                if(access!=null) {
+                    incomplete=true;
+                    sync.unavailable(project,account,access);
+                }
             }
         }
         if(review) {
             // An earlier repository may have been detached while a later one was being read.
+            for(var entry:verified.entrySet()) {
+                var original=entry.getValue();
+                try {
+                    var current=sync.verified(project,account,entry.getKey());
+                    if(current!=null && current.healthy() && current.token().equals(original.token()) &&
+                        current.repository().equals(original.repository())) continue;
+                    if(current!=null) incomplete=true;
+                } catch(ResponseStatusException e) {
+                    if(e.getStatusCode()==NOT_FOUND) throw e;
+                    incomplete=true;
+                }
+                readable.remove(original.repository());
+            }
             var attached=sync.repositories(project);
             readable.values().removeIf(number->!attached.contains(number));
-            if(sync.status(project,account).paused()) readable.clear();
+            if(generation==null || !generation.equals(connectionGeneration(project,account))) readable.clear();
             docs.removeIf(doc->!local(doc.ref()) && !readable.containsKey(doc.ref().repository()));
             // Derive the filter from visible versions at the requested time, not the current repository tree.
             roots.clear();
         }
         int expected=selection.ids==null?associated.size():selection.ids.size();
-        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,readable.size()<expected);
+        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,review?incomplete:readable.size()<expected);
     }
     List<Business> businesses(String project,Sources sources) {
         var modules=new TreeSet<String>(sources.roots);
