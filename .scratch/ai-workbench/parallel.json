@@ -15,7 +15,9 @@
         "frontend/src/app/Overview.tsx",
         "frontend/vite.config.ts",
         "src/main/java/local/workspace/delivery/Workbench.java",
-        "tests/redis-server.mjs"
+        "tests/redis-server.mjs",
+        "src/main/java/local/workspace/delivery/ApprovalHistory.java",
+        "tests/gitlab-server.mjs"
       ],
       "id": "09",
       "resources": [
