@@ -45,7 +45,8 @@
         "src/main/java/local/workspace/delivery/DeliveryTasks.java",
         "src/main/java/local/workspace/delivery/WorkbenchReport.java",
         "src/main/java/local/workspace/delivery/WorkbenchSummary.java",
-        "tests/11-workbench.spec.mjs"
+        "tests/11-workbench.spec.mjs",
+        "src/main/java/local/workspace/delivery/GitLabReadGuard.java"
       ]
     }
   ]
