@@ -131,3 +131,58 @@ test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝�
   await page.keyboard.press('Escape')
   await expect(trigger).toBeFocused()
 })
+
+test('逐仓读取期间解除关联或暂停项目连接，不返回旧路径或 MR', async ({ page }) => {
+  const { api, root, tasks } = await setup(page, 958)
+  const draft = await post(api, tasks + '/drafts', { ...ticket, mergeRequests: [picks[1], picks[0]] })
+  const scope = tasks + '/' + draft.id + '/scope'
+  const gate = git + '/hold-repository?key=958/31'
+  async function interrupt(read, change) {
+    expect((await api.put(gate)).ok()).toBe(true)
+    const pending = read()
+    try {
+      await expect.poll(async () => (await (await api.get(gate)).json()).reading).toBe(true)
+      await change()
+    } finally {
+      await api.delete(gate)
+    }
+    return pending
+  }
+  const detach = async () => expect((await api.delete(root + '/repositories/21')).status()).toBe(200)
+  const attach = () => post(api, root + '/repositories', { repositoryIds: [21] })
+  const sources = await interrupt(() => api.get(tasks + '/sources'), detach)
+  expect(sources.status()).toBe(200)
+  expect((await sources.json()).sources.map(source => source.id)).toEqual([31, 32])
+  expect(await sources.text()).not.toContain('team/pay')
+  await attach()
+  const hidden = await interrupt(() => api.get(scope), detach)
+  expect(hidden.status()).toBe(200)
+  expect(await hidden.json()).toMatchObject({ repair: true, target: { issue: 12 }, mergeRequests: [picks[0]] })
+  expect(await hidden.text()).not.toContain('team/pay')
+  await attach()
+  const detached = await interrupt(() => api.put(tasks + '/' + draft.id + '/draft', {
+    data: { ...ticket, version: 1, mergeRequests: [picks[1], picks[0]] },
+  }), detach)
+  expect([404, 409]).toContain(detached.status())
+  expect((await (await api.get(scope)).json()).draftVersion).toBe(1)
+  await attach()
+  const paused = await interrupt(() => api.get(scope), async () => {
+    expect((await api.delete(root + '/connection')).status()).toBe(200)
+  })
+  expect([404, 409]).toContain(paused.status())
+  expect(await paused.text()).not.toMatch(/team\/(pay|docs|frontend)/)
+})
+
+test('需求、仓库和 MR 的小数编号不能截断后写入草稿', async ({ page }) => {
+  const { api, tasks } = await setup(page, 959)
+  for (const invalid of [
+    { issue: 12.5 }, { issueRepositoryId: 32.5 },
+    { mergeRequests: [{ repositoryId: 31.5, mr: 12 }] },
+    { mergeRequests: [{ repositoryId: 31, mr: 12.5 }] },
+    { mr: 12.5, mergeRequests: null },
+  ]) {
+    const response = await api.post(tasks + '/drafts', { data: { ...ticket, ...invalid } })
+    expect(response.status()).toBe(400)
+  }
+  expect(await (await api.get(tasks)).json()).toEqual([])
+})
