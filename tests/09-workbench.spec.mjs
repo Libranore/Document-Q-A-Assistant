@@ -127,6 +127,11 @@ test('当前规则撤销不继承旧批准，慢核权期间撤销前仓只保�
   expect.soft(result.entries.some(e => e.ref.repository === 'team/pay')).toBe(false);
   expect(result.entries.some(e => e.ref.repository === 'team/frontend')).toBe(true);
   await request.delete(control(21, 'revoke'));
+  await request.post(control('metadata-offline-21', 'update'));
+  const unavailable = await read();
+  expect(unavailable.entries.some(e => e.ref.repository === 'team/frontend')).toBe(true);
+  expect(unavailable.partial).toBe(true);
+  await request.delete(control('metadata-offline-21', 'update'));
   await request.post(control(21, 'fail'));
   await post(request, root + '/sync');
   const failed = await read();

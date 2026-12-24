@@ -158,6 +158,7 @@ createServer(async(req,res)=>{
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
+    if(!path && updates.has(userId+'/metadata-offline-'+id)) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
     if(path==='/repository/tree' && heldRepositories.has(key)) {
       readingRepositories.add(key);
