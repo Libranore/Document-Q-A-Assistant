@@ -144,10 +144,8 @@ class ProjectEvidence {
                 readable.put(access.repository(),number);
             } catch(ResponseStatusException e) {
                 if(e.getStatusCode()==NOT_FOUND) throw e;
-                if(access!=null) {
-                    incomplete=true;
-                    sync.unavailable(project,account,access);
-                }
+                if(e.getStatusCode().is5xxServerError()) incomplete=true;
+                if(access!=null) sync.unavailable(project,account,access);
             }
         }
         if(review) {
