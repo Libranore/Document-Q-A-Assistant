@@ -2,30 +2,50 @@
   "accepted": {
     "01": "collaboration.md#b01 与 issues/01-entry.md，45a79d0，2026-12-22 项目负责人验收通过。助手登录、入口兼容、空间隔离、主题与键盘 4 项通过。",
     "02": "collaboration.md#b01 与 issues/02-explicit-read.md，45a79d0，2026-12-22 项目负责人验收通过。显式阅读、旧客户端、迁移回退与事务 4 项通过。",
-    "05": "issues/05-identity.md 与 PR #3，cad208491d2e21e5ef162c0826767d05dbcb805d，2026-12-23 项目负责人在本次会话明确回复人工验收通过，覆盖个人授权、失效清理与安全回跳。"
+    "05": "issues/05-identity.md 与 PR #3，cad208491d2e21e5ef162c0826767d05dbcb805d，2026-12-23 项目负责人在本次会话明确回复人工验收通过，覆盖个人授权、失效清理与安全回跳。",
+    "03": "PR #1 dd75526，2026-12-24 项目负责人确认 03 人工验收通过，首页只读摘要，直接前置 01。",
+    "06": "PR #4 2f47a70，2026-12-24 项目负责人确认 06 人工验收通过，资料版本与指定版共享，直接前置 01。"
   },
   "tasks": [
     {
+      "id": "08",
       "resources": [
-        "仓库同步",
-        "个人授权",
-        "项目概览仓库入口",
-        "同步状态增量字段与验权并发替身"
+        "会话入口",
+        "引用读取",
+        "协调者串行负责两票的 Vite 代理及 Workbench 会话拦截配置"
       ],
-      "id": "07",
       "files": [
-        "frontend/src/app/Overview.tsx",
-        "frontend/src/features/repositories/Repositories.tsx",
-        "frontend/src/features/repositories/Repositories.test.tsx",
-        "frontend/src/features/repositories/api.ts",
+        "frontend/src/app/Shell.tsx",
         "frontend/vite.config.ts",
+        "frontend/src/features/history/History.tsx",
+        "frontend/src/features/history/History.test.tsx",
+        "frontend/src/features/history/api.ts",
+        "frontend/src/features/history/Personal.tsx",
+        "frontend/src/features/history/Project.tsx",
+        "frontend/src/features/history/Project.test.tsx",
+        "src/main/java/local/workspace/Conversations.java",
+        "src/main/java/local/workspace/ManualQuestions.java",
         "src/main/java/local/workspace/delivery/Workbench.java",
-        "src/main/java/local/workspace/delivery/ProjectRepositories.java",
-        "tests/07-workbench.spec.mjs",
-        "tests/redis-server.mjs",
-        "src/main/resources/delivery/schema.sql",
-        "src/main/java/local/workspace/delivery/RepositorySync.java",
-        "tests/gitlab-server.mjs"
+        "src/main/java/local/workspace/delivery/ProjectQuestions.java",
+        "tests/08-workbench.spec.mjs"
+      ]
+    },
+    {
+      "id": "11",
+      "resources": [
+        "交付读取",
+        "阅读记录",
+        "任务摘要打开报告入口"
+      ],
+      "files": [
+        "frontend/src/features/work/TaskSummary.tsx",
+        "frontend/src/features/work/Report.tsx",
+        "frontend/src/features/work/Report.test.tsx",
+        "frontend/src/features/work/reportApi.ts",
+        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+        "src/main/java/local/workspace/delivery/WorkbenchReport.java",
+        "src/main/java/local/workspace/delivery/WorkbenchSummary.java",
+        "tests/11-workbench.spec.mjs"
       ]
     }
   ]
