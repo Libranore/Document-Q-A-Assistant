@@ -5,26 +5,33 @@
   },
   "tasks": [
     {
-      "id": "06",
       "files": [
-        "frontend/src/app/Shell.tsx",
-        "frontend/src/features/library/Library.tsx",
-        "frontend/src/features/library/Reader.tsx",
-        "frontend/src/features/library/Library.test.tsx",
-        "frontend/src/features/library/ProjectDocuments.tsx",
-        "frontend/src/features/library/actions.tsx",
-        "frontend/src/features/library/api.ts",
-        "frontend/vite.config.ts",
-        "src/main/java/local/workspace/delivery/Workbench.java",
-        "src/main/java/local/workspace/delivery/ProjectLibrary.java",
-        "tests/06-workbench.spec.mjs",
-        "tests/private-projects.spec.mjs",
-        "tests/redis-server.mjs"
+        "frontend/src/features/decisions/Decisions.tsx",
+        "frontend/src/features/decisions/Decisions.test.tsx",
+        "frontend/src/features/decisions/api.ts",
+        "src/main/java/local/workspace/delivery/ProjectSearch.java",
+        "src/main/java/local/workspace/delivery/ProjectEvidence.java",
+        "tests/09-workbench.spec.mjs"
       ],
+      "id": "09",
       "resources": [
-        "资料版本",
-        "共享目录",
-        "资料导航与开发代理"
+        "决定查证",
+        "需求版本"
+      ]
+    },
+    {
+      "files": [
+        "frontend/src/features/draft/Drafts.tsx",
+        "frontend/src/features/draft/Drafts.test.tsx",
+        "frontend/src/features/draft/api.ts",
+        "frontend/src/features/draft/Editor.tsx",
+        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+        "tests/10-workbench.spec.mjs"
+      ],
+      "id": "10",
+      "resources": [
+        "交付命令",
+        "草稿版本"
       ]
     }
   ]
