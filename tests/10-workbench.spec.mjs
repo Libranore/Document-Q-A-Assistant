@@ -112,6 +112,7 @@ test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝�
   expect((await edit(2)).status()).toBe(409)
   await expect(panel).toContainText('已锁定', { timeout: 15000 })
   await expect(button(panel, '添加 MR')).toHaveCount(0)
+  await expect(panel).not.toContainText('已保存草稿。')
   await page.screenshot({ path: info.outputPath('locked.png') })
   await post(api, git + '/integration?user=956', [{
     scenario: locked.snapshots[0].items[1].scenario, environment: 'production', configuration: 'blue',
