@@ -11,12 +11,17 @@
         "frontend/src/features/decisions/api.ts",
         "src/main/java/local/workspace/delivery/ProjectSearch.java",
         "src/main/java/local/workspace/delivery/ProjectEvidence.java",
-        "tests/09-workbench.spec.mjs"
+        "tests/09-workbench.spec.mjs",
+        "frontend/src/app/Overview.tsx",
+        "frontend/vite.config.ts",
+        "src/main/java/local/workspace/delivery/Workbench.java",
+        "tests/redis-server.mjs"
       ],
       "id": "09",
       "resources": [
         "决定查证",
-        "需求版本"
+        "需求版本",
+        "协调者串行维护 09、10 共享入口、代理、会话与测试启动配置"
       ]
     },
     {
