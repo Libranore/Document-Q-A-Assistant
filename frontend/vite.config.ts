@@ -3,6 +3,13 @@ import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
+const taskId = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+const tasks = '^/api/projects/' + taskId + '/tasks'
+const draftRoutes = [
+  { method: 'GET', path: new RegExp(tasks + '(?:/sources|/' + taskId + '/scope)?$') },
+  { method: 'POST', path: new RegExp(tasks + '/(?:drafts|' + taskId + '/(?:start|copy))$') },
+  { method: 'PUT', path: new RegExp(tasks + '/' + taskId + '/draft$') },
+]
 const port = Number(process.env.WORKBENCH_BACKEND_PORT ?? 8088)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('WORKBENCH_BACKEND_PORT 无效')
 const backend = 'http://127.0.0.1:' + port
@@ -25,6 +32,12 @@ export default defineConfig(({ command }) => ({
   define: { 'import.meta.env.LEGACY_ORIGIN': JSON.stringify(command === 'serve' ? backend : '') },
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   plugins: [react(), tailwindcss(), {
+    name: 'draft-routes',
+    config() {
+      return { server: { proxy: Object.fromEntries(draftRoutes.map(({ path }) =>
+        [path.source, { target: backend, changeOrigin: true }])) } }
+    },
+  }, {
     name: 'workbench-routes',
     config() {
       const proxy = Object.fromEntries(libraryRoutes.map(({ pattern }) =>
@@ -51,7 +64,8 @@ export default defineConfig(({ command }) => ({
         }
         if (path.startsWith('/api/')) {
           const origin = 'http://127.0.0.1:' + req.socket.localPort
-          const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE'] : ['GET']
+          const draft = draftRoutes.find(route => route.path.test(path))
+          const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE'] : [draft?.method ?? 'GET']
           if (req.headers.host !== origin.slice(7) || !allowed.includes(req.method ?? '') ||
               (req.method !== 'GET' || req.headers.origin) && req.headers.origin !== origin) {
             res.writeHead(403).end()

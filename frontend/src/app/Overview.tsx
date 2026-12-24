@@ -1,5 +1,6 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
 import { legacy } from '@/transport/api'
+import { Drafts } from '@/features/draft/Drafts'
 import { Button } from '@/ui/button'
 import { Landscape } from '@/ui/Landscape'
 import { Badge } from '@/ui/Brand'
@@ -72,6 +73,7 @@ export function Overview(space: Space) {
                   打开项目资料与交付任务 <ArrowUpRight size={16} />
                 </a>
               </Button>
+              <div><Drafts identity={identity} project={current} /></div>
             </section>
             <section>
               <div className="section-head"><Boxes size={18} /><h2>我的项目</h2></div>
