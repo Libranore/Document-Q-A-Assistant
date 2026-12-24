@@ -73,6 +73,9 @@ class ApprovalHistory {
     static String label(Review review) { return LABELS.get(review.action()); }
     static boolean overall(Review r) {return Set.of("approved","unapproved","rules_pending","rules_met").contains(r.action());}
     List<Document> documents(String id,String account,Instant cutoff,String path,Access access) {
+        return documents(id,account,cutoff,path,access,false);
+    }
+    List<Document> documents(String id,String account,Instant cutoff,String path,Access access,boolean currentReview) {
         var stored=sync.history(id,account,access);
         var candidates=stored.versions().stream().filter(v->!v.at().isAfter(cutoff) && (path==null || v.path().equals(path))).toList();
         var events=new ArrayList<>(stored.reviews());
@@ -105,7 +108,14 @@ class ApprovalHistory {
                     if(!note.path("system").asBoolean() || !note.path("author").path("username").asText().equals(event.actor())) continue;
                 } else {
                     String source=mr+(event.action().startsWith("rules_")?"/approval_state":"/approvals");
-                    if(ruleAccess.computeIfAbsent(source,k->sync.git.optional(access.token(),k)).isNull()) continue;
+                    var visible=ruleAccess.computeIfAbsent(source,k->sync.git.optional(access.token(),k));
+                    if(visible.isNull()) continue;
+                    if(currentReview && event.action().startsWith("rules_")) {
+                        // A past observation is not proof that today's mandatory rules still approve this SHA.
+                        var live=GitLabTimeline.ruleReview(v.mr(),merge.path("sha").asText(),visible);
+                        if(live==null || !live.sha().equals(v.sha()) || !live.action().equals(event.action()) ||
+                            !live.actor().equals(event.actor()) || !live.rules().equals(event.rules())) continue;
+                    }
                 }
                 readable.add(event);
             }

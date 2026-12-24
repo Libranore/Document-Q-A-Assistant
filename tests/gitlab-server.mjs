@@ -4,6 +4,7 @@ import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 const failures=new Set(),revoked=new Set(),updates=new Set();
+const heldRepositories=new Set(),readingRepositories=new Set();
 const grants=new Map(), integrationNotes=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
@@ -47,6 +48,12 @@ createServer(async(req,res)=>{
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/hold-repository') {
+    const key=url.searchParams.get('key');
+    if(req.method==='PUT') heldRepositories.add(key);
+    if(req.method==='DELETE') heldRepositories.delete(key);
+    return send({reading:readingRepositories.has(key)});
+  }
   if(url.pathname==='/hold-task-tool') {
     const token=url.searchParams.get('token');
     if(req.method==='PUT') heldIssues.add(token);
@@ -151,7 +158,14 @@ createServer(async(req,res)=>{
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
+    if(!path && updates.has(userId+'/metadata-offline-'+id)) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
+    if(path==='/repository/tree' && heldRepositories.has(key)) {
+      readingRepositories.add(key);
+      while(heldRepositories.has(key) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));
+      readingRepositories.delete(key);
+      if(res.destroyed) return;
+    }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
     if(userId>=940 || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
