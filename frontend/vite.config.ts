@@ -66,7 +66,10 @@ export default defineConfig(({ command }) => ({
   server: {
     host: '127.0.0.1',
     cors: false,
-    proxy: { '^/api/(account-session|projects)$': { target: backend, changeOrigin: true } },
+    proxy: {
+      '^/api/(account-session|projects)$': { target: backend, changeOrigin: true },
+      '^/api/projects/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/decision-review(?:[?].*)?$': { target: backend, changeOrigin: true },
+    },
   },
   test: { environment: 'jsdom', passWithNoTests: false },
 }))
