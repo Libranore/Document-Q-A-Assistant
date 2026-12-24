@@ -91,3 +91,45 @@ test('在项目按小业务查证原需求、建议与批准，撤权清除已�
   await expect(dialog).not.toContainText('production.md');
   await expect(dialog).not.toContainText('team/collab');
 });
+
+test('当前规则撤销不继承旧批准，慢核权期间撤销前仓只保留后仓，单仓失败提示覆盖不足', async ({ request }) => {
+  test.setTimeout(60000);
+  await register(request);
+  const root = '/api/projects/' + (await post(request, '/api/projects', { name: '规则复核' })).id;
+  const git = 'http://127.0.0.1:18173';
+  const control = (repo, mode) => git + '/source-state?user=957&repo=' + repo + '&mode=' + mode;
+  await request.post(control('branches', 'update'));
+  await post(request, '/api/gitlab/token', { token: 'pat-957' });
+  await post(request, root + '/repositories', { repositoryIds: [21, 31] });
+  await post(request, root + '/sync');
+  const read = async () => {
+    const response = await request.get(root + '/decision-review');
+    expect(response.status()).toBe(200);
+    return response.json();
+  };
+  const approved = async () => (await read()).entries.filter(e => e.category === 'approved').map(e => e.ref.repository);
+  expect(await approved()).toContain('team/pay');
+  await request.post(control('no-rules', 'update'));
+  expect.soft(await approved()).not.toContain('team/pay');
+  await request.delete(control('no-rules', 'update'));
+  await request.post(control('pending', 'update'));
+  expect.soft(await approved()).not.toContain('team/pay');
+  const hold = git + '/hold-repository?key=957/31';
+  await request.put(hold);
+  const pending = read();
+  try {
+    await expect.poll(async () => (await (await request.get(hold)).json()).reading).toBe(true);
+    await request.post(control(21, 'revoke'));
+  } finally {
+    await request.delete(hold);
+  }
+  const result = await pending;
+  expect.soft(result.entries.some(e => e.ref.repository === 'team/pay')).toBe(false);
+  expect(result.entries.some(e => e.ref.repository === 'team/frontend')).toBe(true);
+  await request.delete(control(21, 'revoke'));
+  await request.post(control(21, 'fail'));
+  await post(request, root + '/sync');
+  const failed = await read();
+  expect(failed.entries.some(e => e.ref.repository === 'team/frontend')).toBe(true);
+  expect(failed.partial).toBe(true);
+});

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { BookOpen, CheckCircle2, FileText, MessagesSquare } from 'lucide-react'
 import { type Identity, type Project } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
-import { review, type Entry, type Review, type Selection } from './api'
+import { review, type Entry, type Selection } from './api'
 
 type Props = { identity: Identity; project: Project }
 const sections = [
@@ -31,59 +32,49 @@ export function Decisions(props: Props) {
 function Panel({ identity, project }: Props) {
   const [filters, setFilters] = useState<Selection>(all)
   const [applied, setApplied] = useState<Selection>(all)
-  const [data, setData] = useState<Review>()
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let active: AbortController | undefined
-    const clear = () => {
-      active?.abort()
-      active = undefined
-      setData(undefined)
-    }
-    const load = async () => {
-      if (document.hidden || active) return
-      const request = new AbortController()
-      active = request
+  const [epoch, renew] = useState(0)
+  const [hidden, setHidden] = useState(document.hidden)
+  const { data, isError } = useQuery({
+    queryKey: ['decision-review', identity.generation, identity.account, project.id, applied, epoch],
+    enabled: !hidden,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: 5000,
+    queryFn: async ({ signal }) => {
       try {
-        const next = await review(project.id, identity.generation, applied, request.signal)
-        if (request.signal.aborted) return
-        setData(next)
-        setFailed(false)
-        setFilters(previous => previous.business && !next.businesses.includes(previous.business)
-          ? { ...previous, business: '' } : previous)
-      } catch {
-        if (request.signal.aborted) return
-        setData(undefined)
-        setFilters(previous => ({ ...previous, business: '' }))
-        setFailed(true)
-      } finally {
-        if (active === request) active = undefined
+        return await review(project.id, identity.generation, applied, signal)
+      } catch (error) {
+        if (signal.aborted) throw error
+        // Replace cached decisions if the viewer's permissions can no longer be verified.
+        return null
       }
-    }
-    const resume = () => { clear(); void load() }
-    void load()
-    const interval = window.setInterval(load, 5000)
-    window.addEventListener('pagehide', clear)
+    },
+  })
+  useEffect(() => {
+    const suspend = () => { setHidden(true); renew(n => n + 1) }
+    const resume = () => { setHidden(document.hidden); renew(n => n + 1) }
+    window.addEventListener('pagehide', suspend)
     window.addEventListener('pageshow', resume)
     document.addEventListener('visibilitychange', resume)
     return () => {
-      active?.abort()
-      clearInterval(interval)
-      window.removeEventListener('pagehide', clear)
+      window.removeEventListener('pagehide', suspend)
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [identity.generation, project.id, applied])
+  }, [])
+  useEffect(() => {
+    if (data !== undefined && filters.business && !data?.businesses.includes(filters.business))
+      setFilters(previous => ({ ...previous, business: '' }))
+  }, [data, filters.business])
 
+  const failed = isError || data === null
   const missing = applied.business && !data?.businesses.includes(applied.business)
   return (
     <>
       <p className="text-sm text-muted">仅列出你能核实的项目资料和已同步版本。日期截至北京时间当天结束。</p>
       <form className="my-4 flex flex-wrap items-end gap-3" onSubmit={event => {
         event.preventDefault()
-        setFailed(false)
-        setData(undefined)
+        renew(n => n + 1)
         setApplied({ ...filters })
       }}>
         <label className="grid min-w-0 gap-1 text-sm">小业务
@@ -99,9 +90,10 @@ function Panel({ identity, project }: Props) {
         </label>
         <Button type="submit">查证</Button>
         <Button type="button" variant="ghost" onClick={() => {
-          setFilters(all); setData(undefined); setApplied({ ...all }); setFailed(false)
+          setFilters(all); setApplied(all); renew(n => n + 1)
         }}>重置</Button>
       </form>
+      {data?.partial && <p role="status" className="mb-3 rounded-lg bg-tint p-3 text-sm">部分来源暂时无法核实，覆盖不足。仅展示独立可核实的内容。</p>}
       {failed ? <p role="alert">无法核实当前权限或来源，请重新查证。</p>
         : !data ? <p role="status">正在核实来源…</p>
         : missing ? <p role="status">该时点没有可核实的所选业务，请重新选择。</p>

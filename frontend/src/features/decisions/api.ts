@@ -11,7 +11,7 @@ export type Entry = {
   status: string; text: string; business: string; url: string
   actor: string; observed: string | null; rules: string
 }
-export type Review = { businesses: string[]; entries: Entry[] }
+export type Review = { businesses: string[]; entries: Entry[]; partial: boolean }
 
 export async function review(project: string, generation: string, selection: Selection, signal: AbortSignal): Promise<Review> {
   const response = await fetch('/api/projects/' + encodeURIComponent(project) + '/decision-review?' + new URLSearchParams(selection), {
