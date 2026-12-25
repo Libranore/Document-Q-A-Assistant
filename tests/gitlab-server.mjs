@@ -115,7 +115,8 @@ createServer(async(req,res)=>{
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
   if(!token && url.pathname!=='/source-state') return send({},403);
-  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
+  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)
+      && (token!=='pat-958' || url.searchParams.has('iids[]'))){
     readingIssues.add(token);
     while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));
     readingIssues.delete(token);
@@ -152,7 +153,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=961)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -227,6 +228,9 @@ createServer(async(req,res)=>{
       if(path==='/merge_requests/'+iid+'/closes_issues') return send([{project_id:id===31?32:id,iid:12}]);
       if(path==='/merge_requests/'+iid) return send({iid,sha,description:id===12 && !updates.has(key)?'Closes #12 and other/team/docs#12 or team/docs#123':'See team/docs#12'});
     }
+    if(path==='/merge_requests' && userId===959 && id===31)
+      return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
+        detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
     if(path==='/merge_requests') return send([{iid:12}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
