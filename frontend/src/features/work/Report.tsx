@@ -172,6 +172,17 @@ function Document({ report, read, complete }: { report: ReportView; read: () => 
 export function Report(scope: Scope) {
   const controller = useRef<AbortController | null>(null)
   const client = useQueryClient()
+  const wrote = useRef(false)
+  function refreshRelated() {
+    const { generation, projectId, taskId } = scope
+    void client.invalidateQueries({ predicate: ({ queryKey: [session, space, kind, id] }) => {
+      if (session !== generation) return false
+      if (space === 'todos') return Array.isArray(kind) && kind.includes(projectId)
+      if (space === projectId && kind === 'responsibility') return true
+      if (space !== 'me' && space !== projectId) return false
+      return kind === 'activity' || (kind === 'workbench' && (id === 'overview' || id === taskId))
+    } })
+  }
   const command = useMutation({ mutationFn: reportApi(scope), gcTime: 0, retry: false })
   const access = command.data?.access
   const check = useQuery({
@@ -188,6 +199,7 @@ export function Report(scope: Scope) {
   function open(read?: ReportView, complete = false) {
     controller.current?.abort()
     controller.current = new AbortController()
+    if (read) wrote.current = true
     command.mutate({ signal: controller.current.signal, read, complete })
   }
   return (
@@ -195,7 +207,8 @@ export function Report(scope: Scope) {
       if (visible) open()
       else {
         controller.current?.abort()
-        if (command.variables?.complete) void client.invalidateQueries({ queryKey: [scope.generation] })
+        if (wrote.current) refreshRelated()
+        wrote.current = false
         command.reset()
       }
     }}>

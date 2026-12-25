@@ -38,13 +38,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function openWorkbench(command: (url: string, options: RequestInit) => Response) {
+function openWorkbench(command: (url: string, options: RequestInit) => Response, onSummary?: () => void) {
   history.replaceState(null, '', '/workbench/')
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
     if (url === '/api/account-session') return Response.json({ account: 'owner', generation: 'g1' })
     if (new Headers(options.headers).get('X-Session-Generation') !== 'g1') return new Response(null, { status: 409 })
     if (url === '/api/projects') return Response.json([project])
+    if (url === root + '/summary') onSummary?.()
     if (url === '/api/workbench/overview' || url === root + '/summary') return Response.json(facts)
     return command(url, options)
   })
@@ -152,4 +153,24 @@ test('二次确认展示多仓完整版本，过期后隐藏确认与旧证据',
   expect(await screen.findByRole('alert')).toHaveTextContent('重新阅读并确认')
   expect(screen.queryByText('支付超时重试')).toBeNull()
   expect(screen.queryByRole('button', { name: '正式确认完成' })).toBeNull()
+})
+
+test('完成后刷新报告再返回，重新读取当前交付摘要', async () => {
+  let completed = false
+  let reads = 0
+  const user = openWorkbench(url => {
+    if (url.endsWith('/complete')) completed = true
+    return Response.json({ ...report, status: completed ? 'COMPLETED' : 'IN_PROGRESS',
+      canRead: false, read: true, canComplete: !completed, snapshots: [{ ...report.snapshots[0], verified: true }] })
+  }, () => reads++)
+  await user.click(await screen.findByRole('button', { name: '查看摘要' }))
+  await user.click(await screen.findByRole('button', { name: '查看完整报告' }))
+  await user.click(await screen.findByRole('button', { name: '正式确认完成' }))
+  await user.click(screen.getByRole('button', { name: '确认完成' }))
+  await screen.findByText(/已确认交付 · 负责人/)
+  await user.click(screen.getByRole('button', { name: '刷新报告' }))
+  await screen.findByText(/已确认交付 · 负责人/)
+  const before = reads
+  await user.click(screen.getByRole('button', { name: '返回摘要' }))
+  await waitFor(() => expect(reads).toBeGreaterThan(before))
 })
