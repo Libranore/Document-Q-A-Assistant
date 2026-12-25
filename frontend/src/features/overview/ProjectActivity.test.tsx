@@ -36,3 +36,33 @@ test('离开项目后迟到的资料不显示也不确认，空项目保留未�
   await waitFor(() => expect(seen).toEqual(['b']))
   expect(screen.queryByText('旧空间资料')).toBeNull()
 })
+
+test('个人简报显示变化后才回执，迟到的旧窗口和未展示的后页不推进游标', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const seen: string[] = []
+  let release!: (response: Response) => void
+  const data = (token: string, more = false) => Response.json({
+    counts: { open: 0, risks: 0, changes: 2, documents: 0 },
+    highlights: { open: [], risks: [], changes: [] },
+    items: [{ key: token, reason: '创建', title: token }],
+    receipt: more ? undefined : { token }, nextCursor: more ? 'more' : undefined,
+    asOf: '2026-12-24T16:00:00Z', zone: 'Asia/Shanghai',
+  })
+  vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
+    if (url.endsWith('/seen')) {
+      seen.push(JSON.parse(String(opts.body)).token)
+      return Response.json({})
+    }
+    if (url.includes('cursor=more')) return new Promise<Response>(resolve => { release = resolve })
+    return url.includes('today') ? data('第一项', true) : data('七日范围')
+  })
+  render(<QueryClientProvider client={client}><ProjectActivity generation="login" /></QueryClientProvider>)
+  expect(await screen.findByText(/第一项/)).toBeVisible()
+  expect(screen.getByText('暂无未结交付')).toBeVisible()
+  await act(async () => screen.getByRole('button', { name: '继续查看变化' }).click())
+  await waitFor(() => expect(release).toBeDefined())
+  await act(async () => screen.getByRole('button', { name: '近七天' }).click())
+  await act(async () => release(data('上一窗口')))
+  await waitFor(() => expect(seen).toEqual(['七日范围']))
+  expect(screen.queryByText(/上一窗口/)).toBeNull()
+})

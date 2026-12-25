@@ -1,4 +1,5 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
+import { Link } from 'react-router'
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Todos } from '@/features/todos/Todos'
@@ -12,7 +13,7 @@ import { type Space, useWorkspace } from './session'
 function Projects({ joined, invitations }: Space) {
   const { go } = useWorkspace()
   return (
-    <div className="columns">
+    <div className="mt-6 grid min-w-0 content-start gap-5">
       <section aria-labelledby="joined">
         <div className="section-head">
           <Boxes size={18} /><h2 id="joined">已加入项目</h2>
@@ -47,10 +48,24 @@ function Projects({ joined, invitations }: Space) {
   )
 }
 
+function ContinueWork({ joined }: Space) {
+  const { go, view } = useWorkspace()
+  const available = new Map(joined.map(project => [project.id, project.name]))
+  return <section className="mt-6" aria-label="继续工作">
+    <h2>继续工作</h2>
+    <div className="mt-3 flex flex-wrap gap-2">
+      <Button variant="outline" onClick={() => document.getElementById('deliveries')?.focus()}>继续核对交付</Button>
+      <Button variant="outline" asChild><Link to="?view=library">查阅个人资料</Link></Button>
+      {view.recent.filter(id => available.has(id)).slice(0, 3).map(id =>
+        <Button variant="ghost" key={id} onClick={() => go(id)}>返回 {available.get(id)}</Button>)}
+    </div>
+  </section>
+}
+
 export function Overview(space: Space) {
   const { current, identity, joined, invitations } = space
   const { go } = useWorkspace()
-  const date = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+  const date = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric', weekday: 'long' })
   return (
     <main>
       <div className="content">
@@ -66,10 +81,17 @@ export function Overview(space: Space) {
             ? <p>创建者　{current.creator}</p>
             : <p>已加入 <b>{joined.length}</b> 个项目<span className="mx-2">·</span><b>{invitations.length}</b> 份待接受邀请</p>}
         </div>
-        {!current && <Todos {...space} />}
-        <ProjectActivity key={'activity:' + (current?.id ?? 'me')} project={current?.id} generation={identity.generation} />
-        <TaskSummary key={current?.id ?? 'me'} {...space} />
-        {current ? (
+        <ProjectActivity key={'activity:' + (current?.id ?? 'me')} project={current?.id} generation={identity.generation}
+          membership={current ? undefined : joined.map(p => p.id).sort().join(',')} />
+        {current ? <TaskSummary key={current.id} {...space} /> : <>
+          <div className="columns">
+            <div className="min-w-0"><Todos {...space} /></div>
+            <Projects {...space} />
+          </div>
+          <TaskSummary key="me" {...space} />
+          <ContinueWork {...space} />
+        </>}
+        {current && (
           <div className="columns">
             <section>
               <div className="section-head"><Settings2 size={18} /><h2>项目工作区</h2></div>
@@ -84,7 +106,7 @@ export function Overview(space: Space) {
               <Button variant="link" className="mt-4" onClick={() => go()}>返回个人空间 <ChevronRight size={16} /></Button>
             </section>
           </div>
-        ) : <Projects {...space} />}
+        )}
       </div>
     </main>
   )
