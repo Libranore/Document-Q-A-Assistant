@@ -45,7 +45,10 @@ function Panel({ identity, project }: Props) {
       setSnapshot(undefined)
     }
     try {
-      if (write) await api.change(write.action, write.from, write.ids, signal)
+      if (write) {
+        try { await api.change(write.action, write.from, write.ids, signal) }
+        finally { window.dispatchEvent(new Event('repository-access-changed')) }
+      }
       const next = await api.read(choices, signal)
       if (signal.aborted) return
       setSnapshot(next)
