@@ -52,17 +52,19 @@ class WorkbenchReport {
     @PostMapping("/read")
     View read(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
               HttpServletRequest request,HttpServletResponse response) {
-        String account=Accounts.current(request);
-        var view=tasks.confirm(project,id,Confirmation.parse(body),request,response,false);
-        response.setHeader("X-Report-Access",access(project,account,view));
-        return view;
+        return confirm(project,id,body,request,response,false);
     }
 
     @PostMapping("/complete")
     View complete(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
                   HttpServletRequest request,HttpServletResponse response) {
+        return confirm(project,id,body,request,response,true);
+    }
+
+    private View confirm(String project,String id,JsonNode body,HttpServletRequest request,
+                         HttpServletResponse response,boolean complete) {
         String account=Accounts.current(request);
-        var view=tasks.confirm(project,id,Confirmation.parse(body),request,response,true);
+        var view=tasks.confirm(project,id,Confirmation.parse(body),request,response,complete);
         response.setHeader("X-Report-Access",access(project,account,view));
         return view;
     }
