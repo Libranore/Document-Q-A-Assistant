@@ -4,51 +4,60 @@
     "02": "collaboration.md#b01 与 issues/02-explicit-read.md，45a79d0，2026-12-22 项目负责人验收通过。显式阅读、旧客户端、迁移回退与事务 4 项通过。",
     "05": "issues/05-identity.md 与 PR #3，cad208491d2e21e5ef162c0826767d05dbcb805d，2026-12-23 项目负责人在本次会话明确回复人工验收通过，覆盖个人授权、失效清理与安全回跳。",
     "03": "PR #1 dd75526，2026-12-24 项目负责人确认 03 人工验收通过，首页只读摘要，直接前置 01。",
-    "06": "PR #4 2f47a70，2026-12-24 项目负责人确认 06 人工验收通过，资料版本与指定版共享，直接前置 01。"
+    "06": "PR #4 2f47a70，2026-12-24 项目负责人确认 06 人工验收通过，资料版本与指定版共享，直接前置 01。",
+    "04": "负责人本次明确确认 PR #2 de4bfcd 成员管理人工验收通过",
+    "07": "负责人本次明确确认 PR #5 0b6168a 仓库关联与同步人工验收通过"
   },
   "tasks": [
     {
-      "id": "08",
+      "id": "13",
       "resources": [
-        "会话入口",
-        "引用读取",
-        "协调者串行负责两票的 Vite 代理、Workbench 会话拦截配置和 tests/gitlab-server.mjs 测试身份（08 使用 921、922，11 使用 971、972）"
+        "交付命令、成员和审计",
+        "协调者串行接线 Overview、Workbench 和交付服务，13 使用独立任务和测试数据"
       ],
       "files": [
-        "frontend/src/app/Shell.tsx",
-        "frontend/vite.config.ts",
-        "frontend/src/features/history/History.tsx",
-        "frontend/src/features/history/History.test.tsx",
-        "frontend/src/features/history/api.ts",
-        "frontend/src/features/history/Personal.tsx",
-        "frontend/src/features/history/Project.tsx",
-        "frontend/src/features/history/Project.test.tsx",
-        "src/main/java/local/workspace/Conversations.java",
-        "src/main/java/local/workspace/ManualQuestions.java",
+        "src/main/java/local/workspace/delivery/Responsibility.java",
+        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
         "src/main/java/local/workspace/delivery/Workbench.java",
-        "src/main/java/local/workspace/delivery/ProjectQuestions.java",
-        "tests/08-workbench.spec.mjs"
+        "frontend/src/features/responsibility/Responsibility.tsx",
+        "frontend/src/features/responsibility/Responsibility.test.tsx",
+        "frontend/src/app/Overview.tsx",
+        "tests/13-workbench.spec.mjs"
       ]
     },
     {
-      "id": "11",
+      "id": "14",
       "resources": [
-        "交付读取",
-        "阅读记录",
-        "任务摘要打开报告入口"
+        "职责投影、期限、补证与待办",
+        "协调者串行接线 Overview、Workbench 和交付服务，14 使用独立任务和测试数据"
       ],
       "files": [
-        "frontend/src/features/work/TaskSummary.tsx",
-        "frontend/src/features/work/Report.tsx",
-        "frontend/src/features/work/Report.test.tsx",
-        "frontend/src/features/work/reportApi.ts",
+        "src/main/java/local/workspace/delivery/WorkbenchTodos.java",
+        "src/main/java/local/workspace/delivery/TodoPriority.java",
+        "src/main/java/local/workspace/delivery/Workbench.java",
         "src/main/java/local/workspace/delivery/DeliveryTasks.java",
         "src/main/java/local/workspace/delivery/MultiMergeReport.java",
-        "src/main/java/local/workspace/delivery/WorkbenchReport.java",
-        "src/main/java/local/workspace/delivery/WorkbenchSummary.java",
-        "tests/11-workbench.spec.mjs",
-        "src/main/java/local/workspace/delivery/GitLabReadGuard.java",
-        "tests/gitlab-server.mjs"
+        "frontend/src/features/todos/Todos.tsx",
+        "frontend/src/features/todos/Todos.test.tsx",
+        "frontend/src/app/Overview.tsx",
+        "tests/14-workbench.spec.mjs",
+        "src/main/resources/db/migration/V3__delivery_duties.sql"
+      ]
+    },
+    {
+      "id": "16",
+      "resources": [
+        "项目事实、变化和空间游标",
+        "协调者串行接线 Overview、Workbench 和交付服务，16 使用独立任务和测试数据"
+      ],
+      "files": [
+        "src/main/java/local/workspace/delivery/ProjectOverview.java",
+        "src/main/java/local/workspace/delivery/Workbench.java",
+        "frontend/src/features/overview/ProjectActivity.tsx",
+        "frontend/src/features/overview/ProjectActivity.test.tsx",
+        "frontend/src/app/Overview.tsx",
+        "tests/16-workbench.spec.mjs",
+        "src/main/resources/db/migration/V4__overview_visits.sql"
       ]
     }
   ]
