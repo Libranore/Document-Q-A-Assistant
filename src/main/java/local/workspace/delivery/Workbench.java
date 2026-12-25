@@ -38,11 +38,15 @@ class Workbench {
 @Component
 class WorkbenchSession implements WebMvcConfigurer, HandlerInterceptor {
     @Override public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(this).addPathPatterns("/api/projects/*/decision-review");
         registry.addInterceptor(this).addPathPatterns("/api/gitlab/**", "/api/projects/*/gitlab/**");
         registry.addInterceptor(this).addPathPatterns("/api/workbench/**");
         registry.addInterceptor(this).addPathPatterns("/api/projects/*/tasks/*/transfer", "/api/projects/*/tasks/*/cancel");
         registry.addInterceptor(this).addPathPatterns("/api/account-session", "/api/accounts", "/api/projects",
             "/api/projects/*", "/api/projects/*/accept", "/api/projects/*/members", "/api/projects/*/members/*",
+            "/api/projects/*/tasks", "/api/projects/*/tasks/sources", "/api/projects/*/tasks/drafts",
+            "/api/projects/*/tasks/*/scope", "/api/projects/*/tasks/*/copy", "/api/projects/*/tasks/*/draft",
+            "/api/projects/*/tasks/*/start",
             "/api/projects/*/tasks/*/read", "/api/projects/*/tasks/*/complete");
         registry.addInterceptor(this).addPathPatterns("/api/questions", "/api/conversations/**",
             "/api/projects/*/conversations/**", "/api/projects/*/questions", "/api/projects/*/repositories");

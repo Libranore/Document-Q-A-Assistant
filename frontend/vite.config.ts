@@ -19,6 +19,10 @@ const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
 const conversation = library + '/conversations/' + objectId
 const libraryRoutes = [
+  { path: library + '/decision-review(?:[?].*)?', methods: ['GET'] },
+  { path: library + '/tasks(?:/sources|/' + objectId + '/scope)?', methods: ['GET'] },
+  { path: library + '/tasks/(?:drafts|' + objectId + '/(?:start|copy))', methods: ['POST'] },
+  { path: library + '/tasks/' + objectId + '/draft', methods: ['PUT'] },
   { path: '/api/workbench/activity(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
   { path: '/api/workbench/activity/seen', methods: ['POST'] },
   { path: '/api/workbench/todos(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },

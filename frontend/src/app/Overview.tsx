@@ -1,6 +1,7 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
 import { AcceptInvitation, CreateProject, Management } from '@/features/settings/Membership'
 import { legacy } from '@/transport/api'
+import { Drafts } from '@/features/draft/Drafts'
 import { Button } from '@/ui/button'
 import { Responsibility } from '@/features/responsibility/Responsibility'
 import { Link } from 'react-router'
@@ -10,6 +11,7 @@ import { TaskSummary } from '@/features/work/TaskSummary'
 import { Landscape } from '@/ui/Landscape'
 import { Repositories } from '@/features/repositories/Repositories'
 import { Badge } from '@/ui/Brand'
+import { Decisions } from '@/features/decisions/Decisions'
 import { type Space, useWorkspace } from './session'
 
 function Projects({ identity, joined, invitations }: Space) {
@@ -105,11 +107,13 @@ export function Overview(space: Space) {
                 <Settings2 size={18} /><h2>项目工作区</h2>
                 <Management identity={identity} project={current} />
               </div>
+              <div className="mt-5"><Decisions identity={identity} project={current} /></div>
               <Button asChild variant="outline" className="mt-5">
                 <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}>
                   打开项目资料与交付任务 <ArrowUpRight size={16} />
                 </a>
               </Button>
+              <div><Drafts identity={identity} project={current} /></div>
             </section>
             <section>
               <div className="section-head"><Boxes size={18} /><h2>我的项目</h2></div>
