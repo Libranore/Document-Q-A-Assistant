@@ -52,7 +52,12 @@ test('已加入范围、跨页和窗口隔离，查看只推进已展示空间�
     expect((await read(params)).previous).toBeNull();
   const personal=await read({section:'open'});
   expect(personal.items[0].title).toContain('结算核对');
-  await page.goto('/workbench/p/'+id);
+  await page.goto('/workbench/');
+  await expect(page.getByRole('button',{name:'当前未结 1'})).toBeVisible();
+  await expect(page.getByText('正在读取动态…')).toHaveCount(0);
+  await page.getByRole('button',{name:'进入项目',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'项目动态'})).toHaveCount(1);
+  await expect(page.getByRole('heading',{name:'我的交付动态'})).toHaveCount(0);
   await page.getByRole('button',{name:'近七天'}).click();
   const metric=page.getByRole('button',{name:'近期资料 11'});
   const main=page.locator('main');
