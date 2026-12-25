@@ -19,7 +19,7 @@ test('键盘查证时按选择的日期重新核权，拒绝后清除历史正�
       ref: { kind: 'SHARED', sha: 'v2', blob: 'manual', path: '计划.md', at: '2026-01-01T00:00:00Z' },
     }] })
   })
-  render(<QueryClientProvider client={new QueryClient()}><Decisions project={{ id: 'p', name: '结算', creator: 'owner', accepted: true }}
+  render(<QueryClientProvider client={new QueryClient()}><Decisions project={{ id: 'p', name: '结算', creator: 'owner', accepted: true, membershipRevision: 'initial' }}
     identity={{ account: 'member', generation: 'login' }} /></QueryClientProvider>)
   const trigger = screen.getByRole('button', { name: '需求与决定' })
   await user.tab()

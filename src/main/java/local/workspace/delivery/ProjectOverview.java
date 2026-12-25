@@ -21,7 +21,10 @@ class ProjectOverview {
     private final RepositorySync sync;
     private final WorkbenchTodos todos;
 
-    ProjectOverview(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,WorkbenchTodos todos) {
+    private final VisitMapper visits;
+
+    ProjectOverview(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,WorkbenchTodos todos,VisitMapper visits) {
+        this.visits=visits;
         this.todos=todos;
         this.data=data;
         this.projects=projects;
@@ -259,12 +262,8 @@ class ProjectOverview {
             else recordChanges(display);
             GitLabReadGuard.requireCurrent(request,sync.personal,account);
             var at=Timestamp.from(display.asOf);
-            data.db.update("""
-                insert into workbench_visit(account,space_id,period,seen_at) values(?,?,?,?) on conflict do nothing
-                """,account,display.space,display.window.name(),at);
-            data.db.update("""
-                update workbench_visit set seen_at=? where account=? and space_id=? and period=? and seen_at<?
-                """,at,account,display.space,display.window.name(),at);
+            visits.create(account,display.space,display.window.name(),at);
+            visits.advance(account,display.space,display.window.name(),at);
         });
         return Map.of("recorded",true);
     }

@@ -18,7 +18,7 @@ test('空项目可跳过引导，键盘关闭创建表单后还原焦点', async
     ? { account: 'new-user', generation: 'login-1' } : []))
   const user = userEvent.setup()
   render(<App />)
-  expect(await screen.findByRole('link', { name: '跳过引导，前往个人资料' })).toHaveAttribute('href', expect.stringMatching(/^(http:\/\/127\.0\.0\.1:\d+)?\/$/))
+  expect(await screen.findByRole('link', { name: '跳过引导，前往个人资料' })).toHaveAttribute('href', expect.stringMatching(/^(http:\/\/127\.0\.0\.1:\d+)?\/\?library$/))
   const trigger = screen.getByRole('button', { name: '创建项目' })
   trigger.focus()
   await user.keyboard('{Enter}')

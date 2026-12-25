@@ -25,7 +25,9 @@ function deployment(info) {
     DRILL_LEGACY_VOLUME:prefix+'-legacy',DELIVERY_IMAGE:stable,DELIVERY_PORT:process.env.DRILL_PORT || '18928',
     DELIVERY_DB_PASSWORD:randomBytes(24).toString('hex'),DELIVERY_TOKEN_KEY:randomBytes(32).toString('base64'),
     DELIVERY_GITLAB_URL:'http://127.0.0.1:18173',MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
-    MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'};
+    DELIVERY_OAUTH_CLIENT_ID:'fixture',DELIVERY_OAUTH_CLIENT_SECRET:'local-only',
+    DELIVERY_OAUTH_REDIRECT_URI:'http://127.0.0.1:'+(process.env.DRILL_PORT || '18928')+'/api/gitlab/callback',
+    WORKBENCH_ENABLED:'true',MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'};
   const run=(cmd,args,options={})=>execFileSync(cmd,args,{env,encoding:'utf8',stdio:['pipe','pipe','pipe'],...options}).trim();
   const docker=(...args)=>run('docker',args), compose=(...args)=>docker('compose',...args);
   const projects=new Set();
@@ -39,7 +41,9 @@ function deployment(info) {
   const pinned=prefix+':previous';
   docker('tag',releaseId,pinned);env.DELIVERY_IMAGE=pinned;
   return {
-    select,up,compose,recover,baseURL:'http://127.0.0.1:'+env.DELIVERY_PORT,
+    releaseId,select,up,compose,recover,
+    disable(){env.WORKBENCH_ENABLED='false';up();},
+    baseURL:'http://127.0.0.1:'+env.DELIVERY_PORT,
     async legacy(){
       docker('create','--name',legacy,'--user','0','-v',env.DRILL_LEGACY_VOLUME+':/seed',
         '-e','SPRING_DATASOURCE_URL=jdbc:h2:file:/seed/manuals',
@@ -51,6 +55,8 @@ function deployment(info) {
           "import json,urllib.request;print(len(json.load(urllib.request.urlopen('http://localhost:8088/api/manuals'))))");}
         catch{return '';}
       },{timeout:30000}).toBe('2');
+      expect(docker('exec',legacy,'python','-c',
+        "import urllib.request as u;print('/workspace.js' in u.urlopen('http://localhost:8088/workbench/').read().decode())")).toBe('True');
       docker('stop',legacy);
     },
     counts(){
@@ -174,6 +180,11 @@ async function verify(browser,d,f) {
     await expect(page.locator('#taskReport')).toContainText('补测');
     d.stage('passed');await page.getByRole('button',{name:'重新核对'}).click();
     await expect(page.locator('#taskReport details[open]')).toContainText('通过');
+    const active=task+f.pending;
+    const latest=await (await api.get(active)).json();
+    expect(latest).toMatchObject({read:false,canComplete:false,canRead:true});
+    const {sha:head,revision}=latest.snapshots.at(-1);
+    expect((await api.post(active+'/complete',{data:{sha:head,revision,responsibilityVersion:latest.responsibilityVersion}})).status()).toBe(409);
     await page.getByRole('button',{name:'我已阅读最新完整报告'}).click();
     await page.getByRole('button',{name:'完成交付任务'}).click();
     await page.getByRole('button',{name:'确认完成',exact:true}).click();
@@ -190,6 +201,22 @@ test('从发布备份恢复到新实例并在升级失败后回退',async({brows
   try {
     d.select('source');await d.legacy();d.up();
     const f=await seed(browser,d);
+    const home=await browser.newPage({baseURL:d.baseURL});
+    try {
+      const api=home.request;
+      await post(api,'/api/account-session',owner);
+      await home.goto('/');
+      await expect(home).toHaveURL(/\/workbench\/$/);
+      await expect(home.getByRole('heading',{name:'个人简报'})).toBeVisible();
+      const target='/workbench/p/'+f.id;
+      const auth=await post(api,'/api/gitlab/authorize?returnTo='+encodeURIComponent(target),{});
+      const state=new URL(auth.url).searchParams.get('state');
+      expect(state).toBeTruthy();
+      const callback=await api.get('/api/gitlab/callback',{params:{state,error:'access_denied'},maxRedirects:0});
+      expect(callback.status()).toBe(303);
+      expect(callback.headers().location).toBe(target+'?oauth=cancelled');
+    } finally {await home.close();}
+
     d.compose('stop','fixtures','app');
     const counts=d.counts();
     d.recover('backup');
@@ -203,11 +230,20 @@ test('从发布备份恢复到新实例并在升级失败后回退',async({brows
       d.up();
       timings[phase+'ReadyMs']=Date.now()-begin;
       expect(d.counts()).toBe(counts);
+      if(phase==='rollback'){
+        d.disable();
+        const old=await browser.newPage({baseURL:d.baseURL});
+        try {
+          await old.goto('/workbench/');
+          await expect(old).toHaveURL(/\/projects\.html$/);
+          await expect(old.getByLabel('密码',{exact:true})).toBeVisible();
+        } finally {await old.close();}
+      }
       await verify(browser,d,f);
       timings[phase+'VerifiedMs']=Date.now()-begin;
       d.compose('stop','fixtures','app');
     }
-    const result={...timings,tables:counts.split('\n').length,counts};
+    const result={releaseId:d.releaseId,...timings,tables:counts.split('\n').length,counts};
     writeFileSync(info.outputPath('recovery.json'),JSON.stringify(result,null,2));
     console.log('Recovery drill',timings);
   } finally {d.cleanup();}

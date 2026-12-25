@@ -34,7 +34,7 @@ function Projects({ identity, joined, invitations }: Space) {
           <div className="empty">
             <p>创建项目或接受邀请，和团队一起核对交付。没有 GitLab 也可以先使用个人资料。</p>
             <Button asChild variant="link" className="mt-2 px-0">
-              <a href={legacy('/')}>跳过引导，前往个人资料</a>
+              <a href={legacy('/?library')}>跳过引导，前往个人资料</a>
             </Button>
           </div>
         )}

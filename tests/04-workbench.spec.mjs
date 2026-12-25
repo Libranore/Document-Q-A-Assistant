@@ -73,7 +73,7 @@ test('创建项目、邀请并接受，移除后两个已打开的页面与历�
     await register(page.request);
     const user = await register(guest.request);
     await page.goto('/workbench/');
-    await expect(page.getByRole('link', { name: '跳过引导，前往个人资料' })).toHaveAttribute('href', '/');
+    await expect(page.getByRole('link', { name: '跳过引导，前往个人资料' })).toHaveAttribute('href', '/?library');
     await button(page, '创建项目').click();
     await page.getByLabel('项目名称').fill('原始名称');
     await button(page, '创建并进入').click();

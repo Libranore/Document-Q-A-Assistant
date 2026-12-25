@@ -19,6 +19,17 @@ class Workbench {
 
     Workbench(Environment env) { this.env = env; }
 
+    // Keep manual bookmarks (including scope and conversation) on the legacy reader.
+    @GetMapping(value = "/", produces = MediaType.TEXT_HTML_VALUE)
+    ResponseEntity<?> home(HttpServletRequest request) {
+        if (request.getQueryString() == null && env.containsProperty("delivery.jdbc-url")) {
+            return legacy(env.getProperty("workbench.enabled", Boolean.class, true)
+                ? "/workbench/" : "/projects.html");
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(new ClassPathResource("static/index.html"));
+    }
+
     @GetMapping(value = {"/workbench", "/workbench/", "/workbench/index.html",
         "/workbench/p/{project:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}}"},
         produces = MediaType.TEXT_HTML_VALUE)

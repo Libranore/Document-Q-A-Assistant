@@ -40,7 +40,7 @@ test('多人只为登记的 HTML 深链提供工作台，保留静态文件、AP
     expect(asset.status()).toBe(200);
     expect(await asset.text()).not.toMatch(/演示控制|选择模拟身份|支付重试机制优化/);
   }
-  for (const path of ['/','/projects.html','/delivery.html']) {
+  for (const path of ['/index.html','/?library','/projects.html','/delivery.html']) {
     const response = await request.get(path);
     expect(response.status()).toBe(200);
     expect(await response.text()).not.toContain('/workbench/assets/');

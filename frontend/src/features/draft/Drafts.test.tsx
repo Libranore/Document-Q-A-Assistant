@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Drafts } from './Drafts'
 
 const identity = { account: 'owner', generation: 'g1' }
-const project = { name: '订单', creator: 'owner', id: 'project-1', accepted: true }
+const project = { name: '订单', creator: 'owner', id: 'project-1', accepted: true, membershipRevision: 'initial' }
 const draft = {
   id: 'draft-1', owner: 'owner', status: 'DRAFT', draftVersion: 1, issueRepositoryId: 21,
   target: { repository: 'order', issue: 23, environment: 'test', configuration: 'blue' },
