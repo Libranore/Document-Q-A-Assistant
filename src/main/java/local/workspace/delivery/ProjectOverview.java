@@ -188,18 +188,18 @@ class ProjectOverview {
     private void personalDuties(Map<Section,List<Entry>> groups,String account,Instant now,HttpServletRequest request,
                                 Access scope) {
         var names=scope.joined;
-        // One task can give the same person several duties. Count it once, highest priority first.
+        // Only deadlines can be ordered without rechecking evidence. Keep one row per task.
         var tasks=new LinkedHashMap<String,Entry>();
         todos.visibleDuties(account,null,now,request,WorkbenchTodos.Projection.LOCAL_BRIEF).stream().filter(item->!item.closed())
-            .sorted(Comparator.comparing(WorkbenchTodos.Item::priority)
-                .thenComparing(WorkbenchTodos.Item::deadline,Comparator.nullsLast(Comparator.naturalOrder()))
+            .sorted(Comparator.comparing(WorkbenchTodos.Item::deadline,Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(WorkbenchTodos.Item::key))
             .forEach(item->{
                 if(!names.containsKey(item.project())) throw new ResponseStatusException(CONFLICT);
                 String title=names.get(item.project())+" · 交付 "+item.task().substring(0,8);
                 String role=item.unassigned()?"待分配":item.role().equals("evidence")?"补证":"确认";
+                String due=item.due()==null?"未设期限":item.reason()+" · 截止 "+item.due();
                 var entry=new Entry(item.task(),item.project(),title,item.at()==null?null:Instant.parse(item.at()),
-                    item.priority()+" · "+role+" · "+item.reason()+" · "+item.status());
+                    role+" · "+due+" · "+item.status());
                 tasks.putIfAbsent(item.task(),entry);
             });
         groups.get(Section.open).addAll(tasks.values());
