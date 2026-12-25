@@ -67,6 +67,9 @@ class WorkbenchTodos {
                 update delivery_duty_cycle set assignee=?,due_at=? where task=? and (not resolved or not evidence_needed) and
                   cycle=(select max(cycle) from delivery_duty_cycle where task=?)
                 """,tester,due,task,task);
+            if(tester!=null) db.update("""
+                insert into workbench_duty_event(task,plan_version,assignee,occurred) values(?,?,?,?)
+                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now()));
             return Map.of("version",input.version+1);
         });
     }
@@ -81,7 +84,7 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        var items=visibleDuties(account,project,now,request);
+        var items=visibleDuties(account,project,now,request,DutyCycles.authorized(data,sync,account));
         boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
         items.removeIf(i->!source.equals("all") && !source.equals(i.role)
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
@@ -106,8 +109,8 @@ class WorkbenchTodos {
             items.subList(start,end),end<items.size()?token(end,revision):null);
     }
     // Same membership, lifecycle and evidence rules for the brief and the filtered list.
-    List<Item> visibleDuties(String account,String project,Instant now,HttpServletRequest request) {
-        var access=DutyCycles.authorized(data,sync,account);
+    List<Item> visibleDuties(String account,String project,Instant now,HttpServletRequest request,
+                             Map<String,Map<Long,String>> access) {
         var items=new ArrayList<Item>();
         data.db.query("""
             select t.project,t.id,p.creator,t.owner_account,t.responsibility_version,t.completed,t.cancellation_reason is not null,

@@ -8,6 +8,7 @@ const labels = { open: '当前未结', risks: '需要关注', changes: '最近�
 type Section = keyof typeof labels
 type Entry = { key: string; title: string; at?: string; reason: string }
 type Snapshot = {
+  accessRevision?: string
   counts: Record<Section, number>; highlights: Record<Section, Entry[]>; zone: string
   items: Entry[]; receipt?: { token: string }; previous?: string; sourceTime?: string; asOf: string; nextCursor?: string
 }
@@ -87,6 +88,22 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
     if (!response.ok) throw new Error()
     return response.json()
   }
+  const access = useQuery({
+    queryKey: [generation, 'me', 'brief-access', membership, refresh], enabled: !project,
+    refetchInterval: 2000, refetchOnWindowFocus: 'always', retry: false, gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const result = await read(new URLSearchParams({ access: 'brief' }), signal)
+      if (!result.accessRevision) throw new Error()
+      return result.accessRevision
+    },
+  })
+  const { refetch: checkAccess } = access
+  useEffect(() => {
+    if (project) return
+    const check = () => { void checkAccess() }
+    window.addEventListener('repository-access-changed', check)
+    return () => window.removeEventListener('repository-access-changed', check)
+  }, [checkAccess, project])
   const summary = useQuery({
     queryKey: [...scope, 'summary', briefCursor], gcTime: 0,
     queryFn: ({ signal }) => {
@@ -104,7 +121,10 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       return read(query, signal)
     },
   })
-  const data = summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items)) ? summary.data : undefined
+  const permitted = project || (access.isSuccess && access.data === summary.data?.accessRevision &&
+    (!section || !detail.isSuccess || detail.data.accessRevision === access.data))
+  const data = permitted && summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items))
+    ? summary.data : undefined
   const receipt = !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
   const acknowledged = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -154,7 +174,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
           aria-pressed={period === value} onClick={() => { setBriefCursor(undefined); setPeriod(value); setFailed(false) }}>{text}</Button>)}
       <Button size="sm" variant="outline" onClick={refreshPage}><RefreshCw size={14} />刷新动态</Button>
     </div>
-    {!data ? summary.isPending ? <p role="status">正在读取动态…</p> :
+    {!data ? summary.isPending || (!project && access.isPending) ? <p role="status">正在读取动态…</p> :
       <Button variant="link" onClick={refreshPage}>动态暂不可用，重新加载</Button> : <>
     <p className="my-3 text-xs text-muted">截至 {time(data.asOf)} · {data.zone} · {data.previous ? '上次查看 ' + time(data.previous) : '本窗口首次查看'}
       {failed && ' · 查看时间未保存'}</p>
