@@ -18,8 +18,9 @@
         "12 独立构建与测试数据，固定端口串行"
       ],
       "files": [
-        "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+        "tests/gitlab-server.mjs",
         "src/main/java/local/workspace/delivery/WorkbenchReport.java",
+        "frontend/src/features/work/Report.test.tsx",
         "frontend/src/features/work/Report.tsx",
         "frontend/src/features/work/reportApi.ts",
         "frontend/vite.config.ts",
@@ -33,6 +34,7 @@
         "15 独立构建与测试数据，固定端口串行"
       ],
       "files": [
+        "src/main/java/local/workspace/delivery/WorkbenchTodos.java",
         "src/main/java/local/workspace/delivery/ProjectOverview.java",
         "frontend/src/features/overview/ProjectActivity.tsx",
         "frontend/src/features/overview/ProjectActivity.test.tsx",
