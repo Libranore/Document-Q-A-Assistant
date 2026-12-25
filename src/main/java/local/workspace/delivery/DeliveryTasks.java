@@ -481,7 +481,7 @@ class DeliveryTasks {
     Map<String,String> staleReport() {
         return Map.of("code","REPORT_REVIEW_REQUIRED","message","请重新加载页面，核对并明确阅读最新完整报告后再确认。");
     }
-    private View confirm(String project,String id,Confirmation confirmation,HttpServletRequest request,
+    View confirm(String project,String id,Confirmation confirmation,HttpServletRequest request,
                          HttpServletResponse response,boolean complete) {
         String account=Accounts.current(request);
         projects.require(project,account);

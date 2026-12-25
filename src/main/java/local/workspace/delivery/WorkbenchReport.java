@@ -53,7 +53,7 @@ class WorkbenchReport {
     View read(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
               HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
-        var view=tasks.read(project,id,body,request,response);
+        var view=tasks.confirm(project,id,Confirmation.parse(body),request,response,false);
         response.setHeader("X-Report-Access",access(project,account,view));
         return view;
     }
@@ -62,7 +62,7 @@ class WorkbenchReport {
     View complete(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
                   HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
-        var view=tasks.complete(project,id,body,request,response);
+        var view=tasks.confirm(project,id,Confirmation.parse(body),request,response,true);
         response.setHeader("X-Report-Access",access(project,account,view));
         return view;
     }
