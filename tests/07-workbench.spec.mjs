@@ -88,7 +88,7 @@ test('同步覆盖按本人核权，刷新不抓取，部分失败保留成功�
 test('项目概览管理真实仓库，修正改名、移除首仓、撤权清理和窄屏键盘操作',async({page},info)=>{
   test.setTimeout(90000);
   const api=page.request;
-  const {id,url}=await setup(api,959);
+  const {id,url}=await setup(api,963);
   await page.goto('/workbench/p/'+id);
   const trigger=page.getByRole('button',{name:'仓库与同步'});
   await trigger.click();
@@ -98,10 +98,10 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
   await dialog.getByRole('checkbox',{name:/team\/pay/}).check();
   await dialog.getByRole('button',{name:'确认关联'}).click();
   await expect(dialog.getByText('等待首次同步')).toHaveCount(2);
-  await api.post(control(959,21,'fail'));
+  await api.post(control(963,21,'fail'));
   await dialog.getByRole('button',{name:'立即同步'}).click();
   await expect(dialog.getByText('同步失败')).toBeVisible();
-  const offline='http://127.0.0.1:18173/offline?token=pat-959';
+  const offline='http://127.0.0.1:18173/offline?token=pat-963';
   await api.post(offline);
   try {
     expect((await read(api,url)).repositories).toEqual([]);
@@ -109,13 +109,13 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
     await api.delete(offline);
   }
   expect((await read(api,url)).repositories.find(r=>r.id==='21').failed).toBe(true);
-  await api.delete(control(959,21,'fail'));
+  await api.delete(control(963,21,'fail'));
   await page.reload();
   await trigger.click();
   await dialog.getByRole('button',{name:'重试同步'}).click({timeout:7000});
   await expect(dialog.getByText(/最近成功/)).toHaveCount(2);
   await page.screenshot({path:info.outputPath('coverage.png')});
-  await api.post(control(959,'rename','update'));
+  await api.post(control(963,'rename','update'));
   await dialog.getByRole('button',{name:'刷新状态'}).click();
   await expect(dialog).not.toContainText('team/frontend');
   await dialog.getByRole('button',{name:'关联仓库'}).click();
@@ -128,7 +128,7 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
   await page.setViewportSize({width:390,height:800});
   await dialog.getByRole('button',{name:'解除关联 team/pay'}).click();
   await page.screenshot({path:info.outputPath('narrow.png')});
-  await api.post(control(959,21,'revoke'));
+  await api.post(control(963,21,'revoke'));
   await expect(dialog).not.toContainText('team/pay',{timeout:10000});
   await expect(dialog.getByText('确认解除')).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -137,10 +137,10 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
 
 test('慢核权期间解绑不提交解除，复核第二仓时第一仓解除不回传旧名称',async({page})=>{
   const api=page.request;
-  const {url}=await setup(api,958);
+  const {url}=await setup(api,962);
   const view=await read(api,url);
   await post(api,url+'/associate',command(view,'21','31'));
-  const barrier='http://127.0.0.1:18173/hold-repository?key=958/31';
+  const barrier='http://127.0.0.1:18173/hold-repository?key=962/31';
   async function overlap(send,change) {
     await api.put(barrier);
     const pending=send();
@@ -158,6 +158,6 @@ test('慢核权期间解绑不提交解除，复核第二仓时第一仓解除�
   const detached=await overlap(()=>api.post(url+'/detach',{data:command(view,'31')}),
     async()=>expect((await api.delete('/api/gitlab')).ok()).toBe(true));
   expect(detached.status()).toBe(409);
-  await post(api,'/api/gitlab/token',{token:'pat-958'});
+  await post(api,'/api/gitlab/token',{token:'pat-962'});
   expect((await read(api,url)).repositories.map(r=>r.id)).toEqual(['31']);
 });
