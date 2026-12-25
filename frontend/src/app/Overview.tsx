@@ -4,6 +4,7 @@ import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Responsibility } from '@/features/responsibility/Responsibility'
 import { Todos } from '@/features/todos/Todos'
+import { ProjectActivity } from '@/features/overview/ProjectActivity'
 import { TaskSummary } from '@/features/work/TaskSummary'
 import { Landscape } from '@/ui/Landscape'
 import { Repositories } from '@/features/repositories/Repositories'
@@ -71,6 +72,7 @@ export function Overview(space: Space) {
             : <p>已加入 <b>{joined.length}</b> 个项目<span className="mx-2">·</span><b>{invitations.length}</b> 份待接受邀请</p>}
         </div>
         {current && <Responsibility key={current.id} project={current.id} generation={identity.generation} />}
+        <ProjectActivity key={current?.id ?? 'me'} project={current?.id} generation={identity.generation} />
         {!current && <Todos {...space} />}
         <TaskSummary key={current?.id ?? 'me'} {...space} />
         {current ? (
