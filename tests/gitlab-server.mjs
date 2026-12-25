@@ -4,6 +4,7 @@ import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 const failures=new Set(),revoked=new Set(),updates=new Set();
+const heldRepositories=new Set(),readingRepositories=new Set();
 const grants=new Map(), integrationNotes=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
@@ -47,6 +48,12 @@ createServer(async(req,res)=>{
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/hold-repository') {
+    const key=url.searchParams.get('key');
+    if(req.method==='PUT') heldRepositories.add(key);
+    if(req.method==='DELETE') heldRepositories.delete(key);
+    return send({reading:readingRepositories.has(key)});
+  }
   if(url.pathname==='/hold-task-tool') {
     const token=url.searchParams.get('token');
     if(req.method==='PUT') heldIssues.add(token);
@@ -108,7 +115,8 @@ createServer(async(req,res)=>{
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
   if(!token && url.pathname!=='/source-state') return send({},403);
-  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
+  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)
+      && (token!=='pat-958' || url.searchParams.has('iids[]'))){
     readingIssues.add(token);
     while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));
     readingIssues.delete(token);
@@ -145,13 +153,19 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=961)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
     if(!path) return send({id,path_with_namespace:projectPath});
+    if(path==='/repository/tree' && heldRepositories.has(key)) {
+      readingRepositories.add(key);
+      while(heldRepositories.has(key) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));
+      readingRepositories.delete(key);
+      if(res.destroyed) return;
+    }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
     if(userId>=940 || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
@@ -214,6 +228,9 @@ createServer(async(req,res)=>{
       if(path==='/merge_requests/'+iid+'/closes_issues') return send([{project_id:id===31?32:id,iid:12}]);
       if(path==='/merge_requests/'+iid) return send({iid,sha,description:id===12 && !updates.has(key)?'Closes #12 and other/team/docs#12 or team/docs#123':'See team/docs#12'});
     }
+    if(path==='/merge_requests' && userId===959 && id===31)
+      return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
+        detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
     if(path==='/merge_requests') return send([{iid:12}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
