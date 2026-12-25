@@ -60,6 +60,8 @@ class WorkbenchTodos {
                 select account from delivery_member where project=? and account=? and accepted=true
                 """,String.class,project,tester).isEmpty()) throw new ResponseStatusException(BAD_REQUEST);
             db.update("insert into delivery_duty(task) values(?) on conflict do nothing",task);
+            var before=db.queryForObject("select assignee,due_at from delivery_duty where task=?",
+                (r,i)->new Plan(r.getString(1),r.getString(2),input.version,input.term),task);
             if(db.update("""
                 update delivery_duty set assignee=?,due_at=?,plan_version=plan_version+1 where task=? and plan_version=?
                 """,tester,due,task,input.version)!=1) throw new ResponseStatusException(CONFLICT);
@@ -67,9 +69,10 @@ class WorkbenchTodos {
                 update delivery_duty_cycle set assignee=?,due_at=? where task=? and (not resolved or not evidence_needed) and
                   cycle=(select max(cycle) from delivery_duty_cycle where task=?)
                 """,tester,due,task,task);
-            if(tester!=null) db.update("""
-                insert into workbench_duty_event(task,plan_version,assignee,occurred) values(?,?,?,?)
-                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now()));
+            boolean assigned=!Objects.equals(tester,before.assignee);
+            if(tester!=null && (assigned || !Objects.equals(due,before.due))) db.update("""
+                insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
+                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now()),assigned?"指派补证":"调整补证期限");
             return Map.of("version",input.version+1);
         });
     }
@@ -84,7 +87,7 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        var items=visibleDuties(account,project,now,request,DutyCycles.authorized(data,sync,account));
+        var items=visibleDuties(account,project,now,request,Projection.TODOS);
         boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
         items.removeIf(i->!source.equals("all") && !source.equals(i.role)
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
@@ -109,8 +112,10 @@ class WorkbenchTodos {
             items.subList(start,end),end<items.size()?token(end,revision):null);
     }
     // Same membership, lifecycle and evidence rules for the brief and the filtered list.
-    List<Item> visibleDuties(String account,String project,Instant now,HttpServletRequest request,
-                             Map<String,Map<Long,String>> access) {
+    enum Projection { TODOS, LOCAL_BRIEF }
+    List<Item> visibleDuties(String account,String project,Instant now,HttpServletRequest request,Projection projection) {
+        // The brief has no live evidence check. Keep local responsibilities and deadlines only.
+        var access=projection==Projection.TODOS?DutyCycles.authorized(data,sync,account):Map.<String,Map<Long,String>>of();
         var items=new ArrayList<Item>();
         data.db.query("""
             select t.project,t.id,p.creator,t.owner_account,t.responsibility_version,t.completed,t.cancellation_reason is not null,
@@ -163,7 +168,8 @@ class WorkbenchTodos {
                         dutyStatus,r.getInt(11),at,supplied?null:plan,now));
                 }
             },account,Objects.toString(project,""),Objects.toString(project,""));
-        if(!Accounts.current(request).equals(account) || !access.equals(DutyCycles.authorized(data,sync,account)))
+        if(!Accounts.current(request).equals(account) ||
+            (projection==Projection.TODOS && !access.equals(DutyCycles.authorized(data,sync,account))))
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);

@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 
 async function post(api,path,data={}) {
   const response=await api.post(path,{data});
@@ -12,9 +12,10 @@ async function fixture(api) {
   const {id}=await post(api,'/api/projects',{name:'结算核对'});
   const root='/api/projects/'+id;
   await post(api,root+'/repository',{repository:'team/pay'});
-  await post(api,root+'/connection',{token:'task-'+randomUUID()});
+  const token='task-'+randomUUID();
+  await post(api,root+'/connection',{token});
   const task=await post(api,root+'/tasks',{issue:51,mr:1,environment:'production'});
-  return {owner,id,root,task,url:root+'/tasks/'+task.id};
+  return {owner,id,root,task,token,url:root+'/tasks/'+task.id};
 }
 
 const path='/api/workbench/activity';
@@ -27,7 +28,8 @@ async function read(api,params={}) {
 test('个人简报只确认已展示的变化，预取、跨窗口和迟到的旧回执不吞未结',async({request:api})=>{
   const {url,task}=await fixture(api);
   const first=await read(api);
-  expect(first.sourceTime).toBeTruthy();
+  expect(first).not.toHaveProperty('sourceTime');
+  expect(first.highlights.open[0].reason).toContain('证据状态未知');
   expect(first.accessRevision).toBeTruthy();
   expect(first.zone).toBe('Asia/Shanghai');
   expect(first.items.map(row=>row.key)).toEqual([task.id+'/1']);
@@ -93,6 +95,12 @@ test('被指派补证的成员看见未结和建议，撤权后旧回执不能�
   const assigned=await read(request);
   expect(assigned.counts.open).toBe(1);
   expect(assigned.items.map(row=>row.reason)).toContain('指派补证');
+  for (const [version,due] of [[1,'2020-01-01'],[2,'2020-01-02']]) {
+    await post(api,'/api/workbench/todos/'+id+'/'+task.id,{
+      assignee:guest.account,due,version,term:task.responsibilityVersion
+    });
+  }
+  expect((await read(request)).items.map(row=>row.reason).sort()).toEqual(['指派补证','调整补证期限'].sort());
   expect(assigned.highlights.open[0].reason).toContain('补证');
   expect(assigned.highlights.risks[0].reason).toContain('逾期');
   expect((await api.delete(root+'/members/'+guest.account)).ok()).toBe(true);
@@ -114,8 +122,28 @@ test('已打开的简报撤销仓库连接后遮蔽旧结论，旧回执失效',
   await expect(panel.getByRole('list',{name:'未结交付'})).toHaveCount(0,{timeout:8000});
   expect((await api.post(path+'/seen',{data:initial.receipt})).status()).toBe(409);
   await panel.getByRole('button',{name:'刷新动态'}).click();
-  await expect(panel).toContainText('可见来源最近同步 未知');
+  await expect(panel).toContainText('外部证据待核实');
   await expect(panel.getByRole('list',{name:'未结交付'})).toContainText('证据状态未知');
+})
+
+test('按需核对项目来源，仅 GitLab 端撤权时清除仓库时点并保留本地职责',async({page})=>{
+  const api=page.request;
+  const {id,token}=await fixture(api);
+  const user=1000+createHash('sha256').update(token).digest().readUInt32BE();
+  const state='http://127.0.0.1:18173/source-state?user='+user+'&repo=21&mode=revoke';
+  await page.goto('/workbench/');
+  const panel=page.getByRole('region',{name:'工作动态'});
+  await panel.getByRole('combobox',{name:'核实同步来源'}).selectOption(id,{timeout:5000});
+  await expect(panel).toContainText('team/pay');
+  await expect(panel).toContainText('最近成功同步');
+  expect((await api.post(state)).ok()).toBe(true);
+  try {
+    await expect(panel).toContainText('同步范围未知',{timeout:12000});
+    await expect(panel).not.toContainText('team/pay');
+    const snapshot=await read(api);
+    expect(snapshot.highlights.open[0].reason).toContain('证据状态未知');
+    expect(snapshot).not.toHaveProperty('sourceTime');
+  } finally {await api.delete(state)}
 })
 
 import {execFileSync} from 'node:child_process';

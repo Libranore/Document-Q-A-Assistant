@@ -33,9 +33,9 @@ class ProjectOverview {
     record Receipt(String token) {}
     record Display(String account,String space,Window window,Instant asOf,String accessRevision,List<Change> changes) {}
     record Change(String key,Instant at) {}
-    record Access(Map<String,String> joined,Map<String,Map<Long,String>> repositories,String revision) {}
+    record Access(Map<String,String> joined,String revision) {}
     record Result(Instant asOf,String zone,Instant previous,String factsRevision,Map<Section,Integer> counts,
-                  Map<Section,List<Entry>> highlights,List<Entry> items,String nextCursor,Receipt receipt,Instant sourceTime,String accessRevision) {}
+                  Map<Section,List<Entry>> highlights,List<Entry> items,String nextCursor,Receipt receipt,Map<String,String> joined,String accessRevision) {}
 
     private Access access(String account) {
         var joined=new TreeMap<String,String>();
@@ -43,9 +43,13 @@ class ProjectOverview {
             select p.id,p.name from delivery_project p join delivery_member m on m.project=p.id
             where m.account=? and m.accepted=true
             """,r->{joined.put(r.getString(1),r.getString(2));},account);
-        var repositories=new TreeMap<>(DutyCycles.authorized(data,sync,account));
-        var revision=EvidenceSearch.digest(sync.encode(List.of(account,joined.keySet(),repositories)));
-        return new Access(joined,repositories,revision);
+        var connections=data.db.query("""
+            select c.project,c.generation,c.paused from delivery_connection c
+            join delivery_member m on m.project=c.project and m.account=c.account and m.accepted=true
+            where c.account=? order by c.project
+            """,(r,i)->Arrays.asList(r.getString(1),r.getString(2),r.getBoolean(3)),account);
+        return new Access(joined,EvidenceSearch.digest(sync.encode(List.of(account,joined,connections,
+            sync.personal.readVersion(account)))));
     }
 
     @GetMapping(params="access")
@@ -73,8 +77,7 @@ class ProjectOverview {
             assignments(groups.get(Section.changes),account,since,now);
         }
         collectEvents(project,account,since,now,groups);
-        Instant sourceTime=scope==null?null:lastSync(account,groups,scope.repositories);
-        var result=paginate(request,account,space,window,section,cursor,previous,now,groups,sourceTime,scope);
+        var result=paginate(request,account,space,window,section,cursor,previous,now,groups,scope);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);
         if(scope==null) projects.require(project,account);
         else if(!scope.equals(access(account))) throw new ResponseStatusException(CONFLICT);
@@ -83,14 +86,14 @@ class ProjectOverview {
 
     private void assignments(List<Entry> changes,String account,Instant since,Instant now) {
         data.db.query("""
-            select t.project,t.id,p.name,e.plan_version,e.occurred from workbench_duty_event e
+            select t.project,t.id,p.name,e.plan_version,e.occurred,e.action from workbench_duty_event e
             join delivery_task t on t.id=e.task join delivery_project p on p.id=t.project
             join delivery_member m on m.project=t.project and m.account=e.assignee and m.accepted=true
             where e.assignee=? and t.draft_version is null and e.occurred>=? and e.occurred<=?
             """,r->{
                 var task=r.getString(2);
                 changes.add(new Entry(task+"/duty/"+r.getInt(4),r.getString(1),
-                    r.getString(3)+" · 交付 "+task.substring(0,8),r.getTimestamp(5).toInstant(),"指派补证"));
+                    r.getString(3)+" · 交付 "+task.substring(0,8),r.getTimestamp(5).toInstant(),r.getString(6)));
             },account,Timestamp.from(since),Timestamp.from(now));
     }
 
@@ -147,7 +150,7 @@ class ProjectOverview {
 
     private Result paginate(HttpServletRequest request,String account,String space,Window window,Section section,
                             String cursor,Instant previous,Instant now,Map<Section,List<Entry>> groups,
-                            Instant sourceTime,Access scope) {
+                            Access scope) {
         var counts=new EnumMap<Section,Integer>(Section.class);
         var highlights=new EnumMap<Section,List<Entry>>(Section.class);
         groups.forEach((group,rows)->{
@@ -179,23 +182,7 @@ class ProjectOverview {
             receipt=issue(request,new Display(account,space,window,now,accessRevision,changes));
         }
         return new Result(now,ZONE.getId(),previous,revision,counts,highlights,rows.subList(start,end),
-            end<rows.size()?page(binding,end):null,receipt,sourceTime,accessRevision);
-    }
-
-    private Instant lastSync(String account,Map<Section,List<Entry>> groups,Map<String,Map<Long,String>> active) {
-        Set<String> spaces=new HashSet<>();
-        groups.values().forEach(entries->entries.forEach(entry->spaces.add(entry.project)));
-        if(active.isEmpty() || spaces.isEmpty()) return null;
-        var times=new ArrayList<Instant>();
-        data.db.query("""
-            select project,repository_id,last_success from delivery_repository_sync
-            where account=? and healthy=true and instance=? and last_success is not null
-            """,r->{
-                String project=r.getString(1);
-                if(spaces.contains(project) && active.getOrDefault(project,Map.of()).containsKey(r.getLong(2)))
-                    times.add(Instant.parse(r.getString(3)));
-            },account,sync.git.host);
-        return times.stream().max(Comparator.naturalOrder()).orElse(null);
+            end<rows.size()?page(binding,end):null,receipt,brief?scope.joined:null,accessRevision);
     }
 
     private void personalDuties(Map<Section,List<Entry>> groups,String account,Instant now,HttpServletRequest request,
@@ -203,7 +190,7 @@ class ProjectOverview {
         var names=scope.joined;
         // One task can give the same person several duties. Count it once, highest priority first.
         var tasks=new LinkedHashMap<String,Entry>();
-        todos.visibleDuties(account,null,now,request,scope.repositories).stream().filter(item->!item.closed())
+        todos.visibleDuties(account,null,now,request,WorkbenchTodos.Projection.LOCAL_BRIEF).stream().filter(item->!item.closed())
             .sorted(Comparator.comparing(WorkbenchTodos.Item::priority)
                 .thenComparing(WorkbenchTodos.Item::deadline,Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(WorkbenchTodos.Item::key))
