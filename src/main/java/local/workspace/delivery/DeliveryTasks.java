@@ -446,9 +446,12 @@ class DeliveryTasks {
         }));
     }
     @GetMapping("/{id}") View detail(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
-        String account=Accounts.current(request);
+        return inspect(project,id,Accounts.current(request),response,true);
+    }
+    View inspect(String project,String id,String account,HttpServletResponse response,boolean refresh) {
         projects.require(project,account);
-        return runs.execute("detail",response,()->data.tx.execute(tx->report(project,task(project,id),account,true,null)));
+        return runs.execute(refresh?"detail":"report-access",response,
+            ()->data.tx.execute(tx->report(project,task(project,id),account,refresh,null)));
     }
     @PostMapping("/{id}/read")
     View read(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
@@ -460,7 +463,7 @@ class DeliveryTasks {
                   HttpServletRequest request,HttpServletResponse response) {
         return confirm(project,id,Confirmation.parse(body),request,response,true);
     }
-    private static class StaleReport extends RuntimeException {}
+    static class StaleReport extends RuntimeException {}
     @ExceptionHandler(StaleReport.class)
     @ResponseStatus(CONFLICT)
     Map<String,String> staleReport() {

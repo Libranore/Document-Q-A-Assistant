@@ -1,3 +1,4 @@
+import { Report } from './Report'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ClipboardList, RefreshCw } from 'lucide-react'
@@ -110,6 +111,7 @@ function Details({ task, generation, revision, projectName, setOpen }: Preview &
       <p className="mt-4 text-sm text-muted">仅显示本人可独立核实的记录，批准与测试结果以完整报告为准。</p>
       <h2 className="mt-6 mb-2">下一步</h2>
       <p>{current.nextAction}</p>
+      {current.state !== 'DRAFT' && <Report projectId={current.projectId} taskId={current.taskId} generation={generation} />}
       <Button className="mt-5" variant="outline" onClick={() => result.refetch()}>
         <RefreshCw size={15} />刷新摘要
       </Button>
