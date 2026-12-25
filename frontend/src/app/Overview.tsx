@@ -1,4 +1,5 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
+import { AcceptInvitation, CreateProject, Management } from '@/features/settings/Membership'
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { TaskSummary } from '@/features/work/TaskSummary'
@@ -7,16 +8,14 @@ import { Repositories } from '@/features/repositories/Repositories'
 import { Badge } from '@/ui/Brand'
 import { type Space, useWorkspace } from './session'
 
-function Projects({ joined, invitations }: Space) {
+function Projects({ identity, joined, invitations }: Space) {
   const { go } = useWorkspace()
   return (
     <div className="columns">
       <section aria-labelledby="joined">
         <div className="section-head">
           <Boxes size={18} /><h2 id="joined">已加入项目</h2>
-          <Button asChild size="sm" variant="link" className="ml-auto">
-            <a href={legacy('/projects.html')}>管理项目 <ArrowUpRight size={14} /></a>
-          </Button>
+          <CreateProject identity={identity} />
         </div>
         {joined.map(project =>
           <Button key={project.id} variant="ghost" className="entry" aria-label={project.name}
@@ -25,18 +24,23 @@ function Projects({ joined, invitations }: Space) {
             <ChevronRight size={16} className="ml-auto text-muted" />
           </Button>
         )}
-        {!joined.length && <p className="empty">还没有加入项目。你可以先使用个人资料，或在「我的项目」创建项目。</p>}
+        {!joined.length && (
+          <div className="empty">
+            <p>创建项目或接受邀请，和团队一起核对交付。没有 GitLab 也可以先使用个人资料。</p>
+            <Button asChild variant="link" className="mt-2 px-0">
+              <a href={legacy('/')}>跳过引导，前往个人资料</a>
+            </Button>
+          </div>
+        )}
       </section>
       <section aria-labelledby="invited">
         <div className="section-head">
           <Mail size={18} /><h2 id="invited">待接受邀请</h2>
-          {!!invitations.length && <Button asChild size="sm" variant="link" className="ml-auto">
-            <a href={legacy('/projects.html')}>处理邀请 <ArrowUpRight size={14} /></a>
-          </Button>}
         </div>
         {invitations.map(project =>
           <div className="entry" key={project.id}>
             <Badge project={project} /><span>{project.name}</span>
+            <AcceptInvitation identity={identity} project={project} />
           </div>
         )}
         {!invitations.length && <p className="empty">暂无待接受邀请</p>}
@@ -68,7 +72,10 @@ export function Overview(space: Space) {
         {current ? (
           <div className="columns">
             <section>
-              <div className="section-head"><Settings2 size={18} /><h2>项目工作区</h2></div>
+              <div className="section-head">
+                <Settings2 size={18} /><h2>项目工作区</h2>
+                <Management identity={identity} project={current} />
+              </div>
               <Button asChild variant="outline" className="mt-5">
                 <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}>
                   打开项目资料与交付任务 <ArrowUpRight size={16} />

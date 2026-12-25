@@ -41,6 +41,7 @@ class WorkbenchSession implements WebMvcConfigurer, HandlerInterceptor {
         registry.addInterceptor(this).addPathPatterns("/api/gitlab/**", "/api/projects/*/gitlab/**");
         registry.addInterceptor(this).addPathPatterns("/api/workbench/**");
         registry.addInterceptor(this).addPathPatterns("/api/account-session", "/api/accounts", "/api/projects",
+            "/api/projects/*", "/api/projects/*/accept", "/api/projects/*/members", "/api/projects/*/members/*",
             "/api/projects/*/tasks/*/read", "/api/projects/*/tasks/*/complete");
         registry.addInterceptor(this).addPathPatterns("/api/questions", "/api/conversations/**",
             "/api/projects/*/conversations/**", "/api/projects/*/questions", "/api/projects/*/repositories");
