@@ -9,6 +9,6 @@ create table if not exists delivery_duty_cycle (
   cycle integer not null, fingerprint varchar(64) not null, checked_by varchar(64) not null,
   owner_account varchar(64) not null, assignee varchar(64), due_at varchar(64),
   action varchar(16) not null, evidence_needed boolean not null, resolved boolean not null,
-  checked_at varchar(40) not null, access_key varchar(64) not null,
+  checked_at varchar(40) not null, source_ids text not null, access_key varchar(64) not null,
   primary key(task,cycle)
 );

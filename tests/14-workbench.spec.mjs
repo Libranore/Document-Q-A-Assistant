@@ -45,6 +45,12 @@ test('同项多职责按本人显示，补证必须明确指派，失权和转�
   await page.goto('/workbench/');
   await page.getByLabel('待办来源').selectOption('evidence');
   await expect(page.getByRole('button',{name:/补证 · /})).toHaveCount(1);
+  const trigger=page.getByRole('button',{name:'核对本项交付'});
+  await trigger.click();
+  await expect(page.getByRole('dialog',{name:'交付依据'})).toContainText(task.id.slice(0,8));
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(page.getByLabel('待办来源')).toHaveValue('evidence');
   await post(api,url+'/transfer',{account:guest.account});
   expect((await read(request)).items.map(t=>t.role)).toEqual(['confirm']);
   expect((await read(api)).items.map(t=>t.role)).toEqual(['evidence']);
@@ -62,7 +68,7 @@ test('按上海日界、准确时刻和首条命中规则判定 P0–P3',async({
     'src/main/java/local/workspace/delivery/TodoPriority.java']);
   execFileSync('java',['-cp',output,'local.workspace.delivery.PriorityExamples']);
 });
-test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提交开新周期',async({request:api})=>{
+test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提交开新周期',async({request:api,page})=>{
   const account=(await register(api)).account;
   const {id}=await post(api,'/api/projects',{name:'发布核对'});
   const root='/api/projects/'+id,repo='delivery/duty-'+randomUUID().replaceAll('-','');
@@ -78,19 +84,26 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   expect((await rows()).find(i=>i.role==='confirm')).toMatchObject({priority:'P0',cycle:1});
   expect((await rows()).find(i=>i.role==='evidence')).toMatchObject({unassigned:true,closed:false});
   await post(api,path+'/'+id+'/'+task.id,{version:0,term:0,assignee:account});
+  const tester=await register(page.request);
+  await post(api,root+'/members',{account:tester.account});
+  await post(page.request,root+'/accept');
+  const assigned=async()=> (await (await page.request.get(path)).json()).items;
   const {revision,sha}=task.snapshots.at(-1);
   await post(api,url+'/read',{responsibilityVersion:0,revision,sha});
   expect((await rows()).filter(i=>!i.closed)).toHaveLength(2);
+  await post(api,path+'/'+id+'/'+task.id,{version:1,term:0,assignee:tester.account});
+  expect(await assigned()).toMatchObject([{cycle:1,closed:false,role:'evidence'}]);
   await stage('conflict');
   const conflict=await (await api.get(url)).json();
   expect((await rows()).find(i=>i.role==='confirm').priority).toBe('P0');
   const failure=conflict.snapshots.at(-1).items.flatMap(i=>i.evidence).find(e=>e.url.includes('/81/'));
   await stage('explained',failure.digest);
   await api.get(url);
-  expect((await rows()).find(i=>i.role==='evidence')).toMatchObject({cycle:1,closed:true});
+  expect(await assigned()).toMatchObject([{cycle:1,closed:true}]);
   await stage('new');
   await api.get(url);
-  const latest=await rows();
+  const latest=await assigned();
+  expect(JSON.stringify(latest)).not.toMatch(/delivery\/duty|证据冲突|测试失败|已核实补齐/);
   expect(latest.filter(i=>i.role==='evidence')).toEqual(expect.arrayContaining([
     expect.objectContaining({cycle:1,closed:true}),expect.objectContaining({cycle:2,closed:false})]));
 });
