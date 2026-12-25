@@ -32,13 +32,20 @@ function Rows({ entries, label, previous }: { entries: Entry[]; label: string; p
 function SyncPosition({ project, generation, refresh }: Required<Scope> & { refresh: number }) {
   const result = useQuery({
     queryKey: [generation, project, 'activity-sync', refresh],
+    refetchInterval: 3000, refetchOnWindowFocus: 'always',
     queryFn: ({ signal }) => repositoryApi(project, generation).read(false, signal),
   })
-  const repos = result.isSuccess ? result.data.repositories : undefined
+  const { refetch } = result
+  useEffect(() => {
+    const check = () => { void refetch() }
+    window.addEventListener('repository-access-changed', check)
+    return () => window.removeEventListener('repository-access-changed', check)
+  }, [refetch])
+  const repos = result.isSuccess && !result.isFetching ? result.data.repositories : undefined
   return <div className="mt-3 text-xs text-muted">
     {result.isPending ? '正在核实同步范围…' : !repos?.length ? '同步范围未知 · 请在仓库与同步中核实授权' :
       <><p>GitLab 最近成功同步 · 仅限当前可核实来源{result.data?.partial && ' · 部分同步未完成'}</p>
-        {repos.map(repo => <p key={repo.id}>{repo.path} · {time(repo.lastSuccess)}
+        {repos.map(repo => <p key={repo.id}>已授权来源 · {time(repo.lastSuccess)}
           {repo.failed ? ' · 同步失败' : !repo.connected && ' · 待复核'}</p>)}</>}
   </div>
 }
@@ -131,8 +138,9 @@ export function ProjectActivity({ generation, project }: Scope) {
             setSection(key)
           }}>{labels[key]} <b className="text-xl text-link">{data.counts[key]}</b></button>)}
       </div>
-      <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读的交付，证据风险请按权限打开摘要核实。</p>
-      {project && <div className="grid gap-5 pt-4 sm:grid-cols-2">
+      <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读和本人未结的交付，证据风险请按权限打开摘要核实。</p>
+      {project && <div className="grid gap-5 pt-4 xl:grid-cols-3">
+        <div><h3>交付风险与待核对事项</h3><Rows entries={data.highlights.risks} label="需关注的交付" /></div>
         <div><h3>变更时间线</h3><Rows entries={data.highlights.changes} label="时间线" previous={data.previous} /></div>
         <div><h3>近期共享资料</h3><Rows entries={data.highlights.documents} label="已共享版本" /></div>
       </div>}

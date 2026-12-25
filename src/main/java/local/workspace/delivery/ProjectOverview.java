@@ -50,7 +50,8 @@ class ProjectOverview {
         // Local shared events only. The report and restricted repository details remain separate.
         data.db.query("""
             select t.project,t.id,t.owner_account,t.completed,t.cancellation_reason is not null,t.viewed_revision,
-              o.account is null,e.seq,e.action,e.occurred,max(e.seq) over(partition by t.id)
+              o.account is null,e.seq,e.action,e.occurred,max(e.seq) over(partition by t.id),
+              t.viewed_by,t.viewed_at,(select max(s.revision) from delivery_task_snapshot s where s.task=t.id)
             from delivery_task t join delivery_member m on m.project=t.project and m.accepted=true and m.account=?
             left join delivery_member o on o.project=t.project and o.accepted=true and o.account=t.owner_account
             left join delivery_task_event e on e.task=t.id
@@ -59,10 +60,16 @@ class ProjectOverview {
                 String id=r.getString(2),title="交付 "+id.substring(0,8);
                 Instant at=r.getString(10)==null?null:Instant.parse(r.getString(10));
                 if(r.getInt(8)==r.getInt(11) && !r.getBoolean(4) && !r.getBoolean(5)) {
-                    boolean vacant=r.getBoolean(7),unread=r.getObject(6)==null;
+                    boolean vacant=r.getBoolean(7);
+                    boolean unread=!r.getString(3).equals(r.getString(12)) || r.getString(13)==null ||
+                        r.getObject(6)==null || !Objects.equals(r.getObject(6),r.getObject(14));
                     var item=new Entry(id,r.getString(1),title,at,vacant?"待分配":r.getString(3)+(unread?" · 待阅读核对":" · 待处理"));
                     groups.get(Section.open).add(item);
-                    if(vacant || unread) groups.get(Section.risks).add(item);
+                    // The shared workflow has no proof of risk clearance until a terminal decision.
+                    // Do not infer approved tests from the reading marker or another person's report.
+                    if(vacant || unread || account.equals(r.getString(3)))
+                        groups.get(Section.risks).add(new Entry(id,r.getString(1),title,at,
+                            vacant?"待分配":unread?"待负责人阅读核对":"仍待本人处理 · 证据风险需复核"));
                 }
                 if(at!=null && !at.isBefore(since) && !at.isAfter(now))
                     groups.get(Section.changes).add(new Entry(id+"/"+r.getInt(8),r.getString(1),title,at,r.getString(9)));
