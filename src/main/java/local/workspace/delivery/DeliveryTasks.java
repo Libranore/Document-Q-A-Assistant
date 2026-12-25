@@ -559,7 +559,10 @@ class DeliveryTasks {
         var membership=projects.require(project,account);
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         try {
-            return readableReport(project,task,account,membership,refresh,selected);
+            var view=readableReport(project,task,account,membership,refresh,selected);
+            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner))
+                DutyCycles.observe(data,sync,project,view);
+            return view;
         } catch(ResponseStatusException failure) {
             // Cancellation is local. If GitLab is unavailable, expose only the project event history.
             if(task.status()!=Status.CANCELLED || !failure.getStatusCode().is5xxServerError()) throw failure;
