@@ -4,7 +4,7 @@ export type Citation = { url: string; quote: string; digest: string }
 type Version = { repositoryId: number; mr: number; sha: string }
 type Check = Version & {
   repository: string; review: string; implementation: string; test: string
-  evidence: Citation[]; discussions: Citation[]; suggestions: Citation[]
+  evidence: Citation[]; discussions: Citation[]; suggestions: Citation[]; deployment?: Citation[]
 }
 export type Requirement = {
   scenario: string; approval: string; implementation: string; test: string; todo: string

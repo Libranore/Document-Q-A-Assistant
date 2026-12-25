@@ -110,7 +110,8 @@ class DeliveryTasks {
         Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\n"+quote));}
     }
     record MergeCheck(long repositoryId,String repository,int mr,String sha,String review,String implementation,
-                      String test,List<Citation> evidence,List<Citation> discussions,List<Citation> suggestions) {}
+                      String test,List<Citation> evidence,List<Citation> discussions,List<Citation> suggestions,
+                      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Citation> deployment) {}
     record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence,List<MergeCheck> merges,
                @JsonInclude(JsonInclude.Include.NON_EMPTY) String integrationTest,
                @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Citation> integration) {
