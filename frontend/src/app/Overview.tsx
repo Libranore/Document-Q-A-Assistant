@@ -60,8 +60,8 @@ function ContinueWork({ joined }: Space) {
     <h2>继续工作</h2>
     <div className="mt-3 flex flex-wrap gap-2">
       <Button variant="outline" onClick={() => document.getElementById('deliveries')?.focus()}>继续核对交付</Button>
-      <Button variant="outline" asChild><Link to="?view=library">查阅个人资料</Link></Button>
-      <Button variant="outline" asChild><Link to="?view=history">继续个人问答</Link></Button>
+      <Button variant="outline" asChild><Link to="?view=library">打开我的资料库</Link></Button>
+      <Button variant="outline" asChild><Link to="?view=history">继续历史会话</Link></Button>
       {view.recent.filter(id => available.has(id)).slice(0, 3).map(id =>
         <Button variant="ghost" key={id} onClick={() => go(id)}>返回 {available.get(id)}</Button>)}
     </div>

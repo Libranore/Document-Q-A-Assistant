@@ -44,7 +44,7 @@ test('个人简报显示变化后才回执，迟到的旧窗口和未展示的�
   const data = (token: string, more = false) => Response.json({
     counts: { open: 0, risks: 0, changes: 2, documents: 0 },
     highlights: { open: [], risks: [], changes: [] },
-    items: [{ key: token, reason: '创建', title: token }],
+    accessRevision: "allowed", items: [{ key: token, reason: '创建', title: token }],
     receipt: more ? undefined : { token }, nextCursor: more ? 'more' : undefined,
     asOf: '2026-12-24T16:00:00Z', zone: 'Asia/Shanghai',
   })
@@ -53,6 +53,7 @@ test('个人简报显示变化后才回执，迟到的旧窗口和未展示的�
       seen.push(JSON.parse(String(opts.body)).token)
       return Response.json({})
     }
+    if (url.includes('access=')) return Response.json({ accessRevision: 'allowed' })
     if (url.includes('cursor=more')) return new Promise<Response>(resolve => { release = resolve })
     return url.includes('today') ? data('第一项', true) : data('七日范围')
   })
@@ -65,4 +66,22 @@ test('个人简报显示变化后才回执，迟到的旧窗口和未展示的�
   await act(async () => release(data('上一窗口')))
   await waitFor(() => expect(seen).toEqual(['七日范围']))
   expect(screen.queryByText(/上一窗口/)).toBeNull()
+})
+
+test('个人简报授权复验不匹配时隐藏明细与摘要，不能确认旧窗口', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const seen: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('access=')) return Response.json({ accessRevision: 'revoked' })
+    if (url.endsWith('/seen')) seen.push(url)
+    return Response.json({
+      accessRevision: 'previous', counts: { open: 1, risks: 1, changes: 0 },
+      highlights: { open: [{ key: 'old', title: '旧结论', reason: '测试失败' }] },
+      items: [], receipt: { token: 'forbidden' }, asOf: '2026-12-24T16:00:00Z', zone: 'Asia/Shanghai',
+    })
+  })
+  render(<QueryClientProvider client={client}><ProjectActivity generation="login" /></QueryClientProvider>)
+  expect(await screen.findByText(/动态暂不可用/)).toBeVisible()
+  expect(screen.queryByText(/旧结论/)).toBeNull()
+  expect(seen).toEqual([])
 })

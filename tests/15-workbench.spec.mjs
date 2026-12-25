@@ -28,6 +28,7 @@ test('个人简报只确认已展示的变化，预取、跨窗口和迟到的�
   const {url,task}=await fixture(api);
   const first=await read(api);
   expect(first.sourceTime).toBeTruthy();
+  expect(first.accessRevision).toBeTruthy();
   expect(first.zone).toBe('Asia/Shanghai');
   expect(first.items.map(row=>row.key)).toEqual([task.id+'/1']);
   expect((await read(api)).previous).toBeNull();
@@ -91,6 +92,7 @@ test('被指派补证的成员看见未结和建议，撤权后旧回执不能�
   });
   const assigned=await read(request);
   expect(assigned.counts.open).toBe(1);
+  expect(assigned.items.map(row=>row.reason)).toContain('指派补证');
   expect(assigned.highlights.open[0].reason).toContain('补证');
   expect(assigned.highlights.risks[0].reason).toContain('逾期');
   expect((await api.delete(root+'/members/'+guest.account)).ok()).toBe(true);
@@ -99,6 +101,21 @@ test('被指派补证的成员看见未结和建议，撤权后旧回执不能�
   expect(removed.previous).toBeNull();
   expect(removed.counts.open).toBe(0);
   expect(JSON.stringify(removed)).not.toContain('结算核对');
+})
+
+test('已打开的简报撤销仓库连接后遮蔽旧结论，旧回执失效',async({page})=>{
+  const api=page.request;
+  const {root}=await fixture(api);
+  const initial=await read(api);
+  await page.goto('/workbench/');
+  const panel=page.getByRole('region',{name:'工作动态'});
+  await expect(panel.getByRole('list',{name:'未结交付'})).toBeVisible();
+  expect((await api.delete(root+'/connection')).ok()).toBe(true);
+  await expect(panel.getByRole('list',{name:'未结交付'})).toHaveCount(0,{timeout:8000});
+  expect((await api.post(path+'/seen',{data:initial.receipt})).status()).toBe(409);
+  await panel.getByRole('button',{name:'刷新动态'}).click();
+  await expect(panel).toContainText('可见来源最近同步 未知');
+  await expect(panel.getByRole('list',{name:'未结交付'})).toContainText('证据状态未知');
 })
 
 import {execFileSync} from 'node:child_process';
@@ -154,5 +171,15 @@ test('自然日边界、分页与同刻变化，最后一页以前不发查看�
     await post(request,base+path+'/seen',end.receipt);
     expect((await query({})).items).toEqual([]);
     expect((await query({window:'week'})).previous).toBeNull();
+    await stop(app);
+    // Simulate an event timestamped before the read but only committed after the acknowledgement.
+    const late="insert into delivery_task_event select task,15,'转交',actor,assignee,'"+at(0)+"' from delivery_task_event where seq=1";
+    expect(run('java','-cp',h2,'org.h2.tools.Shell','-url',url,'-user','','-password','','-sql',late)).not.toContain('Error:');
+    await boot();
+    await post(request,base+'/api/account-session',user);
+    const delayed=await query({});
+    expect(delayed.items.map(item=>item.reason)).toEqual(['转交']);
+    await post(request,base+path+'/seen',delayed.receipt);
+    expect((await query({})).items).toEqual([]);
   } finally {if(app) await stop(app)}
 })
