@@ -12,7 +12,7 @@ const task = '/api/workbench/projects/' + id + '/tasks/' + id
 const cursor = 'cursor=' + id + '[.][a-f0-9]{64}'
 const overview = '/api/workbench/overview(?:[?](?:project=' + id + '(?:&' + cursor + ')?|' + cursor + '))?'
 const previews = new RegExp('^(?:' + overview + '|' + task + '/(?:summary(?:/access)?|report/access))$')
-const commands = new RegExp('^' + task + '/(?:report|read)$')
+const commands = new RegExp('^' + task + '/(?:report|read|complete)$')
 
 export default defineConfig(({ command }) => ({
   base: '/workbench/',

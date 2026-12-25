@@ -16,7 +16,7 @@ export type Snapshot = {
 }
 export type ReportView = {
   id: string; owner: string; status: 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
-  canRead: boolean; responsibilityVersion: number; read: boolean; versionStatus: string
+  canComplete: boolean; canRead: boolean; responsibilityVersion: number; read: boolean; versionStatus: string
   history: { action: string; actor: string; at: string; reason?: string; assignee: string }[]
   target: { repository: string; issue: number; mr: number } | null
   snapshots: Snapshot[]
@@ -37,14 +37,14 @@ export function reportApi(scope: Scope) {
   const { generation, taskId } = scope
   const root = base(scope)
   const headers = { 'X-Session-Generation': generation, 'Content-Type': 'application/json' }
-  return async ({ signal, read }: { signal: AbortSignal; read?: ReportView }) => {
+  return async ({ signal, read, complete }: { signal: AbortSignal; read?: ReportView; complete?: boolean }) => {
     const current = read?.snapshots.at(-1)
-    if (read && (!current || !read.canRead)) throw new Error('当前报告不可标记阅读')
+    if (read && (!current || !(complete ? read.canComplete : read.canRead))) throw new Error('当前报告不可确认')
     const body = current && JSON.stringify({
       responsibilityVersion: read?.responsibilityVersion, revision: current.revision,
       ...(current.versions?.length ? { versions: current.versions } : { sha: current.sha }),
     })
-    const response = await fetch(root + (read ? '/read' : '/report'), {
+    const response = await fetch(root + (complete ? '/complete' : read ? '/read' : '/report'), {
       method: 'POST', headers, signal, body, cache: 'no-store', redirect: 'error',
     })
     if (!response.ok) throw new RequestError(response.status)
