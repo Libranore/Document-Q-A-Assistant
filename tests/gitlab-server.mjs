@@ -146,7 +146,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=961)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=961) || [971,972].includes(userId)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -162,7 +162,8 @@ createServer(async(req,res)=>{
         const row=rows.find(r=>path.endsWith('/'+r.id));
         return send(row||{},row?200:404);
       }
-      const pair=userId>=940 || [935,936].includes(userId);
+      // 971/972 supply integration records through the issue, never via the default CI fixture.
+      const pair=(userId>=940 && ![971,972].includes(userId)) || [935,936].includes(userId);
       const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
       const jointScope=updates.has(userId+'/explicit')?'（MR：team/frontend!12、team/pay!12）':'';
@@ -199,7 +200,7 @@ createServer(async(req,res)=>{
       if(path==='/pipelines/1/jobs') return send([{id:2,commit:{id:sha},artifacts_file:{filename:'report.zip'}}]);
       if(path==='/jobs/2/artifacts/delivery-tests.json') {
         if(id===31 && revoked.has(userId+'/artifact')) return send({},403);
-        const results=[single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:userId===931?'blue':'',result:'pass'}));
+        const results=[single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:[931,971,972].includes(userId)?'blue':'',result:'pass'}));
         if(pair && id===31 && !updates.has(key)) results.push({...results[1],versions:[
           {repositoryId:31,mr:12,sha:first},{repositoryId:21,mr:12,sha:second}
         ]});
