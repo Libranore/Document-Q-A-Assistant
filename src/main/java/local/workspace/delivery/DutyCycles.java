@@ -61,11 +61,11 @@ final class DutyCycles {
         boolean missing=report.items().isEmpty() || report.items().stream().anyMatch(row->!row.test().equals("通过"));
         String action=conflict?"conflict":failure?"failure":report.verified()?"confirm":"blocked";
         var db=data.db;
-        record Last(int cycle,String key,boolean needed) {}
+        record Last(int cycle,String key,boolean needed,boolean resolved) {}
         var last=db.query("""
-            select cycle,fingerprint,evidence_needed from delivery_duty_cycle where task=? order by cycle desc limit 1
-            """,(r,i)->new Last(r.getInt(1),r.getString(2),r.getBoolean(3)),view.id()).stream().findFirst().orElse(null);
-        if(last==null || !last.key.equals(fingerprint)) {
+            select cycle,fingerprint,evidence_needed,resolved from delivery_duty_cycle where task=? order by cycle desc limit 1
+            """,(r,i)->new Last(r.getInt(1),r.getString(2),r.getBoolean(3),r.getBoolean(4)),view.id()).stream().findFirst().orElse(null);
+        if(last==null || !last.key.equals(fingerprint) || (last.needed && last.resolved && missing)) {
             db.update("""
                 insert into delivery_duty_cycle(task,cycle,fingerprint,checked_by,owner_account,assignee,due_at,
                     action,evidence_needed,resolved,checked_at,access_key,source_ids)

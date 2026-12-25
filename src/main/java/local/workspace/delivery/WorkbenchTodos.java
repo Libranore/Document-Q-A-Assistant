@@ -64,7 +64,7 @@ class WorkbenchTodos {
                 update delivery_duty set assignee=?,due_at=?,plan_version=plan_version+1 where task=? and plan_version=?
                 """,tester,due,task,input.version)!=1) throw new ResponseStatusException(CONFLICT);
             db.update("""
-                update delivery_duty_cycle set assignee=?,due_at=? where task=? and
+                update delivery_duty_cycle set assignee=?,due_at=? where task=? and (not resolved or not evidence_needed) and
                   cycle=(select max(cycle) from delivery_duty_cycle where task=?)
                 """,tester,due,task,task);
             return Map.of("version",input.version+1);
@@ -120,11 +120,15 @@ class WorkbenchTodos {
                 boolean vacant=!closed && admin && r.getBoolean(22);
                 if((mine && (!past || visible)) || vacant)
                     items.add(item(space,task,owner,"confirm",due,action,closed,vacant,state,cycle,at,plan,now));
-                boolean openSlot=!closed && admin && r.getBoolean(23);
+                // Once supplied, this duty belongs to its original tester. The plan may already describe the next cycle.
+                boolean supplied=r.getBoolean(16) && r.getBoolean(15);
+                if(supplied) {
+                    tester=r.getString(19);
+                    due=r.getString(20);
+                }
+                boolean openSlot=!closed && !supplied && admin && r.getBoolean(23);
                 boolean needs=r.getBoolean(15) || r.getInt(11)==0 && tester!=null;
                 if(needs && (account.equals(tester) || openSlot)) {
-                    boolean supplied=r.getBoolean(16) && r.getBoolean(15);
-                    if(openSlot && supplied) return;
                     String dutyStatus=closed?state:supplied?"补证职责已结束":"核对测试和运行版本";
                     items.add(item(space,task,tester,"evidence",due,"duty",closed || supplied,openSlot,
                         dutyStatus,r.getInt(11),at,supplied?null:plan,now));
