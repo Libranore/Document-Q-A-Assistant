@@ -34,6 +34,11 @@ test('离任保留历史，过期转交拒绝，取消只审计一次',async({pa
   const [left]=(await read()).items;
   expect(left).toMatchObject({unassigned:true,owner:guest.account});
   await page.goto('/workbench/p/'+id);
+  await expect(page.getByText('交付责任与历史',{exact:false})).toHaveCount(1);
+  await page.getByRole('button',{name:'返回个人空间'}).click();
+  await expect(page.getByRole('heading',{name:'工作概览'})).toBeVisible();
+  await expect(page.getByText('交付责任与历史',{exact:false})).toHaveCount(0);
+  await page.locator('main').getByRole('button',{name:'结算核对',exact:true}).click();
   await page.getByText('待分配 · 1').click();
   await page.getByLabel('接手成员').selectOption(owner.account);
   await page.getByRole('button',{name:'确认转交'}).click();
