@@ -81,6 +81,32 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
+        var items=visibleDuties(account,project,now,request);
+        boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
+        items.removeIf(i->!source.equals("all") && !source.equals(i.role)
+            || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
+                case all -> true;
+                case today -> i.today;
+                case overdue -> i.overdue;
+                case completed -> i.closed;
+                case pending -> i.pending;
+            });
+        items.sort(Comparator.comparing(Item::closed).thenComparing(Item::priority)
+            .thenComparing(Item::deadline,Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Item::key));
+        String revision=EvidenceSearch.digest(sync.encode(Arrays.asList(account,request.getSession().getAttribute("generation"),
+            project,filter,source,priority,items)));
+        int start=0;
+        if(cursor!=null) {
+            if(!cursor.matches("[1-9][0-9]{0,7}[.][0-9a-f]{64}")) throw new ResponseStatusException(BAD_REQUEST);
+            start=Integer.parseInt(cursor.split("[.]")[0]);
+            if(start>=items.size() || !cursor.equals(token(start,revision))) throw new ResponseStatusException(CONFLICT);
+        }
+        int end=Math.min(items.size(),start+30);
+        return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
+            items.subList(start,end),end<items.size()?token(end,revision):null);
+    }
+    // Same membership, lifecycle and evidence rules for the brief and the filtered list.
+    List<Item> visibleDuties(String account,String project,Instant now,HttpServletRequest request) {
         var access=DutyCycles.authorized(data,sync,account);
         var items=new ArrayList<Item>();
         data.db.query("""
@@ -138,29 +164,9 @@ class WorkbenchTodos {
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);
-        boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
-        items.removeIf(i->!source.equals("all") && !source.equals(i.role)
-            || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
-                case all -> true;
-                case today -> i.today;
-                case overdue -> i.overdue;
-                case completed -> i.closed;
-                case pending -> i.pending;
-            });
-        items.sort(Comparator.comparing(Item::closed).thenComparing(Item::priority)
-            .thenComparing(Item::deadline,Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Item::key));
-        String revision=EvidenceSearch.digest(sync.encode(Arrays.asList(account,request.getSession().getAttribute("generation"),
-            project,filter,source,priority,items)));
-        int start=0;
-        if(cursor!=null) {
-            if(!cursor.matches("[1-9][0-9]{0,7}[.][0-9a-f]{64}")) throw new ResponseStatusException(BAD_REQUEST);
-            start=Integer.parseInt(cursor.split("[.]")[0]);
-            if(start>=items.size() || !cursor.equals(token(start,revision))) throw new ResponseStatusException(CONFLICT);
-        }
-        int end=Math.min(items.size(),start+30);
-        return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
-            items.subList(start,end),end<items.size()?token(end,revision):null);
+        return items;
     }
+
     private static String token(int offset,String revision) {
         return offset+"."+EvidenceSearch.digest(revision+"/"+offset);
     }
