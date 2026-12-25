@@ -199,6 +199,46 @@ class ProjectQuestions {
         if(runs.progress(key).status().equals("paused")) runs.advance(id,key,account);
         return conversation(id,key,request,response);
     }
+    // The old endpoint lists only unfinished runs. A history title must not expose
+    // a repository the current viewer can no longer read, even before opening the chat.
+    @GetMapping(value="/conversations",params="history=true")
+    List<InquiryRuns.Entry> history(@PathVariable String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(id,account);
+        record Title(String key,String question,com.fasterxml.jackson.databind.JsonNode payload) {}
+        var rows=data.db.query("""
+            select id,question,payload from delivery_chat where project=? and account=? order by cutoff desc,id
+            """,(r,i)->new Title(r.getString(1),r.getString(2),
+                sync.decode(r.getString(3),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){})),id,account);
+        if(rows.isEmpty()) return List.of();
+        var readable=new HashMap<Long,String>();
+        for(long number:sync.associated(id,account)) {
+            try {
+                var access=sync.verified(id,account,number);
+                if(access!=null && access.healthy()) readable.put(number,access.repository());
+            } catch(ResponseStatusException e) {
+                if(!e.getStatusCode().is5xxServerError()) throw e;
+            }
+        }
+        projects.require(id,account);
+        readable.keySet().retainAll(sync.repositories(id));
+        return rows.stream().map(row->{
+            var payload=row.payload();
+            long repo=payload.path("scope").path("repositoryId").asLong(0);
+            boolean visible=repo==0 || readable.containsKey(repo);
+            var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
+            for(var ref:refs) {
+                String name=ref.path("repository").asText();
+                if(name.equals("shared") || name.equals("personal")) continue;
+                if(ref.hasNonNull("repositoryId")) visible &= name.equals(readable.get(ref.path("repositoryId").asLong()));
+                else visible &= readable.containsValue(name);
+            }
+            var names=REPOSITORY.matcher(row.question());
+            while(names.find()) visible &= readable.containsValue(names.group());
+            return new InquiryRuns.Entry(row.key(),visible?row.question():"所选资料不可读");
+        }).toList();
+    }
+
     @GetMapping("/conversations")
     List<InquiryRuns.Entry> unfinished(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);

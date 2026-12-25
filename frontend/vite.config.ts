@@ -12,7 +12,12 @@ const version = '/versions/[1-9][0-9]*'
 const personal = '/api/manuals/' + objectId
 const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
+const conversation = library + '/conversations/' + objectId
 const libraryRoutes = [
+  { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
+  { path: library + '/(?:repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },
+  { path: conversation + '(?:/events|/evidence/[a-f0-9]{64}(?:[?]expand=true)?)?', methods: ['GET'] },
+  { path: '/api/questions|' + library + '/questions[?]background=true|' + conversation + '/resume', methods: ['POST'] },
   { path: '/api/manuals|' + library + '/(?:folders|documents)|' + document + '/versions', methods: ['GET', 'POST'] },
   { path: personal + version + '/source|' + document + version, methods: ['GET'] },
   { path: personal + '(?:/versions|' + version + '/(?:archive|retry))|' + library + '/shares', methods: ['POST'] },

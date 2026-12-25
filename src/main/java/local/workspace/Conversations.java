@@ -29,6 +29,20 @@ class Conversations {
         db.sql("update conversation set busy=false").update();
     }
 
+    record Entry(UUID id, String question) {}
+
+    List<Entry> list() {
+        return db.sql("""
+                select t.conversation_id,t.question from conversation_turn t
+                join (select c.id,min(s.turn_order) as first_turn,max(s.turn_order) as latest_turn
+                      from conversation c join conversation_turn s on s.conversation_id=c.id
+                      where c.owner=? group by c.id) a
+                  on a.id=t.conversation_id and a.first_turn=t.turn_order
+                order by a.latest_turn desc
+                """).param(scope.owner()).query((rs, row) ->
+                new Entry(rs.getObject(1, UUID.class), rs.getString(2))).list();
+    }
+
     List<Turn> history(UUID conversation) {
         String owner=scope.owner();
         var owners=db.sql("select owner from conversation where id=?").param(conversation).query(String.class).list();
