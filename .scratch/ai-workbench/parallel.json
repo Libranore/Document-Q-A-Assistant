@@ -12,7 +12,7 @@
       "resources": [
         "会话入口",
         "引用读取",
-        "协调者串行负责两票的 Vite 代理及 Workbench 会话拦截配置"
+        "协调者串行负责两票的 Vite 代理、Workbench 会话拦截配置和 tests/gitlab-server.mjs 测试身份（08 使用 921、922，11 使用 971、972）"
       ],
       "files": [
         "frontend/src/app/Shell.tsx",
