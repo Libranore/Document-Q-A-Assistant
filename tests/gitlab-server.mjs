@@ -4,7 +4,8 @@ import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 const failures=new Set(),revoked=new Set(),updates=new Set();
-const grants=new Map(), integrationNotes=new Map();
+const heldRepositories=new Set(),readingRepositories=new Set();
+const grants=new Map(), integrationNotes=new Map(), delayedNotes=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
 const date=day=>'2026-04-'+String(day).padStart(2,'0')+'T02:00:00Z';
 const revisions=[first,second,code].map((sha,i)=>({id:i+1,head_commit_sha:sha,created_at:date([1,4,11][i])}));
@@ -24,7 +25,8 @@ createServer(async(req,res)=>{
   if(url.pathname==='/integration') {
     let body=''; for await(const chunk of req) body+=chunk;
     const rows=JSON.parse(body).map((result,index)=>({id:101+index,body:'交付测试\n'+JSON.stringify(result)}));
-    integrationNotes.set(Number(url.searchParams.get('user')),rows);
+    const target=url.searchParams.has('duringReview')?delayedNotes:integrationNotes;
+    target.set(Number(url.searchParams.get('user')),rows);
     return send({});
   }
   if(url.pathname==='/health') return send({});
@@ -47,6 +49,12 @@ createServer(async(req,res)=>{
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/hold-repository') {
+    const key=url.searchParams.get('key');
+    if(req.method==='PUT') heldRepositories.add(key);
+    if(req.method==='DELETE') heldRepositories.delete(key);
+    return send({reading:readingRepositories.has(key)});
+  }
   if(url.pathname==='/hold-task-tool') {
     const token=url.searchParams.get('token');
     if(req.method==='PUT') heldIssues.add(token);
@@ -108,7 +116,8 @@ createServer(async(req,res)=>{
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
   if(!token && url.pathname!=='/source-state') return send({},403);
-  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
+  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)
+      && (token!=='pat-958' || url.searchParams.has('iids[]'))){
     readingIssues.add(token);
     while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));
     readingIssues.delete(token);
@@ -145,13 +154,20 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
+  if(([921,922,923,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
+    if(!path && updates.has(userId+'/metadata-offline-'+id)) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
+    if(path==='/repository/tree' && heldRepositories.has(key)) {
+      readingRepositories.add(key);
+      while(heldRepositories.has(key) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));
+      readingRepositories.delete(key);
+      if(res.destroyed) return;
+    }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
     if(userId>=940 || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
@@ -161,7 +177,12 @@ createServer(async(req,res)=>{
         const row=rows.find(r=>path.endsWith('/'+r.id));
         return send(row||{},row?200:404);
       }
-      const pair=userId>=940 || [935,936].includes(userId);
+      // 971/972 supply integration records through the issue, never via the default CI fixture.
+      if(userId===971 && id===31 && path.startsWith('/deployments')) {
+        const deploy={id:73,iid:4,sha,status:'success',environment:{id:9,name:'production'}};
+        return send(path==='/deployments'?[deploy]:deploy);
+      }
+      const pair=(userId>=940 && ![971,972].includes(userId)) || [935,936].includes(userId);
       const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
       const jointScope=updates.has(userId+'/explicit')?'（MR：team/frontend!12、team/pay!12）':'';
@@ -182,6 +203,10 @@ createServer(async(req,res)=>{
         approved:id!==21 || pair && !updates.has(userId+'/pending'),approved_by:[{username:'reviewer'+id}]}]});
       if(path===mr+'/notes') return send([revised?notes[1]:notes[0],note,suggestion]);
       if(path===mr+'/notes/38') {
+        if(id===21 && delayedNotes.has(userId)) {
+          integrationNotes.set(userId,delayedNotes.get(userId));
+          delayedNotes.delete(userId);
+        }
         if(id===21 && updates.delete(userId+'/concurrent')) updates.add(userId+'/31');
         if(id===21 && updates.delete(userId+'/concurrent-review')) updates.add(userId+'/withdraw');
         return send(note);
@@ -198,7 +223,7 @@ createServer(async(req,res)=>{
       if(path==='/pipelines/1/jobs') return send([{id:2,commit:{id:sha},artifacts_file:{filename:'report.zip'}}]);
       if(path==='/jobs/2/artifacts/delivery-tests.json') {
         if(id===31 && revoked.has(userId+'/artifact')) return send({},403);
-        const results=[single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:userId===931?'blue':'',result:'pass'}));
+        const results=[single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:[931,971,972].includes(userId)?'blue':'',result:'pass'}));
         if(pair && id===31 && !updates.has(key)) results.push({...results[1],versions:[
           {repositoryId:31,mr:12,sha:first},{repositoryId:21,mr:12,sha:second}
         ]});
@@ -214,6 +239,9 @@ createServer(async(req,res)=>{
       if(path==='/merge_requests/'+iid+'/closes_issues') return send([{project_id:id===31?32:id,iid:12}]);
       if(path==='/merge_requests/'+iid) return send({iid,sha,description:id===12 && !updates.has(key)?'Closes #12 and other/team/docs#12 or team/docs#123':'See team/docs#12'});
     }
+    if(path==='/merge_requests' && userId===959 && id===31)
+      return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
+        detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
     if(path==='/merge_requests') return send([{iid:12}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});

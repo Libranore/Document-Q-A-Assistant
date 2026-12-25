@@ -25,7 +25,9 @@ function deployment(info) {
     DRILL_LEGACY_VOLUME:prefix+'-legacy',DELIVERY_IMAGE:stable,DELIVERY_PORT:process.env.DRILL_PORT || '18928',
     DELIVERY_DB_PASSWORD:randomBytes(24).toString('hex'),DELIVERY_TOKEN_KEY:randomBytes(32).toString('base64'),
     DELIVERY_GITLAB_URL:'http://127.0.0.1:18173',MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
-    MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'};
+    DELIVERY_OAUTH_CLIENT_ID:'fixture',DELIVERY_OAUTH_CLIENT_SECRET:'local-only',
+    DELIVERY_OAUTH_REDIRECT_URI:'http://127.0.0.1:'+(process.env.DRILL_PORT || '18928')+'/api/gitlab/callback',
+    WORKBENCH_ENABLED:'true',MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'};
   const run=(cmd,args,options={})=>execFileSync(cmd,args,{env,encoding:'utf8',stdio:['pipe','pipe','pipe'],...options}).trim();
   const docker=(...args)=>run('docker',args), compose=(...args)=>docker('compose',...args);
   const projects=new Set();
@@ -34,12 +36,34 @@ function deployment(info) {
   const archive=info.outputPath('release.dump');
   const recover=op=>run('sh',['ops/recovery.sh',op,archive]);
   const up=()=>compose('up','-d','--wait','--wait-timeout','75');
-  const releaseId=docker('image','inspect','--format','{{.Id}}',stable);
-  // Pin the previous build locally even if the public release tag is moved during the upgrade.
-  const pinned=prefix+':previous';
+  const imageId=name=>docker('image','inspect','--format','{{.Id}}',name);
+  const releaseId=imageId(stable);
+  const previous=process.env.DELIVERY_PREVIOUS_IMAGE;
+  const previousId=previous && imageId(previous);
+  if(previousId===releaseId) throw Error('Cross-version drill requires two distinct images');
+  // Pin the release build locally even if the public release tag is moved during the upgrade.
+  const pinned=prefix+':stable';
   docker('tag',releaseId,pinned);env.DELIVERY_IMAGE=pinned;
   return {
-    select,up,compose,recover,baseURL:'http://127.0.0.1:'+env.DELIVERY_PORT,
+    releaseId,previousId,select,up,compose,recover,
+    usePrevious(){
+      // Only run the old reader on a disposable clone of the backup with the new UI disabled.
+      // A pre-cutover reader may still serve the manual at /. Probe its project page.
+      const override=info.outputPath('reader.json');
+      const probe="import urllib.request as u; u.urlopen('http://127.0.0.1:8088/projects.html',timeout=3).close()";
+      writeFileSync(override,JSON.stringify({services:{app:{healthcheck:{test:['CMD','python','-c',probe]}}}}));
+      env.COMPOSE_FILE+=delimiter+override;
+      docker('tag',previousId,prefix+':reader');
+      env.DELIVERY_IMAGE=prefix+':reader';
+      env.WORKBENCH_ENABLED='false';
+    },
+    disable(){
+      // The fixtures share the app network namespace. Release it before recreating the app.
+      compose('rm','-s','-f','fixtures');
+      env.WORKBENCH_ENABLED='false';
+      up();
+    },
+    baseURL:'http://127.0.0.1:'+env.DELIVERY_PORT,
     async legacy(){
       docker('create','--name',legacy,'--user','0','-v',env.DRILL_LEGACY_VOLUME+':/seed',
         '-e','SPRING_DATASOURCE_URL=jdbc:h2:file:/seed/manuals',
@@ -51,6 +75,8 @@ function deployment(info) {
           "import json,urllib.request;print(len(json.load(urllib.request.urlopen('http://localhost:8088/api/manuals'))))");}
         catch{return '';}
       },{timeout:30000}).toBe('2');
+      expect(docker('exec',legacy,'python','-c',
+        "import urllib.request as u;print('/workspace.js' in u.urlopen('http://localhost:8088/workbench/').read().decode())")).toBe('True');
       docker('stop',legacy);
     },
     counts(){
@@ -62,6 +88,7 @@ function deployment(info) {
       compose('exec','-T','fixtures','node','-e',"fetch(process.argv[1],{method:'POST'}).then(r=>{if(!r.ok)process.exit(1)})",url);
     },
     breakUpgrade(){
+      compose('rm','-s','-f','fixtures');
       const dockerfile=[
         'FROM '+pinned,
         'RUN echo "create table upgrade_probe(revision integer);" > /tmp/upgrade.sql',
@@ -85,7 +112,7 @@ function deployment(info) {
         compose('down','--volumes','--remove-orphans');
       }
       docker('volume','rm',env.DRILL_LEGACY_VOLUME);
-      for(const image of [broken,pinned])
+      for(const image of [broken,pinned,prefix+':reader'])
         try{docker('image','rm',image);}catch{/* An earlier setup step may have failed. */}
     },
   };
@@ -174,6 +201,11 @@ async function verify(browser,d,f) {
     await expect(page.locator('#taskReport')).toContainText('补测');
     d.stage('passed');await page.getByRole('button',{name:'重新核对'}).click();
     await expect(page.locator('#taskReport details[open]')).toContainText('通过');
+    const active=task+f.pending;
+    const latest=await (await api.get(active)).json();
+    expect(latest).toMatchObject({read:false,canComplete:false,canRead:true});
+    const {sha:head,revision}=latest.snapshots.at(-1);
+    expect((await api.post(active+'/complete',{data:{sha:head,revision,responsibilityVersion:latest.responsibilityVersion}})).status()).toBe(409);
     await page.getByRole('button',{name:'我已阅读最新完整报告'}).click();
     await page.getByRole('button',{name:'完成交付任务'}).click();
     await page.getByRole('button',{name:'确认完成',exact:true}).click();
@@ -190,6 +222,22 @@ test('从发布备份恢复到新实例并在升级失败后回退',async({brows
   try {
     d.select('source');await d.legacy();d.up();
     const f=await seed(browser,d);
+    const home=await browser.newPage({baseURL:d.baseURL});
+    try {
+      const api=home.request;
+      await post(api,'/api/account-session',owner);
+      await home.goto('/');
+      await expect(home).toHaveURL(/\/workbench\/$/);
+      await expect(home.getByRole('heading',{name:'个人简报'})).toBeVisible();
+      const target='/workbench/p/'+f.id;
+      const auth=await post(api,'/api/gitlab/authorize?returnTo='+encodeURIComponent(target),{});
+      const state=new URL(auth.url).searchParams.get('state');
+      expect(state).toBeTruthy();
+      const callback=await api.get('/api/gitlab/callback',{params:{state,error:'access_denied'},maxRedirects:0});
+      expect(callback.status()).toBe(303);
+      expect(callback.headers().location).toBe(target+'?oauth=cancelled');
+    } finally {await home.close();}
+
     d.compose('stop','fixtures','app');
     const counts=d.counts();
     d.recover('backup');
@@ -203,11 +251,45 @@ test('从发布备份恢复到新实例并在升级失败后回退',async({brows
       d.up();
       timings[phase+'ReadyMs']=Date.now()-begin;
       expect(d.counts()).toBe(counts);
+      if(phase==='rollback'){
+        d.disable();
+        const old=await browser.newPage({baseURL:d.baseURL});
+        try {
+          await old.goto('/workbench/');
+          await expect(old).toHaveURL(/\/projects\.html$/);
+          await expect(old.getByLabel('密码',{exact:true})).toBeVisible();
+        } finally {await old.close();}
+      }
       await verify(browser,d,f);
       timings[phase+'VerifiedMs']=Date.now()-begin;
       d.compose('stop','fixtures','app');
     }
-    const result={...timings,tables:counts.split('\n').length,counts};
+    if(d.previousId){
+      d.select('previous');
+      d.usePrevious();
+      d.recover('restore');
+      expect(d.counts()).toBe(counts);
+      d.up();
+      const old=await browser.newPage({baseURL:d.baseURL});
+      try {
+        const api=old.request;
+        await post(api,'/api/account-session',owner);
+        await old.goto(bookmark);
+        await old.getByRole('region',{name:'回答',exact:true}).getByRole('link').first().click();
+        await expect(old.locator('mark')).toHaveText('最多重试 3 次');
+        const task=f.root+'/tasks/';
+        const frozen=await (await api.get(task+f.done)).json();
+        expect(frozen.completed).toBe(true);
+        expect(frozen.snapshots.at(-1).sha).toBe(sha);
+        d.stage('passed');
+        const current=await (await api.get(task+f.pending)).json();
+        expect(current).toMatchObject({read:false,canComplete:false,canRead:true});
+        const {revision,sha:head}=current.snapshots.at(-1);
+        const data={revision,sha:head,responsibilityVersion:current.responsibilityVersion};
+        expect((await api.post(task+f.pending+'/complete',{data})).status()).toBe(409);
+      } finally {await old.close();}
+    }
+    const result={releaseId:d.releaseId,previousId:d.previousId??null,...timings,tables:counts.split('\n').length,counts};
     writeFileSync(info.outputPath('recovery.json'),JSON.stringify(result,null,2));
     console.log('Recovery drill',timings);
   } finally {d.cleanup();}

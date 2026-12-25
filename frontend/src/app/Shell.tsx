@@ -1,13 +1,18 @@
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useMatch } from 'react-router'
-import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard, Settings } from 'lucide-react'
-import { type Identity, legacy, projects, identity as checkIdentity, RequestError } from '@/transport/api'
+import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard } from 'lucide-react'
+import { type Identity, projects, identity as checkIdentity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
+import { IdentityDialog, useBindingChanges } from './GitLabIdentity'
 import { Overview } from './Overview'
+import { Link } from 'react-router'
+import { History, useHistoryView } from '@/features/history/History'
+import { MessageSquareText } from 'lucide-react'
+import { Library, useLibraryView } from '@/features/library/Library'
 
 function Switcher({ current, joined }: Space) {
   const { go } = useWorkspace()
@@ -38,7 +43,9 @@ function Switcher({ current, joined }: Space) {
 
 function Navigation(space: Space & { toggle?: ReactNode }) {
   const { current, joined, identity } = space
-  const { view, go } = useWorkspace()
+  const { view, go, dispatch } = useWorkspace()
+  const library = useLibraryView()
+  const history = useHistoryView()
   const recent = view.recent.map(id => joined.find(p => p.id === id)).filter(p => !!p)
   return (
     <>
@@ -47,16 +54,23 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
       </div>
       <Switcher {...space} />
       <nav className="grow">
-        <Button variant="ghost" className="nav-item" aria-current="page" onClick={() => go(current?.id)}>
+        <Button variant="ghost" className="nav-item" aria-current={library || history ? undefined : 'page'} onClick={() => go(current?.id)}>
           <LayoutDashboard size={18} />{current ? '项目概览' : '工作概览'}
         </Button>
         <Button asChild variant="ghost" className="nav-item">
-          {current
-            ? <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}><Files size={18} />项目资料与交付</a>
-            : <a href={legacy('/')}><Files size={18} />个人资料</a>}
+          <Link to="?view=library" aria-current={library ? 'page' : undefined}
+            onClick={() => dispatch({ type: 'mobile', open: false })}>
+            <Files size={18} />{current ? '项目资料' : '个人资料'}
+          </Link>
         </Button>
         <Button asChild variant="ghost" className="nav-item">
-          <a href={legacy('/projects.html')}><Boxes size={18} />我的项目</a>
+          <Link to="?view=history" aria-current={history ? 'page' : undefined}
+            onClick={() => dispatch({ type: 'mobile', open: false })}>
+            <MessageSquareText size={18} />{current ? '项目问答' : '个人问答'}
+          </Link>
+        </Button>
+        <Button variant="ghost" className="nav-item" onClick={() => go()}>
+          <Boxes size={18} />我的项目
         </Button>
         {!!recent.length && <p className="mb-2 mt-5 border-t px-3 pt-4 text-xs text-muted">最近项目</p>}
         {recent.map(p => (
@@ -65,9 +79,7 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
           </Button>
         ))}
       </nav>
-      <Button asChild variant="ghost" className="nav-item">
-        <a href={legacy('/projects.html?account')}><Settings size={18} />账号设置</a>
-      </Button>
+      <IdentityDialog identity={identity} current={current} />
       <div className="mt-3 flex items-center gap-3 border-t px-2 py-4">
         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-tint text-link">{identity.account[0]}</span>
         <b className="truncate">{identity.account}</b>
@@ -78,6 +90,8 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
 
 function Workspace(space: Space & { onExit: () => void }) {
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
+  const library = useLibraryView()
+  const history = useHistoryView()
   const ThemeIcon = theme === '浅色' ? Sun : theme === '深色' ? Moon : Monitor
   const button = useRef<HTMLButtonElement>(null)
   const restore = useRef(false)
@@ -115,7 +129,7 @@ function Workspace(space: Space & { onExit: () => void }) {
           ) : view.collapsed && toggle}
           <span className="truncate text-muted">{current?.name ?? '个人空间'}</span>
           <ChevronRight size={14} className="text-muted" />
-          <span className="shrink-0">{current ? '项目概览' : '工作概览'}</span>
+          <span className="shrink-0">{history ? (current ? '项目问答' : '个人问答') : library ? (current ? '项目资料' : '个人资料') : (current ? '项目概览' : '工作概览')}</span>
           <Button className="ml-auto" variant="ghost" size="icon" title={'切换主题 · ' + theme}
             aria-label="切换主题" aria-description={theme} onClick={cycleTheme}>
             <ThemeIcon size={18} />
@@ -124,7 +138,8 @@ function Workspace(space: Space & { onExit: () => void }) {
             <LogOut size={18} />
           </Button>
         </header>
-        <Overview {...space} />
+        {history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
+          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}
       </div>
     </div>
   )
@@ -134,11 +149,19 @@ export function Shell({ identity, onExit, onChange }: {
   identity: Identity; onExit: () => void; onChange: () => void
 }) {
   const { go } = useWorkspace()
+  useBindingChanges(onChange)
   const location = useLocation()
   const id = useMatch('/p/:id')?.params.id
   const firstVisit = useRef(true)
+  const library = useLibraryView()
+  const history = useHistoryView()
   const result = useQuery({
+    // Personal sharing dialogs also depend on project membership.
+    ...(library || history ? { refetchInterval: 2000 } : {}),
     queryKey: [identity.generation, id ?? 'me', 'projects', location.key],
+    // Member removal can originate on another device. Never leave protected views
+    // mounted after a denied or failed check, even with a cached project list.
+    refetchInterval: 2000,
     queryFn: async ({ signal }) => {
       if (!firstVisit.current) {
         const latest = await checkIdentity(signal)
@@ -150,7 +173,11 @@ export function Shell({ identity, onExit, onChange }: {
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])
-  const stale = result.error instanceof RequestError && [401, 409].includes(result.error.status)
+  const previous = useRef(joined)
+  const removed = !!result.data && previous.current.some(p => !joined.some(current =>
+    current.id === p.id && current.membershipRevision === p.membershipRevision))
+  useEffect(() => { if (result.data) previous.current = joined }, [result.data, joined])
+  const stale = removed || result.error instanceof RequestError && [401, 409].includes(result.error.status)
   useEffect(() => { if (stale) onChange() }, [stale, onChange])
   if (result.isPending || stale) return <p role="status">正在读取项目…</p>
   if (result.isError) return <div role="alert">无法读取项目。<Button onClick={() => result.refetch()}>重试</Button></div>

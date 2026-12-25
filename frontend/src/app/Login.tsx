@@ -44,6 +44,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
             {pending ? '正在登录…' : '登录'} <ArrowRight size={16} />
           </Button>
           <Button variant="link" size="sm" asChild><a href={legacy('/projects.html')}>注册助手账号</a></Button>
+          <a className="text-center text-sm underline" href={legacy('/delivery.html')}>项目决定查证</a>
         </form>
       </div>
     </main>

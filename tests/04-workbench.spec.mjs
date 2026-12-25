@@ -1,0 +1,125 @@
+import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+const register = async api => {
+  const account = 'm-' + randomUUID();
+  const result = await api.post('/api/accounts', { data: { account, password: 'test-only-password' } });
+  expect(result.status()).toBe(200);
+  return result.json();
+};
+const projects = '/api/projects';
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+
+test('撤回再邀请或重新加入后，旧确认无法接受新邀请或移除新关系', async ({ request, page }) => {
+  await register(request);
+  const { account } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '重复邀请' } })).json();
+  const path = projects + '/' + id;
+  const invite = async () => (await (await request.post(path + '/members', { data: { account } })).json()).membershipRevision;
+  const headers = version => ({ 'X-Membership-Revision': version ?? 'missing' });
+  const accept = version => page.request.post(path + '/accept', { data: {}, headers: headers(version) });
+  const remove = (version, accepted) => request.delete(path + '/members/' + account, {
+    headers: { ...headers(version), 'X-Expected-Accepted': String(accepted) },
+  });
+  const first = await invite();
+  expect((await remove(first, false)).ok()).toBe(true);
+  const second = await invite();
+  expect((await accept(first)).status()).toBe(409);
+  expect((await accept(second)).ok()).toBe(true);
+  expect((await remove(second, true)).ok()).toBe(true);
+  const third = await invite();
+  expect((await accept(third)).ok()).toBe(true);
+  expect((await remove(second, true)).status()).toBe(409);
+  expect((await page.request.get(path)).status()).toBe(200);
+});
+
+test('项目创建者改名要核对旧值，直接请求不能自报角色或跨站改写', async ({ request, page }) => {
+  const owner = await register(request);
+  const { id } = await (await request.post(projects, { data: { name: '合成项目' } })).json();
+  const path = projects + '/' + id;
+  const data = { expectedName: '合成项目', name: '新名称', creator: owner.account };
+  expect((await page.request.patch(path, { data })).status()).toBe(401);
+  const guest = await register(page.request);
+  const member = { account: guest.account };
+  const headers = { Origin: 'https://untrusted.invalid' };
+  expect((await request.patch(path, { data, headers })).status()).toBe(403);
+  expect((await request.post(path + '/members', { data: member, headers })).status()).toBe(403);
+  expect((await request.post(path + '/members', { data: member })).status()).toBe(200);
+  expect((await request.post(path + '/members', { data: member })).status()).toBe(409);
+  expect((await page.request.patch(path, { data })).status()).toBe(404);
+  expect((await page.request.post(path + '/accept', { data: {}, headers })).status()).toBe(403);
+  expect((await page.request.post(path + '/accept', { data: {} })).status()).toBe(200);
+  expect((await page.request.post(path + '/accept', { data: {} })).status()).toBe(409);
+  expect((await page.request.patch(path, { data: { ...data, creator: guest.account } })).status()).toBe(403);
+  expect((await page.request.post(path + '/members', { data: { account: owner.account } })).status()).toBe(403);
+  expect((await page.request.delete(path + '/members/' + owner.account)).status()).toBe(403);
+  expect((await request.delete(path + '/members/' + owner.account)).ok()).toBe(false);
+  expect((await request.delete(path + '/members/' + guest.account, { headers })).status()).toBe(403);
+  // The owner started withdrawing an invitation before it was accepted. Do not remove a joined member.
+  expect((await request.delete(path + '/members/' + guest.account,
+    { headers: { 'X-Expected-Accepted': 'false' } })).status()).toBe(409);
+  expect((await request.patch(path, { data, headers: { 'X-Session-Generation': guest.generation } })).status()).toBe(409);
+  expect((await request.patch(path, { data })).status()).toBe(200);
+  expect((await request.patch(path, { data: { ...data, name: '覆盖' } })).status()).toBe(409);
+  expect(await (await page.request.get(path)).json()).toMatchObject({ name: '新名称', creator: owner.account });
+});
+
+test('创建项目、邀请并接受，移除后两个已打开的页面与历史都失效，再加入仍能读共享版本', async ({ browser, baseURL, page }, info) => {
+  test.setTimeout(60000);
+  const context = await browser.newContext({ baseURL });
+  const guest = await context.newPage();
+  const second = await context.newPage();
+  try {
+    await register(page.request);
+    const user = await register(guest.request);
+    await page.goto('/workbench/');
+    await expect(page.getByRole('link', { name: '跳过引导，前往个人资料' })).toHaveAttribute('href', '/?library');
+    await button(page, '创建项目').click();
+    await page.getByLabel('项目名称').fill('原始名称');
+    await button(page, '创建并进入').click();
+    await expect(page.getByRole('heading', { name: '原始名称' })).toBeVisible();
+    await button(page, '项目管理').click();
+    await page.getByLabel('项目名称').fill('测试工作区');
+    await button(page, '保存名称').click();
+    await expect(page.getByRole('status')).toContainText('已保存项目名称');
+    await page.getByLabel('受邀账号').fill(user.account);
+    await button(page, '邀请成员').click();
+    await expect(button(page, '撤回邀请 ' + user.account)).toBeVisible();
+    await page.getByLabel('受邀账号').fill(user.account);
+    await button(page, '邀请成员').click();
+    await expect(page.getByRole('alert')).toContainText('已邀请');
+    const [{ id }] = await (await page.request.get(projects)).json();
+    const path = projects + '/' + id;
+    const file = { filename: '合成.md', text: '保留原文' };
+    expect((await page.request.post(path + '/documents', { data: file })).ok()).toBe(true);
+    const before = await (await page.request.get(path + '/documents')).json();
+    expect(before).toHaveLength(1);
+    await guest.goto('/workbench/');
+    await expect(guest.getByRole('region', { name: '已加入项目' })).not.toContainText('测试工作区');
+    expect((await guest.request.get(path + '/documents')).status()).toBe(404);
+    await button(guest, '接受邀请').click();
+    await expect(guest.getByRole('heading', { name: '测试工作区' })).toBeVisible();
+    await expect(button(guest, '项目管理')).toHaveCount(0);
+    await second.goto('/workbench/p/' + id);
+    await expect(second.getByRole('heading', { name: '测试工作区' })).toBeVisible();
+    await expect(button(page, '移除 ' + user.account)).toBeVisible({ timeout: 10000 });
+    await page.screenshot({ path: info.outputPath('members.png') });
+    await button(page, '移除 ' + user.account).click();
+    await button(page, '确认移除').click();
+    for (const tab of [guest, second]) {
+      await expect(tab.getByRole('alert')).toContainText('无法访问该项目', { timeout: 10000 });
+      await expect(tab.locator('body')).not.toContainText('测试工作区');
+    }
+    await guest.goBack();
+    await expect(guest.getByRole('heading', { name: '工作概览' })).toBeVisible();
+    await expect(guest.locator('body')).not.toContainText('测试工作区');
+    expect((await guest.request.get(path + '/documents')).status()).toBe(404);
+    await page.getByLabel('受邀账号').fill(user.account);
+    await button(page, '邀请成员').click();
+    await button(guest, '接受邀请').click();
+    await expect(guest.getByRole('heading', { name: '测试工作区' })).toBeVisible();
+    expect(await (await guest.request.get(path + '/documents')).json()).toEqual(before);
+  } finally {
+    await guest.context().close();
+  }
+});

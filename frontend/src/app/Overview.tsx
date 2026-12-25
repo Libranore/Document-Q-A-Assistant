@@ -1,20 +1,27 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
+import { AcceptInvitation, CreateProject, Management } from '@/features/settings/Membership'
 import { legacy } from '@/transport/api'
+import { Drafts } from '@/features/draft/Drafts'
 import { Button } from '@/ui/button'
+import { Responsibility } from '@/features/responsibility/Responsibility'
+import { Link } from 'react-router'
+import { Todos } from '@/features/todos/Todos'
+import { ProjectActivity } from '@/features/overview/ProjectActivity'
+import { TaskSummary } from '@/features/work/TaskSummary'
 import { Landscape } from '@/ui/Landscape'
+import { Repositories } from '@/features/repositories/Repositories'
 import { Badge } from '@/ui/Brand'
+import { Decisions } from '@/features/decisions/Decisions'
 import { type Space, useWorkspace } from './session'
 
-function Projects({ joined, invitations }: Space) {
+function Projects({ identity, joined, invitations }: Space) {
   const { go } = useWorkspace()
   return (
-    <div className="columns">
+    <div className="mt-6 grid min-w-0 content-start gap-5">
       <section aria-labelledby="joined">
         <div className="section-head">
           <Boxes size={18} /><h2 id="joined">已加入项目</h2>
-          <Button asChild size="sm" variant="link" className="ml-auto">
-            <a href={legacy('/projects.html')}>管理项目 <ArrowUpRight size={14} /></a>
-          </Button>
+          <CreateProject identity={identity} />
         </div>
         {joined.map(project =>
           <Button key={project.id} variant="ghost" className="entry" aria-label={project.name}
@@ -23,18 +30,23 @@ function Projects({ joined, invitations }: Space) {
             <ChevronRight size={16} className="ml-auto text-muted" />
           </Button>
         )}
-        {!joined.length && <p className="empty">还没有加入项目。你可以先使用个人资料，或在「我的项目」创建项目。</p>}
+        {!joined.length && (
+          <div className="empty">
+            <p>创建项目或接受邀请，和团队一起核对交付。没有 GitLab 也可以先使用个人资料。</p>
+            <Button asChild variant="link" className="mt-2 px-0">
+              <a href={legacy('/?library')}>跳过引导，前往个人资料</a>
+            </Button>
+          </div>
+        )}
       </section>
       <section aria-labelledby="invited">
         <div className="section-head">
           <Mail size={18} /><h2 id="invited">待接受邀请</h2>
-          {!!invitations.length && <Button asChild size="sm" variant="link" className="ml-auto">
-            <a href={legacy('/projects.html')}>处理邀请 <ArrowUpRight size={14} /></a>
-          </Button>}
         </div>
         {invitations.map(project =>
           <div className="entry" key={project.id}>
             <Badge project={project} /><span>{project.name}</span>
+            <AcceptInvitation identity={identity} project={project} />
           </div>
         )}
         {!invitations.length && <p className="empty">暂无待接受邀请</p>}
@@ -43,15 +55,31 @@ function Projects({ joined, invitations }: Space) {
   )
 }
 
+function ContinueWork({ joined }: Space) {
+  const { go, view } = useWorkspace()
+  const available = new Map(joined.map(project => [project.id, project.name]))
+  return <section className="mt-6" aria-label="继续工作">
+    <h2>继续工作</h2>
+    <div className="mt-3 flex flex-wrap gap-2">
+      <Button variant="outline" onClick={() => document.getElementById('deliveries')?.focus()}>继续核对交付</Button>
+      <Button variant="outline" asChild><Link to="?view=library">打开我的资料库</Link></Button>
+      <Button variant="outline" asChild><Link to="?view=history">继续历史会话</Link></Button>
+      {view.recent.filter(id => available.has(id)).slice(0, 3).map(id =>
+        <Button variant="ghost" key={id} onClick={() => go(id)}>返回 {available.get(id)}</Button>)}
+    </div>
+  </section>
+}
+
 export function Overview(space: Space) {
   const { current, identity, joined, invitations } = space
   const { go } = useWorkspace()
-  const date = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+  const date = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric', weekday: 'long' })
   return (
     <main>
       <div className="content">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
           <h1>{current ? '项目概览' : '工作概览'}</h1>
+          {current && <div className="ml-auto"><Repositories project={current} identity={identity} /></div>}
           <span className="flex items-center gap-2 text-[13px] text-muted"><CalendarDays size={16} />{date}</span>
         </div>
         <div className="landscape grid min-h-40 content-center gap-3 px-6 py-5">
@@ -61,22 +89,38 @@ export function Overview(space: Space) {
             ? <p>创建者　{current.creator}</p>
             : <p>已加入 <b>{joined.length}</b> 个项目<span className="mx-2">·</span><b>{invitations.length}</b> 份待接受邀请</p>}
         </div>
-        {current ? (
+        {current && <Responsibility key={'responsibility:' + current.id} project={current.id} generation={identity.generation} />}
+        <ProjectActivity key={'activity:' + (current?.id ?? 'me')} project={current?.id} generation={identity.generation}
+          membership={current ? undefined : joined.map(p => p.id).sort().join(',')} />
+        {current ? <TaskSummary key={current.id} {...space} /> : <>
+          <div className="columns">
+            <div className="min-w-0"><Todos {...space} /></div>
+            <Projects {...space} />
+          </div>
+          <TaskSummary key="me" {...space} />
+          <ContinueWork {...space} />
+        </>}
+        {current && (
           <div className="columns">
             <section>
-              <div className="section-head"><Settings2 size={18} /><h2>项目工作区</h2></div>
+              <div className="section-head">
+                <Settings2 size={18} /><h2>项目工作区</h2>
+                <Management identity={identity} project={current} />
+              </div>
+              <div className="mt-5"><Decisions identity={identity} project={current} /></div>
               <Button asChild variant="outline" className="mt-5">
                 <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}>
                   打开项目资料与交付任务 <ArrowUpRight size={16} />
                 </a>
               </Button>
+              <div><Drafts identity={identity} project={current} /></div>
             </section>
             <section>
               <div className="section-head"><Boxes size={18} /><h2>我的项目</h2></div>
               <Button variant="link" className="mt-4" onClick={() => go()}>返回个人空间 <ChevronRight size={16} /></Button>
             </section>
           </div>
-        ) : <Projects {...space} />}
+        )}
       </div>
     </main>
   )

@@ -36,7 +36,35 @@ services:
     volumes:
       - legacy:/legacy:ro
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8088/projects.html',timeout=3).close()"]
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, re, urllib.request
+
+          origin = "http://127.0.0.1:8088"
+          def fetch(path, expected, types):
+              with urllib.request.urlopen(origin + path, timeout=3) as response:
+                  if response.url != origin + expected or response.headers.get_content_type() not in types:
+                      raise RuntimeError("Unexpected response for " + path)
+                  body = response.read()
+                  if not body.strip():
+                      raise RuntimeError("Empty response for " + path)
+                  return body.decode()
+
+          enabled = os.environ.get("WORKBENCH_ENABLED", "true").lower() in ("true", "yes", "on", "1")
+          html = fetch("/", "/workbench/" if enabled else "/projects.html", ["text/html"])
+          if enabled:
+              assets = re.findall(r'(?:src|href)="(/workbench/assets/[^"]+)"', html)
+              for suffix, types in ((".js", ["text/javascript", "application/javascript"]), (".css", ["text/css"])):
+                  paths = [p for p in assets if p.endswith(suffix)]
+                  if not paths:
+                      raise RuntimeError("Missing asset " + suffix)
+                  for path in paths:
+                      fetch(path, path, types)
+          elif "/projects.js" not in html:
+              raise RuntimeError("Missing legacy entry")
       interval: 3s
       timeout: 5s
       retries: 15
