@@ -623,6 +623,13 @@ class DeliveryTasks {
                 var entry=new Stored(stored.size()+1,Instant.now().toString(),current);
                 data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
                     task.id,entry.revision,entry.at,sync.encode(current));
+                if(!task.owner.equals(account)) {
+                    // A different reader changed the evidence. Only the owner's next check can restore its verdict.
+                    data.db.update("""
+                        update delivery_duty_cycle set access_key='' where task=?
+                        and cycle=(select max(cycle) from delivery_duty_cycle where task=?)
+                        """,task.id,task.id);
+                }
                 stored.add(entry);
             }
         }

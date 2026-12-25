@@ -91,7 +91,7 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   const {revision,sha}=task.snapshots.at(-1);
   await post(api,url+'/read',{responsibilityVersion:0,revision,sha});
   expect((await rows()).filter(i=>!i.closed)).toHaveLength(2);
-  await post(api,path+'/'+id+'/'+task.id,{version:1,term:0,assignee:tester.account});
+  await post(api,path+'/'+id+'/'+task.id,{version:1,term:0,assignee:tester.account,due:"2025-02-03"});
   expect(await assigned()).toMatchObject([{cycle:1,closed:false,role:'evidence'}]);
   await stage('conflict');
   const conflict=await (await api.get(url)).json();
@@ -100,10 +100,34 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   await stage('explained',failure.digest);
   await api.get(url);
   expect(await assigned()).toMatchObject([{cycle:1,closed:true}]);
+  await post(api,path+'/'+id+'/'+task.id,{version:2,term:0,assignee:account,due:'2027-05-01'});
+  await api.get(url);
+  expect(await assigned()).toMatchObject([{cycle:1,closed:true,due:'2025-02-03'}]);
+  expect((await rows()).some(i=>i.role==='evidence')).toBe(false);
   await stage('new');
   await api.get(url);
   const latest=await assigned();
   expect(JSON.stringify(latest)).not.toMatch(/delivery\/duty|证据冲突|测试失败|已核实补齐/);
-  expect(latest.filter(i=>i.role==='evidence')).toEqual(expect.arrayContaining([
-    expect.objectContaining({cycle:1,closed:true}),expect.objectContaining({cycle:2,closed:false})]));
+  expect(latest).toMatchObject([{cycle:1,closed:true,due:'2025-02-03'}]);
+  expect((await rows()).filter(i=>i.role==='evidence')).toMatchObject([{cycle:2,closed:false,due:'2027-05-01'}]);
+});
+test('其他成员补录同一提交的新修订使原待确认失效',async({request:api,page})=>{
+  await register(api);
+  const {id}=await post(api,'/api/projects',{name:'补录复核'});
+  const root='/api/projects/'+id,repo='delivery/recheck-'+randomUUID().replaceAll('-','');
+  await post(api,root+'/repository',{repository:repo});
+  await post(api,root+'/connection',{token:'full-'+repo});
+  const guest=await register(page.request);
+  await post(api,root+'/members',{account:guest.account});
+  await post(page.request,root+'/accept');
+  await post(page.request,root+'/connection',{token:'full-'+randomUUID()});
+  const change=stage=>api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage}});
+  await change('passed');
+  const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const status=async()=> (await (await api.get('/api/workbench/todos')).json()).items.find(i=>i.role==='confirm');
+  expect(await status()).toMatchObject({pending:true});
+  await change('failed');
+  const updated=await (await page.request.get(root+'/tasks/'+task.id)).json();
+  expect(updated.snapshots.at(-1).revision).toBeGreaterThan(task.snapshots.at(-1).revision);
+  expect(await status()).toMatchObject({pending:false});
 });
