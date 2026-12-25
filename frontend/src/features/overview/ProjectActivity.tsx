@@ -1,0 +1,150 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Activity, ArrowLeft, RefreshCw } from 'lucide-react'
+import { repositoryApi } from '@/features/repositories/api'
+import { Button } from '@/ui/button'
+
+const labels = { open: '当前未结', risks: '需要关注', changes: '最近变化', documents: '近期资料' }
+type Section = keyof typeof labels
+type Entry = { key: string; title: string; at?: string; reason: string }
+type Snapshot = {
+  counts: Record<Section, number>; highlights: Record<Section, Entry[]>; zone: string
+  items: Entry[]; receipt?: { token: string }; previous?: string; asOf: string; nextCursor?: string
+}
+type Scope = { generation: string; project?: string }
+const endpoint = '/api/workbench/activity'
+function time(value?: string | null) {
+  return value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '未知'
+}
+
+function Rows({ entries, label, previous }: { entries: Entry[]; label: string; previous?: string }) {
+  if (!entries.length) return <p className="py-3 text-sm text-muted">暂无记录</p>
+  return <ol aria-label={label}>{entries.map(entry =>
+    <li className="grid gap-1 border-b py-3 text-sm break-all" key={entry.key}>
+      <span>{entry.title} · {entry.reason}</span>
+      <small className="text-muted">
+        {previous && entry.at && Date.parse(entry.at) > Date.parse(previous) && <b className="mr-2 text-link">新增</b>}
+        {time(entry.at)}
+      </small>
+    </li>)}</ol>
+}
+
+function SyncPosition({ project, generation, refresh }: Required<Scope> & { refresh: number }) {
+  const result = useQuery({
+    queryKey: [generation, project, 'activity-sync', refresh],
+    refetchInterval: 3000, refetchOnWindowFocus: 'always',
+    queryFn: ({ signal }) => repositoryApi(project, generation).read(false, signal),
+  })
+  const { refetch } = result
+  useEffect(() => {
+    const check = () => { void refetch() }
+    window.addEventListener('repository-access-changed', check)
+    return () => window.removeEventListener('repository-access-changed', check)
+  }, [refetch])
+  const repos = result.isSuccess && !result.isFetching ? result.data.repositories : undefined
+  return <div className="mt-3 text-xs text-muted">
+    {result.isPending ? '正在核实同步范围…' : !repos?.length ? '同步范围未知 · 请在仓库与同步中核实授权' :
+      <><p>GitLab 最近成功同步 · 仅限当前可核实来源{result.data?.partial && ' · 部分同步未完成'}</p>
+        {repos.map(repo => <p key={repo.id}>已授权来源 · {time(repo.lastSuccess)}
+          {repo.failed ? ' · 同步失败' : !repo.connected && ' · 待复核'}</p>)}</>}
+  </div>
+}
+
+export function ProjectActivity({ generation, project }: Scope) {
+  const [period, setPeriod] = useState('today')
+  const [section, setSection] = useState<Section>()
+  const [cursor, setCursor] = useState<string>()
+  const [refresh, reload] = useState(0)
+  const restore = useRef<{ key: Section; top: number } | null>(null)
+  const panel = useRef<HTMLElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const [failed, setFailed] = useState(false)
+  const headers = { 'X-Session-Generation': generation }
+  const params = new URLSearchParams({ window: period })
+  if (project) params.set('project', project)
+  const scope = [generation, project ?? 'me', 'activity', period, refresh]
+  async function read(query: URLSearchParams, signal: AbortSignal): Promise<Snapshot> {
+    const response = await fetch(endpoint + '?' + query, { headers, signal, cache: 'no-store', redirect: 'error' })
+    if (!response.ok) throw new Error()
+    return response.json()
+  }
+  const summary = useQuery({ queryKey: scope, queryFn: ({ signal }) => read(params, signal) })
+  const detail = useQuery({
+    queryKey: [...scope, section, cursor], enabled: !!section,
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams(params)
+      if (section) query.set('section', section)
+      if (cursor) query.set('cursor', cursor)
+      return read(query, signal)
+    },
+  })
+  const data = summary.isSuccess && summary.data.counts ? summary.data : undefined
+  const receipt = data?.receipt
+  useEffect(() => {
+    if (!receipt || !panel.current) return
+    const controller = new AbortController()
+    const frame = requestAnimationFrame(() => {
+      if (document.visibilityState !== 'visible' || !panel.current) return
+      setFailed(false)
+      void fetch(endpoint + '/seen', {
+        method: 'POST', headers: { 'X-Session-Generation': generation, 'Content-Type': 'application/json' },
+        signal: controller.signal, redirect: 'error', body: JSON.stringify(receipt),
+      }).then(res => { if (!controller.signal.aborted) setFailed(!res.ok) })
+        .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    })
+    return () => { cancelAnimationFrame(frame); controller.abort() }
+  }, [receipt, generation])
+
+  useLayoutEffect(() => {
+    if (section) { heading.current?.focus(); return }
+    const saved = restore.current
+    const main = panel.current?.closest('main')
+    if (saved && main) {
+      panel.current?.querySelector<HTMLButtonElement>('[data-metric="' + saved.key + '"]')?.focus({ preventScroll: true })
+      main.scrollTop = saved.top
+      restore.current = null
+    }
+  }, [section, cursor])
+  const refreshPage = () => { setCursor(undefined); setSection(undefined); reload(n => n + 1) }
+  if (!data) return summary.isPending ? <p role="status">正在读取动态…</p> :
+    <Button variant="link" onClick={refreshPage}>动态暂不可用，重新加载</Button>
+  const metrics = (Object.keys(labels) as Section[]).filter(k => project || k !== 'documents')
+  return <section ref={panel} aria-label="工作动态" className="mt-5">
+    <div className="flex flex-wrap items-center gap-2">
+      <Activity size={18} /><h2 className="mr-auto">{project ? '项目动态' : '我的交付动态'}</h2>
+      {!section && [['today', '今天'], ['week', '近七天']].map(([value, text]) =>
+        <Button key={value} size="sm" variant={period === value ? 'default' : 'ghost'}
+          aria-pressed={period === value} onClick={() => setPeriod(value)}>{text}</Button>)}
+      <Button size="sm" variant="outline" onClick={refreshPage}><RefreshCw size={14} />刷新动态</Button>
+    </div>
+    <p className="my-3 text-xs text-muted">截至 {time(data.asOf)} · {data.zone} · {data.previous ? '上次查看 ' + time(data.previous) : '本窗口首次查看'}
+      {failed && ' · 查看时间未保存'}</p>
+    {section ? <>
+      <Button variant="link" onClick={() => { setCursor(undefined); setSection(undefined) }}><ArrowLeft size={14} />返回项目指标</Button>
+      <h3 tabIndex={-1} ref={heading}>{labels[section]} · {period === 'week' ? '近七天' : '今天'}</h3>
+      {detail.isPending ? <p role="status">读取明细…</p> : detail.isError ? <p role="alert">范围已变化或不可用，请刷新动态。</p> :
+        <>
+          <p>共 {detail.data.counts[section]} 项</p>
+          <Rows entries={detail.data.items} label="指标明细" previous={data.previous} />
+          {cursor && <Button variant="link" onClick={() => setCursor(undefined)}>首批动态</Button>}
+          {detail.data.nextCursor && <Button variant="outline" onClick={() => setCursor(detail.data.nextCursor)}>下一批动态</Button>}
+        </>}
+    </> : <>
+      <div className="grid grid-cols-2 gap-3 sm:flex">
+        {metrics.map(key => <button key={key} data-metric={key}
+          className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm hover:bg-accent"
+          onClick={() => {
+            restore.current = { key, top: panel.current?.closest('main')?.scrollTop ?? 0 }
+            setSection(key)
+          }}>{labels[key]} <b className="text-xl text-link">{data.counts[key]}</b></button>)}
+      </div>
+      <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读和本人未结的交付，证据风险请按权限打开摘要核实。</p>
+      {project && <div className="grid gap-5 pt-4 xl:grid-cols-3">
+        <div><h3>交付风险与待核对事项</h3><Rows entries={data.highlights.risks} label="需关注的交付" /></div>
+        <div><h3>变更时间线</h3><Rows entries={data.highlights.changes} label="时间线" previous={data.previous} /></div>
+        <div><h3>近期共享资料</h3><Rows entries={data.highlights.documents} label="已共享版本" /></div>
+      </div>}
+    </>}
+    {project && <SyncPosition generation={generation} project={project} refresh={refresh} />}
+  </section>
+}
