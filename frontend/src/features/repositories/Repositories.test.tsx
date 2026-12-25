@@ -20,7 +20,7 @@ test('成员只能重试本人的同步，状态复核失败时清除旧路径�
     return Response.json({ instance: 'https://git.example', revision: '7', partial: true, authorized: true,
       repositories: [{ id: '21', path: 'team/pay', connected: false, lastSuccess: '2026-01-01T00:00:00Z' }] })
   })
-  render(<Repositories project={{ id: 'p', name: '交付', creator: 'owner', accepted: true }}
+  render(<Repositories project={{ id: 'p', name: '交付', creator: 'owner', accepted: true, membershipRevision: 'initial' }}
     identity={{ account: 'member', generation: 'login' }} />)
   const trigger = screen.getByRole('button', { name: '仓库与同步' })
   await user.tab()

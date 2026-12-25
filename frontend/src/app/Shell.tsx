@@ -2,7 +2,7 @@ import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode }
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useMatch } from 'react-router'
 import { Boxes, LogOut, PanelLeft, Moon, Sun, Monitor, Check, ChevronRight, ChevronsUpDown, Files, LayoutDashboard } from 'lucide-react'
-import { type Identity, legacy, projects, identity as checkIdentity, RequestError } from '@/transport/api'
+import { type Identity, projects, identity as checkIdentity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'

@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { ProjectHistory } from './Project'
 
 const identity = { generation: 'g1', account: 'reader' }
-const project = { id: 'p1', name: '支付', creator: 'author', accepted: true }
+const project = { id: 'p1', name: '支付', creator: 'author', accepted: true, membershipRevision: 'initial' }
 const candidates = [
   { repositoryId: 21, repository: 'team/pay' },
   { repositoryId: 31, repository: 'team/frontend' },
