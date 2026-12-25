@@ -52,7 +52,8 @@ function Reasons({ snapshot }: { snapshot: Snapshot }) {
   )
 }
 
-function RequirementCard({ row }: { row: Requirement }) {
+function RequirementCard({ row, deployment, decision }: { row: Requirement; deployment: Citation[]; decision?: string }) {
+  const deployed = row.merges.length ? row.merges.every(m => m.deployment?.length) : deployment.length > 0
   const joint = row.integrationTest === '待测试' ? '未知，缺少匹配组合的可核实结果' : row.integrationTest
   return (
     <article className="rounded-xl border p-4">
@@ -62,8 +63,11 @@ function RequirementCard({ row }: { row: Requirement }) {
         <span>实现 · {row.implementation}</span>
         {!row.merges.length && <span>单仓测试{row.test}</span>}
         <span>联调{joint || '不涉及跨仓组合'}</span>
+        <span>交付决定 · {decision ?? '历史修订，参见责任记录'}</span>
+        <span>实际部署 · {deployed ? '存在匹配的部署记录' : '部署未知'}</span>
       </div>
       {row.todo && <p className="mt-2 font-medium">待处理 · {row.todo}</p>}
+      {!row.merges.length && <Sources items={deployment} label="部署依据" />}
       <Sources items={row.evidence} />
       <Sources items={row.integration} label="联调依据" />
       {row.merges.map(m => (
@@ -74,6 +78,7 @@ function RequirementCard({ row }: { row: Requirement }) {
             <span>MR 审批 · {m.review}</span><span>实现 · {m.implementation}</span><span>单仓测试{m.test}</span>
           </p>
           <Sources items={m.evidence} label="单仓依据" />
+          <Sources items={m.deployment} label="本仓部署依据" />
           <Sources items={m.discussions} label="讨论记录" />
           <Sources items={m.suggestions} label="修改建议" />
         </div>
@@ -82,12 +87,12 @@ function RequirementCard({ row }: { row: Requirement }) {
   )
 }
 
-function Revision({ snapshot }: { snapshot: Snapshot }) {
+function Revision({ snapshot, decision }: { snapshot: Snapshot; decision?: string }) {
   return (
     <div className="grid min-w-0 gap-3">
       <p className="text-sm text-muted">报告 v{snapshot.revision} · {time(snapshot.at)} · 环境 {snapshot.environment} · 配置 {snapshot.configuration || '未指定'}</p>
       {snapshot.sha && <code>提交 {snapshot.sha}</code>}
-      {snapshot.items.length ? snapshot.items.map(row => <RequirementCard key={row.scenario} row={row} />)
+      {snapshot.items.length ? snapshot.items.map(row => <RequirementCard key={row.scenario} row={row} deployment={snapshot.deployment} decision={decision} />)
         : <p>暂无可核实的需求点。</p>}
       <section className="rounded-xl border p-4">
         <h4 className="font-semibold">实际部署</h4>
@@ -110,7 +115,7 @@ function Document({ report, read }: { report: ReportView; read: () => void }) {
         {report.versionStatus && <p>{report.versionStatus}</p>}
         {latest && report.status === 'IN_PROGRESS' && <Reasons snapshot={latest} />}
       </section>
-      {latest ? <Revision snapshot={latest} /> : <p>当前无法核实报告内容。</p>}
+      {latest ? <Revision snapshot={latest} decision={decisions[report.status]} /> : <p>当前无法核实报告内容。</p>}
       {report.status === 'IN_PROGRESS' && (
         <div>
           {report.canRead && latest ?

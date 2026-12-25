@@ -163,6 +163,10 @@ createServer(async(req,res)=>{
         return send(row||{},row?200:404);
       }
       // 971/972 supply integration records through the issue, never via the default CI fixture.
+      if(userId===971 && id===31 && path.startsWith('/deployments')) {
+        const deploy={id:73,iid:4,sha,status:'success',environment:{id:9,name:'production'}};
+        return send(path==='/deployments'?[deploy]:deploy);
+      }
       const pair=(userId>=940 && ![971,972].includes(userId)) || [935,936].includes(userId);
       const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
