@@ -129,3 +129,29 @@ test('同一需求点同时显示失败、审批和实现缺口，优先显示�
   expect(reasons).toHaveTextContent('等待批准')
   expect(screen.queryByRole('button', { name: '我已阅读最新完整报告' })).toBeNull()
 })
+
+test('二次确认展示多仓完整版本，过期后隐藏确认与旧证据', async () => {
+  let submitted: unknown
+  const user = openWorkbench((url, options) => {
+    if (url.endsWith('/complete')) {
+      submitted = JSON.parse(String(options.body))
+      return new Response(null, { status: 409 })
+    }
+    return Response.json({ ...report, canRead: false, read: true, canComplete: true,
+      snapshots: [{ ...report.snapshots[0], verified: true }] })
+  })
+  await user.click(await screen.findByRole('button', { name: '查看摘要' }))
+  await user.click(await screen.findByRole('button', { name: '查看完整报告' }))
+  await user.click(await screen.findByRole('button', { name: '正式确认完成' }))
+  const dialog = screen.getByRole('dialog', { name: '确认完成交付' })
+  for (const version of versions) {
+    expect(dialog).toHaveTextContent('仓库 #' + version.repositoryId + ' · MR !12')
+    expect(dialog).toHaveTextContent(version.sha)
+  }
+  expect(submitted).toBeUndefined()
+  await user.click(screen.getByRole('button', { name: '确认完成' }))
+  expect(submitted).toEqual({ revision: 3, responsibilityVersion: 1, versions })
+  expect(await screen.findByRole('alert')).toHaveTextContent('重新阅读并确认')
+  expect(screen.queryByText('支付超时重试')).toBeNull()
+  expect(screen.queryByRole('button', { name: '正式确认完成' })).toBeNull()
+})

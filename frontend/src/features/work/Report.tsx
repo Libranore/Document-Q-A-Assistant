@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, FileText, RefreshCw } from 'lucide-react'
 import { RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
@@ -104,7 +104,38 @@ function Revision({ snapshot, decision }: { snapshot: Snapshot; decision?: strin
   )
 }
 
-function Document({ report, read }: { report: ReportView; read: () => void }) {
+function Completion({ report, submit }: { report: ReportView; submit: () => void }) {
+  const latest = report.snapshots.at(-1)
+  const target = report.target
+  if (!report.canComplete || !report.read || !target || !latest?.verified) return null
+  return (
+    <Dialog>
+      <DialogTrigger asChild><Button className="mt-3">正式确认完成</Button></DialogTrigger>
+      <DialogContent className="top-1/2 left-1/2 grid w-[min(32rem,92vw)] -translate-1/2 gap-4 rounded-2xl p-6 [overflow-wrap:anywhere]">
+        <DialogTitle className="text-lg font-semibold">确认完成交付</DialogTitle>
+        <div>
+          <p>{target.repository} · 需求 #{target.issue}{target.mr > 0 && ' · MR !' + target.mr}</p>
+          <p className="text-sm text-muted">交付 {report.id} · 负责人 {report.owner}</p>
+        </div>
+        <div className="grid min-w-0 gap-2 rounded-xl bg-tint p-3 text-sm">
+          <b>报告 v{latest.revision} · {latest.environment} · 配置 {latest.configuration || '未指定'}</b>
+          {latest.versions?.length ? latest.versions.map(v => (
+            <div key={v.repositoryId + '/' + v.mr}>
+              仓库 #{v.repositoryId} · MR !{v.mr}<code className="block break-all">{v.sha}</code>
+            </div>
+          )) : <code className="break-all">{latest.sha}</code>}
+        </div>
+        <p>将重新核实审批和测试，成功后封存本次交付并记录你的决定。完成后不能取消或转交，也不会触发部署。</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <DialogClose asChild><Button variant="outline">返回核对</Button></DialogClose>
+          <Button onClick={submit}>确认完成</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Document({ report, read, complete }: { report: ReportView; read: () => void; complete: () => void }) {
   const latest = report.snapshots.at(-1)
   const target = report.target
   return (
@@ -121,6 +152,7 @@ function Document({ report, read }: { report: ReportView; read: () => void }) {
           {report.canRead && latest ?
             <Button onClick={read}>我已阅读最新完整报告</Button>
             : <p role="status">{report.read ? '负责人已阅读本版报告' : '仅当前负责人可以记录完整可见的最新报告阅读。'}</p>}
+          <Completion report={report} submit={complete} />
         </div>
       )}
       <h3 className="font-semibold">责任与版本记录</h3>
@@ -139,6 +171,7 @@ function Document({ report, read }: { report: ReportView; read: () => void }) {
 
 export function Report(scope: Scope) {
   const controller = useRef<AbortController | null>(null)
+  const client = useQueryClient()
   const command = useMutation({ mutationFn: reportApi(scope), gcTime: 0, retry: false })
   const access = command.data?.access
   const check = useQuery({
@@ -152,15 +185,19 @@ export function Report(scope: Scope) {
   })
   const invalid = check.isError || check.data === false
   useEffect(() => () => controller.current?.abort(), [])
-  function open(read?: ReportView) {
+  function open(read?: ReportView, complete = false) {
     controller.current?.abort()
     controller.current = new AbortController()
-    command.mutate({ signal: controller.current.signal, read })
+    command.mutate({ signal: controller.current.signal, read, complete })
   }
   return (
     <Dialog onOpenChange={visible => {
       if (visible) open()
-      else { controller.current?.abort(); command.reset() }
+      else {
+        controller.current?.abort()
+        if (command.variables?.complete) void client.invalidateQueries({ queryKey: [scope.generation] })
+        command.reset()
+      }
     }}>
       <DialogTrigger asChild><Button className="mt-5 mr-2"><FileText size={16} />查看完整报告</Button></DialogTrigger>
       <DialogContent className="inset-0 h-dvh max-h-dvh w-full">
@@ -172,9 +209,9 @@ export function Report(scope: Scope) {
           </header>
           {command.isPending && <p className="my-5" role="status">正在核实当前版本和证据…</p>}
           {command.isError && <p className="my-5" role="alert">{command.error instanceof RequestError && command.error.status === 409
-            ? '责任、权限或版本已变化，请刷新报告并重新核对。' : '无法核实报告，请检查权限并刷新报告。'}</p>}
+            ? '责任、权限或版本已变化，请刷新报告并重新核对。完成前请重新阅读并确认。' : '无法核实报告，请检查权限并刷新报告。'}</p>}
           {invalid && <p className="my-5" role="alert">报告或可见范围已变化，请刷新并重新核对。</p>}
-          {!invalid && command.data && <Document report={command.data.report} read={() => open(command.data?.report)} />}
+          {!invalid && command.data && <Document report={command.data.report} read={() => open(command.data?.report)} complete={() => open(command.data?.report, true)} />}
         </div>
       </DialogContent>
     </Dialog>

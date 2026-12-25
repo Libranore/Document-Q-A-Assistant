@@ -58,6 +58,15 @@ class WorkbenchReport {
         return view;
     }
 
+    @PostMapping("/complete")
+    View complete(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
+                  HttpServletRequest request,HttpServletResponse response) {
+        String account=Accounts.current(request);
+        var view=tasks.complete(project,id,body,request,response);
+        response.setHeader("X-Report-Access",access(project,account,view));
+        return view;
+    }
+
     @ExceptionHandler(StaleReport.class)
     @ResponseStatus(CONFLICT)
     Map<String,String> stale() {return tasks.staleReport();}
