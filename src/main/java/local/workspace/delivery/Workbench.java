@@ -38,6 +38,8 @@ class Workbench {
 @Component
 class WorkbenchSession implements WebMvcConfigurer, HandlerInterceptor {
     @Override public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(this).addPathPatterns("/api/workbench/projects/*/responsibility",
+            "/api/projects/*/tasks/*/transfer", "/api/projects/*/tasks/*/cancel");
         registry.addInterceptor(this).addPathPatterns("/api/account-session", "/api/accounts", "/api/projects",
             "/api/projects/*", "/api/projects/*/accept", "/api/projects/*/members", "/api/projects/*/members/*",
             "/api/projects/*/tasks/*/read", "/api/projects/*/tasks/*/complete");
