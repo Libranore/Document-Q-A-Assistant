@@ -10,7 +10,7 @@ type Entry = { key: string; title: string; at?: string; reason: string }
 type Snapshot = {
   accessRevision?: string
   counts: Record<Section, number>; highlights: Record<Section, Entry[]>; zone: string
-  items: Entry[]; receipt?: { token: string }; previous?: string; sourceTime?: string; asOf: string; nextCursor?: string
+  items: Entry[]; receipt?: { token: string }; previous?: string; joined?: Record<string, string>; asOf: string; nextCursor?: string
 }
 type Scope = { generation: string; project?: string }
 const endpoint = '/api/workbench/activity'
@@ -30,10 +30,10 @@ function Rows({ entries, label, previous }: { entries: Entry[]; label: string; p
     </li>)}</ol>
 }
 
-function SyncPosition({ project, generation, refresh }: Required<Scope> & { refresh: number }) {
+function SyncPosition({ project, generation, refresh, names }: Required<Scope> & { refresh: number; names?: boolean }) {
   const result = useQuery({
     queryKey: [generation, project, 'activity-sync', refresh],
-    refetchInterval: 3000, refetchOnWindowFocus: 'always',
+    gcTime: 0, retry: false, refetchInterval: 3000, refetchOnWindowFocus: 'always',
     queryFn: ({ signal }) => repositoryApi(project, generation).read(false, signal),
   })
   const { refetch } = result
@@ -44,10 +44,28 @@ function SyncPosition({ project, generation, refresh }: Required<Scope> & { refr
   }, [refetch])
   const repos = result.isSuccess && !result.isFetching ? result.data.repositories : undefined
   return <div className="mt-3 text-xs text-muted">
-    {result.isPending ? '正在核实同步范围…' : !repos?.length ? '同步范围未知 · 请在仓库与同步中核实授权' :
+    {result.isPending || result.isFetching ? '正在核实同步范围…' : !repos?.length ? '同步范围未知 · 请在仓库与同步中核实授权' :
       <><p>GitLab 最近成功同步 · 仅限当前可核实来源{result.data?.partial && ' · 部分同步未完成'}</p>
-        {repos.map(repo => <p key={repo.id}>已授权来源 · {time(repo.lastSuccess)}
+        {repos.map(repo => <p className="break-all" key={repo.id}>{names ? repo.path : '已授权来源'} · {time(repo.lastSuccess)}
           {repo.failed ? ' · 同步失败' : !repo.connected && ' · 待复核'}</p>)}</>}
+  </div>
+}
+
+function BriefSources({ generation, joined, refresh, selected, select }: {
+  generation: string; joined?: Record<string, string>; refresh: number; selected: string; select: (id: string) => void
+}) {
+  const projects = Object.entries(joined ?? {})
+  return <div className="mb-3 text-xs text-muted">
+    <p>仅含已加入项目的本地交付职责 · 外部证据待核实，打开报告查看当前结论。</p>
+    {!!projects.length && <label className="mt-2 flex flex-wrap items-center gap-2">核实同步来源
+      <select className="max-w-full rounded-md border bg-background p-1" value={selected}
+        onChange={event => select(event.target.value)}>
+        <option value="">选择项目查看同步时间和缺口</option>
+        {projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </label>}
+    {selected && joined?.[selected] &&
+      <SyncPosition names key={selected} generation={generation} project={selected} refresh={refresh} />}
   </div>
 }
 
@@ -70,6 +88,7 @@ function PersonalBrief({ data, more }: { data: Snapshot; more: () => void }) {
 }
 
 export function ProjectActivity({ generation, project, membership }: Scope & { membership?: string }) {
+  const [selected, select] = useState('')
   const [briefCursor, setBriefCursor] = useState<string>()
   const [period, setPeriod] = useState('today')
   const [section, setSection] = useState<Section>()
@@ -178,7 +197,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       <Button variant="link" onClick={refreshPage}>动态暂不可用，重新加载</Button> : <>
     <p className="my-3 text-xs text-muted">截至 {time(data.asOf)} · {data.zone} · {data.previous ? '上次查看 ' + time(data.previous) : '本窗口首次查看'}
       {failed && ' · 查看时间未保存'}</p>
-    {!project && <p className="mb-3 text-xs text-muted">仅含已加入项目的交付职责 · 可见来源最近同步 {time(data.sourceTime)} · 外部证据覆盖待核实，请在项目查看。</p>}
+    {!project && <BriefSources generation={generation} joined={data.joined} refresh={refresh} selected={selected} select={select} />}
     {section ? <>
       <Button variant="link" onClick={() => { setCursor(undefined); setSection(undefined) }}><ArrowLeft size={14} />{project ? '返回项目指标' : '返回个人简报'}</Button>
       <h3 tabIndex={-1} ref={heading}>{labels[section]} · {period === 'week' ? '近七天' : '今天'}</h3>

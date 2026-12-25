@@ -85,3 +85,36 @@ test('个人简报授权复验不匹配时隐藏明细与摘要，不能确认�
   expect(screen.queryByText(/旧结论/)).toBeNull()
   expect(seen).toEqual([])
 })
+
+test('核实所选项目的可读来源，区分部分同步失败和上次成功时间，不逐项目请求', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const requests: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('repository-coverage')) {
+      requests.push(url)
+      return Response.json({ partial: true, repositories: [
+        { id: '31', path: 'team/a', lastSuccess: '2026-12-24T03:00:00Z', connected: true },
+        { id: '21', path: 'team/b', lastSuccess: '2026-12-23T07:00:00Z', failed: true },
+      ] })
+    }
+    return Response.json({
+      accessRevision: 'current', counts: { open: 0, risks: 0, changes: 0 },
+      highlights: { open: [] }, joined: { p1: '支付', p2: '文档' },
+      items: [], asOf: '2026-12-24T16:00:00Z', zone: 'Asia/Shanghai',
+    })
+  })
+  render(<QueryClientProvider client={client}><ProjectActivity generation="login" /></QueryClientProvider>)
+  const select = await screen.findByRole('combobox', { name: '核实同步来源' })
+  expect(requests).toEqual([])
+  await act(async () => {
+    (select as HTMLSelectElement).value = 'p1'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(await screen.findByText(/部分同步未完成/)).toBeVisible()
+  expect(screen.getByText(/team\/b/)).toHaveTextContent(/15:00:00.*同步失败/)
+  expect(screen.getByText(/team\/a/)).toHaveTextContent(/11:00:00/)
+  expect(requests).toEqual(['/api/projects/p1/repository-coverage'])
+  await act(async () => screen.getByRole('button', { name: '刷新动态' }).click())
+  expect(await screen.findByText(/部分同步未完成/)).toBeVisible()
+  expect(requests).toHaveLength(2)
+})
