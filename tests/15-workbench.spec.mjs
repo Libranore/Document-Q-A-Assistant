@@ -49,6 +49,22 @@ test('个人简报只确认已展示的变化，预取、跨窗口和迟到的�
   expect(changed.counts.open).toBe(0);
 })
 
+test('已核实失败的待办保留 P0，本地简报不降级也不返回受限测试结论',async({request:api})=>{
+  await register(api);
+  const {id}=await post(api,'/api/projects',{name:'本地职责'});
+  const root='/api/projects/'+id,repo='delivery/duty-'+randomUUID().replaceAll('-','');
+  await post(api,root+'/repository',{repository:repo});
+  await post(api,root+'/connection',{token:'full-'+repo});
+  expect((await api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage:'failed'}})).ok()).toBe(true);
+  await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const duties=await (await api.get('/api/workbench/todos')).json();
+  expect(duties.items.find(item=>item.role==='confirm').priority).toBe('P0');
+  const brief=await read(api);
+  expect(brief.counts.open).toBe(1);
+  expect(brief.highlights.open[0].reason).toContain('证据状态未知');
+  expect(JSON.stringify(brief.highlights)).not.toMatch(/P[0-3]|测试失败|证据冲突/);
+})
+
 test('双栏首页分开未结和变化，刷新、切换与继续工作不改变阅读',async({page,request},info)=>{
   test.setTimeout(60000);
   const api=page.request;

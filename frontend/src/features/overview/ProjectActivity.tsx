@@ -73,10 +73,11 @@ function PersonalBrief({ data, more }: { data: Snapshot; more: () => void }) {
   return <div className="mt-4 grid min-w-0 gap-5 rounded-2xl bg-tint p-4 lg:grid-cols-2">
     <div>
       <h3 className="font-semibold">当前未结</h3>
+      {data.counts.open > data.highlights.open.length && <p className="text-xs text-muted">仅列前三项，点上方「当前未结」查看全部。</p>}
       {data.highlights.open.length ? <Rows entries={data.highlights.open} label="未结交付" /> : <p className="py-3 text-sm text-muted">暂无未结交付</p>}
       <h3 className="mt-2 font-semibold">建议行动</h3>
       <p className="mt-1 text-sm">{data.counts.open
-        ? '先处理高优先级待办，再打开交付摘要核实证据。时间窗只筛选变化。'
+        ? '未结按截止时间排列，优先级请查看下方待办。打开完整报告核实证据。时间窗只筛选变化。'
         : '可在下方查看待办、进入已加入项目或继续工作。'}</p>
     </div>
     <div>
