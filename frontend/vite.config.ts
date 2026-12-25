@@ -15,6 +15,8 @@ const personal = '/api/manuals/' + objectId
 const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
 const libraryRoutes = [
+  { path: '/api/workbench/activity(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
+  { path: '/api/workbench/activity/seen', methods: ['POST'] },
   { path: '/api/manuals|' + library + '/(?:folders|documents)|' + document + '/versions', methods: ['GET', 'POST'] },
   { path: personal + version + '/source|' + document + version, methods: ['GET'] },
   { path: personal + '(?:/versions|' + version + '/(?:archive|retry))|' + library + '/shares', methods: ['POST'] },

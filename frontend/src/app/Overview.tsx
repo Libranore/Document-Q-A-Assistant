@@ -1,6 +1,7 @@
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
+import { ProjectActivity } from '@/features/overview/ProjectActivity'
 import { TaskSummary } from '@/features/work/TaskSummary'
 import { Landscape } from '@/ui/Landscape'
 import { Repositories } from '@/features/repositories/Repositories'
@@ -64,6 +65,7 @@ export function Overview(space: Space) {
             ? <p>创建者　{current.creator}</p>
             : <p>已加入 <b>{joined.length}</b> 个项目<span className="mx-2">·</span><b>{invitations.length}</b> 份待接受邀请</p>}
         </div>
+        <ProjectActivity key={current?.id ?? 'me'} project={current?.id} generation={identity.generation} />
         <TaskSummary key={current?.id ?? 'me'} {...space} />
         {current ? (
           <div className="columns">
