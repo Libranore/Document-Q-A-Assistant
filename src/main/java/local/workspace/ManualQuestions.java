@@ -76,6 +76,9 @@ class ManualQuestions {
         this.model = RestClient.builder().requestFactory(transport).build();
     }
 
+    @GetMapping("/conversations")
+    List<Conversations.Entry> list() { return conversations.list(); }
+
     @GetMapping("/conversations/{id}")
     List<Conversations.Turn> history(@PathVariable UUID id) { return conversations.history(id); }
 
