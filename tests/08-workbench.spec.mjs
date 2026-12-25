@@ -54,17 +54,25 @@ test('同号 MR 先澄清，项目已完成会话可回读，撤权后隐藏标�
   const source = page.getByRole('dialog', { name: '原文及批准记录' })
   await expect(source).toContainText('21 次')
   await page.screenshot({ path: info.outputPath('project-history.png') })
+  const mixed = await post(api, root + '/questions', { question: 'team/frontend ' + q + ' 对比 team/pay' })
+  expect(mixed.question).toContain('team/pay')
   const revoke = 'http://127.0.0.1:18173/source-state?user=921&repo=21&mode=revoke'
   await api.post(revoke)
   try {
     await expect(page.locator('body')).not.toContainText('21 次', { timeout: 14000 })
     await expect(main).not.toContainText('team/pay', { timeout: 14000 })
     expect(await (await api.get(index)).text()).not.toContain('team/pay')
+    const detail = await api.get(root + '/conversations/' + mixed.id)
+    expect(detail.status()).toBe(200)
+    expect((await detail.json()).question).toBe('所选资料不可读')
     const reopened = await api.get(root + '/conversations/' + named.id)
     expect(await reopened.text()).not.toMatch(/team\/pay|21 次/)
     expect((await api.get(named.citations[0].href)).status()).toBe(404)
     expect((await request.get(named.citations[0].href)).status()).toBe(404)
   } finally { await api.delete(revoke) }
+  await post(api, root + '/sync', {})
+  expect((await (await api.get(root + '/conversations/' + mixed.id)).json()).question).toBe(mixed.question)
+  expect(await (await api.get(index)).json()).toContainEqual({ id: mixed.id, question: mixed.question })
 })
 
 test('项目首次读取发现授权过期仍能问本地资料并从历史回读', async ({ request: api }) => {
@@ -84,6 +92,8 @@ test('项目首次读取发现授权过期仍能问本地资料并从历史回�
   const reopened = await (await api.get(root + '/conversations/' + reply.id)).json()
   expect(reopened.answer).toContain('6 次')
   expect((await api.get(reopened.citations[0].href)).status()).toBe(200)
+  const local = await post(api, root + '/questions', { question: 'docs/pay.md ' + question, scope: { repositoryId: 0 } })
+  expect(await (await api.get(root + '/conversations?history=true')).json()).toContainEqual({ id: local.id, question: 'docs/pay.md ' + question })
 })
 
 test('个人会话保留范围与追问，更新归档后从历史回读首版原段落，另一账号不可读', async ({ page, request }, info) => {

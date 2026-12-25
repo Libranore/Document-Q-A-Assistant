@@ -2,6 +2,7 @@ package local.workspace.delivery;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.*;
@@ -205,12 +206,18 @@ class ProjectQuestions {
     List<InquiryRuns.Entry> history(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.require(id,account);
-        record Title(String key,String question,com.fasterxml.jackson.databind.JsonNode payload) {}
+        record Title(String key,String question,JsonNode payload) {}
         var rows=data.db.query("""
             select id,question,payload from delivery_chat where project=? and account=? order by cutoff desc,id
             """,(r,i)->new Title(r.getString(1),r.getString(2),
-                sync.decode(r.getString(3),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){})),id,account);
+                sync.decode(r.getString(3),new TypeReference<JsonNode>(){})),id,account);
         if(rows.isEmpty()) return List.of();
+        var readable=readableRepositories(id,account);
+        return rows.stream().map(row->new InquiryRuns.Entry(row.key(),
+            title(row.question(),row.payload(),readable))).toList();
+    }
+
+    private Map<Long,String> readableRepositories(String id,String account) {
         var readable=new HashMap<Long,String>();
         for(long number:sync.associated(id,account)) {
             try {
@@ -222,38 +229,53 @@ class ProjectQuestions {
         }
         projects.require(id,account);
         readable.keySet().retainAll(sync.repositories(id));
-        return rows.stream().map(row->{
-            var payload=row.payload();
-            long repo=payload.path("scope").path("repositoryId").asLong(0);
-            boolean visible=repo==0 || readable.containsKey(repo);
-            var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
-            for(var ref:refs) {
-                String name=ref.path("repository").asText();
-                if(name.equals("shared") || name.equals("personal")) continue;
-                if(ref.hasNonNull("repositoryId")) visible &= name.equals(readable.get(ref.path("repositoryId").asLong()));
-                else visible &= readable.containsValue(name);
-            }
-            var names=REPOSITORY.matcher(row.question());
-            while(names.find()) visible &= readable.containsValue(names.group());
-            return new InquiryRuns.Entry(row.key(),visible?row.question():"所选资料不可读");
-        }).toList();
+        return readable;
+    }
+
+    private static String title(String question,JsonNode payload,Map<Long,String> readable) {
+        long repo=payload.path("scope").path("repositoryId").asLong(0);
+        boolean visible=repo==0 || readable.containsKey(repo);
+        var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
+        for(var ref:refs) {
+            String name=ref.path("repository").asText();
+            if(name.equals("shared") || name.equals("personal")) continue;
+            if(ref.hasNonNull("repositoryId")) visible &= name.equals(readable.get(ref.path("repositoryId").asLong()));
+            else visible &= readable.containsValue(name);
+        }
+        visible &= visibleNames(question,readable);
+        return visible?question:"所选资料不可读";
+    }
+
+    private static boolean visibleNames(String question,Map<Long,String> readable) {
+        var names=REPOSITORY.matcher(FILE.matcher(question).replaceAll(" "));
+        while(names.find()) if(!readable.containsValue(names.group())) return false;
+        return true;
+    }
+
+    private String detailTitle(String id,String account,String question,JsonNode payload) {
+        // A question can mention more repositories than its selected scope covers.
+        if(!REPOSITORY.matcher(question).find() && !payload.has("deliveryTasks")) return question;
+        return title(question,payload,readableRepositories(id,account));
     }
 
     @GetMapping("/conversations")
     List<InquiryRuns.Entry> unfinished(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.require(id,account);
-        return runs.unfinished(id,account).stream().map(entry->{
+        var entries=runs.unfinished(id,account);
+        if(entries.stream().noneMatch(e->REPOSITORY.matcher(e.question()).find())) return entries;
+        var readable=readableRepositories(id,account);
+        return entries.stream().map(entry->{
             if(!REPOSITORY.matcher(entry.question()).find()) return entry;
             var scope=saved(id,entry.id(),account).result.scope();
-            if(scope==null || scope.repositoryId()==null || scope.repositoryId()==0) return entry;
-            var sources=evidence.questionSources(id,account,Instant.now(),scope);
-            return sources.online()?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
+            Long repo=scope==null?null:scope.repositoryId();
+            boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable);
+            return visible?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
         }).toList();
     }
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
     private DecisionInquiry.Investigation decode(String payload) {
-        var tree=sync.decode(payload,new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+        var tree=sync.decode(payload,new TypeReference<JsonNode>(){});
         if(tree.has("deliveryTasks")) throw new ResponseStatusException(CONFLICT,"请新建项目问答");
         if(tree.has("plan")) return sync.decode(payload,new TypeReference<DecisionInquiry.Investigation>(){});
         var oldAnswer=sync.decode(payload,new TypeReference<Answer>(){});
@@ -271,16 +293,13 @@ class ProjectQuestions {
         projects.require(id,account);
         var payload=data.db.query("select question,payload from delivery_chat where project=? and account=? and id=?",
             (r,i)->List.of(r.getString(1),r.getString(2)),id,account,key).stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
-        var tree=sync.decode(payload.get(1),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+        var tree=sync.decode(payload.get(1),new TypeReference<JsonNode>(){});
         if(tree.has("deliveryTasks")) {
             var refs=sync.decode(tree.get("deliveryTasks").toString(),new TypeReference<List<DeliveryTasks.AnswerRef>>(){});
             var answer=DeliveryRuns.id()==null?
                 deliveryRuns.execute("release-history",response,()->tasks.answer(id,account,refs)):tasks.answer(id,account,refs);
             String label="交付任务"+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
-            String question=payload.get(0);
-            var repository=tree.path("scope").path("repositoryId");
-            if(repository.isIntegralNumber() && sync.verified(id,account,repository.longValue())==null)
-                question="所选资料不可读";
+            String question=detailTitle(id,account,payload.get(0),tree);
             String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
             return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null);
         }
@@ -336,7 +355,7 @@ class ProjectQuestions {
         String range=localOnly?"本地资料":scope.repositoryId()==null?sources.visibility():
             sources.repositories().keySet().stream().findFirst().orElse("所选资料不可读");
         boolean unavailable=scope.repositoryId()!=null && !localOnly && !sources.online();
-        return new Chat(key,unavailable?"所选资料不可读":saved.question,text,located,unavailable?range:scope.label()+" · "+range,
+        return new Chat(key,unavailable?"所选资料不可读":detailTitle(id,account,saved.question,tree),text,located,unavailable?range:scope.label()+" · "+range,
             view.run,List.of(),follow==null?null:follow.previousId(),List.of(),unavailable?null:scope.repositoryId());
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
