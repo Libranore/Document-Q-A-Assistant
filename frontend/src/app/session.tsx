@@ -32,9 +32,9 @@ function useMedia(query: string) {
 }
 
 export type Preferences = { current?: { generation: string; theme: string; collapsed: boolean } }
-type SessionView = { generation: string; preferences: Preferences }
+type SessionView = { generation: string; preferences: Preferences; notifyTabs?: () => void }
 
-function useView({ generation, preferences }: SessionView) {
+function useView({ generation, preferences, notifyTabs }: SessionView) {
   const previous = preferences.current?.generation === generation ? preferences.current : undefined
   const narrow = useMedia('(max-width: 899px)')
   const dark = useMedia('(prefers-color-scheme: dark)')
@@ -60,7 +60,7 @@ function useView({ generation, preferences }: SessionView) {
     dispatch({ type: 'mobile', open: false })
     void navigate(id ? '/p/' + encodeURIComponent(id) : '/')
   }
-  return { view, dispatch, go, narrow, theme, cycleTheme }
+  return { view, dispatch, go, narrow, theme, cycleTheme, notifyTabs }
 }
 
 const Context = createContext<ReturnType<typeof useView> | null>(null)
