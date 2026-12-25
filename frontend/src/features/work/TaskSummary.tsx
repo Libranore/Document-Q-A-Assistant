@@ -49,7 +49,7 @@ function time(at: string | null) {
 
 type Preview = { task: Task; generation: string; revision: string; projectName: string }
 
-function Details({ task, generation, revision, projectName, setOpen }: Preview & { setOpen: (open: boolean) => void }) {
+export function TaskDetails({ task, generation, revision, projectName, setOpen }: Omit<Preview, 'task'> & { task: Pick<Task, 'projectId' | 'taskId'>; setOpen: (open: boolean) => void }) {
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
   const access = result.data?.accessRevision
   const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
@@ -140,7 +140,7 @@ function TaskRow({ personal, ...preview }: Preview & { personal: boolean }) {
           <DialogTrigger asChild><Button variant="outline">查看摘要</Button></DialogTrigger>
           <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px] sm:p-7">
             <DialogTitle className="pr-10 text-xl">任务摘要</DialogTitle>
-            <Details {...preview} setOpen={setOpen} />
+            <TaskDetails {...preview} setOpen={setOpen} />
           </DialogContent>
         </Dialog>
       </div>

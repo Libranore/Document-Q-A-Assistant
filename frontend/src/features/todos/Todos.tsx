@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListChecks } from 'lucide-react'
 import { useWorkspace, type Space } from '@/app/session'
+import { TaskDetails } from '@/features/work/TaskSummary'
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { Button } from '@/ui/button'
 
 type Item = {
@@ -18,6 +20,7 @@ const endpoint = '/api/workbench/todos'
 export function Todos({ identity, joined }: Space) {
   const { go } = useWorkspace()
   const client = useQueryClient()
+  const [preview, show] = useState('')
   const [selected, select] = useState('')
   const [params, set] = useState<Record<string, string>>({})
   const [message, notify] = useState('')
@@ -80,7 +83,7 @@ export function Todos({ identity, joined }: Space) {
         </select>
       </div>
       {list.isPending ? <p role="status">正在核对职责…</p> : list.isError ? <p role="alert">无法读取待办，请刷新重试。</p>
-        : !current ? <p className="empty">暂无符合条件的待办</p> : <>
+        : !current ? <p className="empty">{list.data.coverage === 'partial' ? '部分来源待核实，暂无可确认的匹配项' : '暂无符合条件的待办'}</p> : <>
           <p className="mb-3 text-xs text-muted">{list.data.count} 项 · {list.data.zone}
             {list.data.coverage === 'partial' && ' · 部分来源待核实'}</p>
           <div className="grid gap-4 lg:grid-cols-2">
@@ -98,7 +101,15 @@ export function Todos({ identity, joined }: Space) {
               <p>{current.status} · {current.reason}</p>
               <p>{current.unassigned ? '待分配' : current.account} · {current.due || '无截止时间'}</p>
               {current.at && <p className="text-muted">来源时间 {new Date(current.at).toLocaleString('zh-CN', { timeZone: list.data.zone })}</p>}
-              <Button variant="outline" onClick={() => go(current.project)}>前往项目核对</Button>
+              <Dialog key={key(current)} open={preview === key(current)} onOpenChange={open => show(open ? key(current) : '')}>
+                <DialogTrigger asChild><Button>核对本项交付</Button></DialogTrigger>
+                <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px]">
+                  <DialogTitle>交付依据</DialogTitle>
+                  <TaskDetails task={{ projectId: current.project, taskId: current.task }} generation={identity.generation}
+                    revision={key(current)} projectName={names.get(current.project)!} setOpen={open => show(open ? key(current) : '')} />
+                </DialogContent>
+              </Dialog>
+              <Button variant="link" onClick={() => go(current.project)}>前往项目</Button>
               {current.plan && <details key={key(current) + current.plan.version}>
                 <summary className="cursor-pointer py-2 text-link">安排补证与期限</summary>
                 <form className="grid gap-2" onSubmit={e => { e.preventDefault(); void assign(current, e.currentTarget) }}>

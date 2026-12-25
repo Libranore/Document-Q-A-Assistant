@@ -88,7 +88,7 @@ class WorkbenchTodos {
               d.assignee,d.due_at,coalesce(d.plan_version,0),c.cycle,c.checked_by,c.access_key,c.action,c.evidence_needed,
               c.resolved,c.checked_at,c.owner_account,c.assignee,c.due_at,
               max(c.cycle) over(partition by t.id),o.account is null,a.account is null,
-              (select e.occurred from delivery_task_event e where e.task=t.id order by seq desc limit 1)
+              (select e.occurred from delivery_task_event e where e.task=t.id order by seq desc limit 1),c.source_ids
             from delivery_task t join delivery_project p on p.id=t.project
             join delivery_member m on m.project=t.project and m.accepted=true and m.account=?
             left join delivery_duty d on d.task=t.id left join delivery_duty_cycle c on c.task=t.id
@@ -99,8 +99,8 @@ class WorkbenchTodos {
                 String space=r.getString(1),task=r.getString(2);
                 boolean admin=account.equals(r.getString(3));
                 boolean past=r.getInt(11)<r.getInt(21);
-                boolean visible=account.equals(r.getString(12)) && Objects.equals(access.get(space),r.getString(13));
-                if(past && !visible) return;
+                boolean visible=account.equals(r.getString(12)) && r.getString(13).equals(DutyCycles.access(access.get(space),r.getString(25)));
+                // Assigned duties have a local lifecycle. Never derive an assignee's evidence verdict from it.
                 boolean terminal=r.getBoolean(6) || r.getBoolean(7);
                 boolean closed=past || terminal;
                 String owner=r.getString(past?18:4),tester=r.getString(past?19:8),due=r.getString(past?20:9);
@@ -118,20 +118,23 @@ class WorkbenchTodos {
                     };
                 Plan plan=!closed && (admin || mine)?new Plan(tester,due,r.getInt(10),r.getInt(5)):null;
                 boolean vacant=!closed && admin && r.getBoolean(22);
-                if(mine || vacant)
+                if((mine && (!past || visible)) || vacant)
                     items.add(item(space,task,owner,"confirm",due,action,closed,vacant,state,cycle,at,plan,now));
                 boolean openSlot=!closed && admin && r.getBoolean(23);
-                boolean needs=visible?r.getBoolean(15):tester!=null || !closed;
+                boolean needs=r.getBoolean(15) || r.getInt(11)==0 && tester!=null;
                 if(needs && (account.equals(tester) || openSlot)) {
                     boolean supplied=r.getBoolean(16) && r.getBoolean(15);
-                    items.add(item(space,task,tester,"evidence",due,"duty",closed || supplied,openSlot && !supplied,
-                        closed?state:supplied?"已核实补齐":"核对测试和运行版本",cycle,at,plan,now));
+                    if(openSlot && supplied) return;
+                    String dutyStatus=closed?state:supplied?"补证职责已结束":"核对测试和运行版本";
+                    items.add(item(space,task,tester,"evidence",due,"duty",closed || supplied,openSlot,
+                        dutyStatus,r.getInt(11),at,supplied?null:plan,now));
                 }
             },account,Objects.toString(project,""),Objects.toString(project,""));
         if(!Accounts.current(request).equals(account) || !access.equals(DutyCycles.authorized(data,sync,account)))
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);
+        boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
         items.removeIf(i->!source.equals("all") && !source.equals(i.role)
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
                 case all -> true;
@@ -151,7 +154,6 @@ class WorkbenchTodos {
             if(start>=items.size() || !cursor.equals(token(start,revision))) throw new ResponseStatusException(CONFLICT);
         }
         int end=Math.min(items.size(),start+30);
-        boolean partial=items.stream().anyMatch(i->!i.closed && i.cycle==0);
         return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
             items.subList(start,end),end<items.size()?token(end,revision):null);
     }
