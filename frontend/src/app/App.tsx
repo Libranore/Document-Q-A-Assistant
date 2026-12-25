@@ -97,7 +97,7 @@ function Entry({ onLogin, onExit, onChange, preferences, notifyTabs }: {
   if (session.isPending) return <p role="status">正在核对登录状态…</p>
   if (session.isError) {
     if (session.error instanceof RequestError && session.error.status === 404)
-      return <a href={legacy('/')}>打开个人手册</a>
+      return <a href={legacy('/?library')}>打开个人手册</a>
     return <div role="alert">无法核对登录状态。<Button onClick={() => session.refetch()}>重试</Button></div>
   }
   if (!session.data) return <Login onSuccess={onLogin} />

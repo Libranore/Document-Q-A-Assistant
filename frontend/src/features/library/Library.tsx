@@ -116,7 +116,7 @@ export function Library({ identity, current, joined }: Space) {
             <h1>{current ? '项目资料' : '个人资料'}</h1>
             <p className="mt-2 text-muted">{current ? current.name + ' · 仅显示已共享的资料' : '默认仅自己可读。共享时只发布指定版本。'}</p>
           </div>
-          <Button asChild variant="link"><a href={legacy(current ? '/projects.html?project=' + current.id : '/')}>打开原工作区</a></Button>
+          <Button asChild variant="link"><a href={legacy(current ? '/projects.html?project=' + current.id : '/?library')}>打开原工作区</a></Button>
         </div>
         {notice && <p role="status" className="mb-4 rounded-lg bg-tint px-3 py-2 text-link">{notice}</p>}
         {current ? <ProjectDocuments scope={scope} notify={notify} />

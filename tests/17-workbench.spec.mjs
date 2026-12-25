@@ -18,6 +18,12 @@ test('多人默认首页支持键盘登录，显式手册和历史书签保留�
   await expect(page.getByRole('heading',{name:'文档管理'})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading',{name:'工作概览'})).toBeVisible();
+  await page.getByRole('link',{name:'个人资料',exact:true}).press('Enter');
+  const original=page.getByRole('link',{name:'打开原工作区'});
+  await original.press('Enter');
+  await expect(page.getByRole('heading',{name:'文档管理'})).toBeVisible();
+  await page.goBack();
+  await expect(original).toBeVisible();
   for(const path of ['/?manual='+randomUUID()+'#versions','/?scope=all#ask','/index.html']) {
     const r=await request.get(path,{headers:{Accept:'text/html'},maxRedirects:0});
     expect(r.status()).toBe(200);

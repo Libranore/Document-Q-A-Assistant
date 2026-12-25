@@ -22,7 +22,7 @@ async function setup(page, user) {
 }
 
 test('失权后只返回可编辑的需求及可读 MR，拒绝旧代次和非负责人，修正前不能开始', async ({ page, request }) => {
-  const { api, root, tasks, entry } = await setup(page, 955)
+  const { api, root, tasks, entry } = await setup(page, 965)
   const draft = await post(api, tasks + '/drafts', ticket)
   const url = tasks + '/' + draft.id
   const guest = account()
@@ -31,7 +31,7 @@ test('失权后只返回可编辑的需求及可读 MR，拒绝旧代次和非�
   await post(request, root + '/accept')
   expect((await request.put(url + '/draft', { data: { ...ticket, version: 1 } })).status()).toBe(403)
   expect((await request.post(url + '/start', { data: { version: 1 } })).status()).toBe(403)
-  const revoke = git + '/source-state?user=955&repo=21&mode=revoke'
+  const revoke = git + '/source-state?user=965&repo=21&mode=revoke'
   await page.goto(entry)
   await button(page, '交付草稿').click()
   const panel = page.getByRole('dialog')
@@ -72,7 +72,7 @@ test('失权后只返回可编辑的需求及可读 MR，拒绝旧代次和非�
 
 test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝，复制保留原失败记录', async ({ page }, info) => {
   test.setTimeout(90000)
-  const { api, tasks, entry } = await setup(page, 956)
+  const { api, tasks, entry } = await setup(page, 966)
   await page.setViewportSize({ width: 360, height: 740 })
   await page.goto(entry)
   const trigger = button(page, '交付草稿')
@@ -114,7 +114,7 @@ test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝�
   await expect(button(panel, '添加 MR')).toHaveCount(0)
   await expect(panel).not.toContainText('已保存草稿。')
   await page.screenshot({ path: info.outputPath('locked.png') })
-  await post(api, git + '/integration?user=956', [{
+  await post(api, git + '/integration?user=966', [{
     scenario: locked.snapshots[0].items[1].scenario, environment: 'production', configuration: 'blue',
     result: 'fail', versions: [{ ...picks[0], sha: 'a'.repeat(40) }, { ...picks[1], sha: 'b'.repeat(40) }],
   }])
@@ -134,10 +134,10 @@ test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝�
 })
 
 test('逐仓读取期间解除关联或暂停项目连接，不返回旧路径或 MR', async ({ page }) => {
-  const { api, root, tasks } = await setup(page, 958)
+  const { api, root, tasks } = await setup(page, 968)
   const draft = await post(api, tasks + '/drafts', { ...ticket, mergeRequests: [picks[1], picks[0]] })
   const scope = tasks + '/' + draft.id + '/scope'
-  const gate = git + '/hold-repository?key=958/31'
+  const gate = git + '/hold-repository?key=968/31'
   async function interrupt(read, change) {
     expect((await api.put(gate)).ok()).toBe(true)
     const pending = read()
@@ -175,7 +175,7 @@ test('逐仓读取期间解除关联或暂停项目连接，不返回旧路径�
 })
 
 test('需求、仓库和 MR 的小数编号不能截断后写入草稿', async ({ page }) => {
-  const { api, tasks } = await setup(page, 959)
+  const { api, tasks } = await setup(page, 969)
   for (const invalid of [
     { issue: 12.5 }, { issueRepositoryId: 32.5 },
     { mergeRequests: [{ repositoryId: 31.5, mr: 12 }] },

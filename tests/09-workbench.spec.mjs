@@ -27,7 +27,7 @@ test('同号 MR 按仓库与历史截止时间核对，个人批准不等于正�
   const other = '/api/projects/' + (await post(request, '/api/projects', { name: '另一个项目' })).id;
   await post(request, root + '/documents', { filename: '规则.md', text: '结算规则' });
   await post(request, other + '/documents', { filename: '规则.md', text: '另一项目的资料' });
-  await post(request, '/api/gitlab/token', { token: 'pat-932' });
+  await post(request, '/api/gitlab/token', { token: 'pat-923' });
   const link = await post(request, root + '/repositories', { repositoryIds: [21, 31] });
   await post(request, root + '/sync');
   const url = root + '/decision-review';
@@ -97,9 +97,9 @@ test('当前规则撤销不继承旧批准，慢核权期间撤销前仓只保�
   await register(request);
   const root = '/api/projects/' + (await post(request, '/api/projects', { name: '规则复核' })).id;
   const git = 'http://127.0.0.1:18173';
-  const control = (repo, mode) => git + '/source-state?user=957&repo=' + repo + '&mode=' + mode;
+  const control = (repo, mode) => git + '/source-state?user=967&repo=' + repo + '&mode=' + mode;
   await request.post(control('branches', 'update'));
-  await post(request, '/api/gitlab/token', { token: 'pat-957' });
+  await post(request, '/api/gitlab/token', { token: 'pat-967' });
   await post(request, root + '/repositories', { repositoryIds: [21, 31] });
   await post(request, root + '/sync');
   const read = async () => {
@@ -114,7 +114,7 @@ test('当前规则撤销不继承旧批准，慢核权期间撤销前仓只保�
   await request.delete(control('no-rules', 'update'));
   await request.post(control('pending', 'update'));
   expect.soft(await approved()).not.toContain('team/pay');
-  const hold = git + '/hold-repository?key=957/31';
+  const hold = git + '/hold-repository?key=967/31';
   await request.put(hold);
   const pending = read();
   try {

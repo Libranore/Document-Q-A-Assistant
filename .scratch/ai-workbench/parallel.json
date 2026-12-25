@@ -25,6 +25,12 @@
       ],
       "files": [
         "tests/17-workbench.spec.mjs",
+        "compose.yaml",
+        "frontend/src/app/App.tsx",
+        "frontend/src/features/library/Library.tsx",
+        "tests/09-workbench.spec.mjs",
+        "tests/10-workbench.spec.mjs",
+        "tests/gitlab-server.mjs",
         "frontend/src/features/decisions/Decisions.test.tsx",
         "frontend/src/features/draft/Drafts.test.tsx",
         "src/main/java/local/workspace/delivery/Workbench.java",

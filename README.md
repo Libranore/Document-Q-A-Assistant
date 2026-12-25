@@ -8,7 +8,7 @@
 
 - 先验证 JAR 的默认首页、项目深链和入口引用的脚本及样式。使用隔离数据执行 `npm run parallel:verify -- --base e95722e --batch ai-workbench-b07`。运行前将 `DELIVERY_PREVIOUS_JAR` 和 `EXPLICIT_READ_PREVIOUS_JAR` 指向从旧提交 `c8ecd5d` 打包的绝对路径，验证存量书签、原文与终态，重启和回填中断重试。缺省的同版本测试不能作为升级证据。
 - 多人简报事件回执由 JDBC 记录，查看时点由 MyBatis-Plus 写入，共用 Spring 事务。失败后重新加载简报再确认。恢复演练使用独立数据目录和数据库。旧版不强制显式阅读，禁止以旧版接管升级后的写流量。优先关闭工作台入口。必须回退数据时先停写，保留新库及增量，按下文从备份恢复到空库并核对历史。恢复到不支持显式阅读的构建时继续封锁完成操作。
-- 在支持 Docker Compose v2 的 Linux 隔离机上设置本地 `DELIVERY_IMAGE` 后运行 `npm run test:release`。镜像演练记录镜像 ID 和恢复耗时，覆盖单人手册、多人简报、OAuth 取消回跳、旧引用、不可读资料、回退入口及显式阅读。
+- 在支持 Docker Compose v2 的 Linux 隔离机上设置本地 `DELIVERY_IMAGE` 后运行 `npm run test:release`。跨版本另设 `DELIVERY_PREVIOUS_IMAGE` 为不同的本地旧构建，在独立恢复副本检查旧引用、冻结报告和未阅读拒绝完成。启动或业务断言失败时，禁止旧镜像接管写入。未提供旧镜像时仅验证当前版本恢复和注入故障回退，不能证明跨版本兼容。镜像演练记录镜像 ID 和恢复耗时，覆盖单人手册、多人简报、OAuth 取消回跳、旧引用、不可读资料、回退入口及显式阅读。
 
 打包需要 JDK 17、Maven、Node.js 20.19+（20.x）或 22.12+ 及 npm。`mvn package` 在 target 下按前端锁文件独立安装依赖，执行类型检查、组件测试和 Vite 构建，校验入口引用后打入 JAR。离线构建前须预热 npm 和 Maven 缓存。运行 JAR 无需 Node。前端开发执行 `npm --prefix frontend ci` 和 `npm --prefix frontend run dev`，使用输出端口的 127.0.0.1 地址。开发代理按路径和方法限制工作台请求，后端默认 127.0.0.1:8088，可用 `WORKBENCH_BACKEND_PORT` 指定端口。反向代理部署需保证应用看到的协议、主机与外部 Origin 一致。TLS 在代理终止时，由可信代理覆盖转发头并限制后端直连，按部署配置服务端识别转发头，禁止直接信任客户端提供的转发头。
 

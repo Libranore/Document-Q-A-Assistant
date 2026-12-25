@@ -36,13 +36,33 @@ function deployment(info) {
   const archive=info.outputPath('release.dump');
   const recover=op=>run('sh',['ops/recovery.sh',op,archive]);
   const up=()=>compose('up','-d','--wait','--wait-timeout','75');
-  const releaseId=docker('image','inspect','--format','{{.Id}}',stable);
-  // Pin the previous build locally even if the public release tag is moved during the upgrade.
-  const pinned=prefix+':previous';
+  const imageId=name=>docker('image','inspect','--format','{{.Id}}',name);
+  const releaseId=imageId(stable);
+  const previous=process.env.DELIVERY_PREVIOUS_IMAGE;
+  const previousId=previous && imageId(previous);
+  if(previousId===releaseId) throw Error('Cross-version drill requires two distinct images');
+  // Pin the release build locally even if the public release tag is moved during the upgrade.
+  const pinned=prefix+':stable';
   docker('tag',releaseId,pinned);env.DELIVERY_IMAGE=pinned;
   return {
-    releaseId,select,up,compose,recover,
-    disable(){env.WORKBENCH_ENABLED='false';up();},
+    releaseId,previousId,select,up,compose,recover,
+    usePrevious(){
+      // Only run the old reader on a disposable clone of the backup with the new UI disabled.
+      // A pre-cutover reader may still serve the manual at /. Probe its project page.
+      const override=info.outputPath('reader.json');
+      const probe="import urllib.request as u; u.urlopen('http://127.0.0.1:8088/projects.html',timeout=3).close()";
+      writeFileSync(override,JSON.stringify({services:{app:{healthcheck:{test:['CMD','python','-c',probe]}}}}));
+      env.COMPOSE_FILE+=delimiter+override;
+      docker('tag',previousId,prefix+':reader');
+      env.DELIVERY_IMAGE=prefix+':reader';
+      env.WORKBENCH_ENABLED='false';
+    },
+    disable(){
+      // The fixtures share the app network namespace. Release it before recreating the app.
+      compose('rm','-s','-f','fixtures');
+      env.WORKBENCH_ENABLED='false';
+      up();
+    },
     baseURL:'http://127.0.0.1:'+env.DELIVERY_PORT,
     async legacy(){
       docker('create','--name',legacy,'--user','0','-v',env.DRILL_LEGACY_VOLUME+':/seed',
@@ -68,6 +88,7 @@ function deployment(info) {
       compose('exec','-T','fixtures','node','-e',"fetch(process.argv[1],{method:'POST'}).then(r=>{if(!r.ok)process.exit(1)})",url);
     },
     breakUpgrade(){
+      compose('rm','-s','-f','fixtures');
       const dockerfile=[
         'FROM '+pinned,
         'RUN echo "create table upgrade_probe(revision integer);" > /tmp/upgrade.sql',
@@ -91,7 +112,7 @@ function deployment(info) {
         compose('down','--volumes','--remove-orphans');
       }
       docker('volume','rm',env.DRILL_LEGACY_VOLUME);
-      for(const image of [broken,pinned])
+      for(const image of [broken,pinned,prefix+':reader'])
         try{docker('image','rm',image);}catch{/* An earlier setup step may have failed. */}
     },
   };
@@ -243,7 +264,32 @@ test('从发布备份恢复到新实例并在升级失败后回退',async({brows
       timings[phase+'VerifiedMs']=Date.now()-begin;
       d.compose('stop','fixtures','app');
     }
-    const result={releaseId:d.releaseId,...timings,tables:counts.split('\n').length,counts};
+    if(d.previousId){
+      d.select('previous');
+      d.usePrevious();
+      d.recover('restore');
+      expect(d.counts()).toBe(counts);
+      d.up();
+      const old=await browser.newPage({baseURL:d.baseURL});
+      try {
+        const api=old.request;
+        await post(api,'/api/account-session',owner);
+        await old.goto(bookmark);
+        await old.getByRole('region',{name:'回答',exact:true}).getByRole('link').first().click();
+        await expect(old.locator('mark')).toHaveText('最多重试 3 次');
+        const task=f.root+'/tasks/';
+        const frozen=await (await api.get(task+f.done)).json();
+        expect(frozen.completed).toBe(true);
+        expect(frozen.snapshots.at(-1).sha).toBe(sha);
+        d.stage('passed');
+        const current=await (await api.get(task+f.pending)).json();
+        expect(current).toMatchObject({read:false,canComplete:false,canRead:true});
+        const {revision,sha:head}=current.snapshots.at(-1);
+        const data={revision,sha:head,responsibilityVersion:current.responsibilityVersion};
+        expect((await api.post(task+f.pending+'/complete',{data})).status()).toBe(409);
+      } finally {await old.close();}
+    }
+    const result={releaseId:d.releaseId,previousId:d.previousId??null,...timings,tables:counts.split('\n').length,counts};
     writeFileSync(info.outputPath('recovery.json'),JSON.stringify(result,null,2));
     console.log('Recovery drill',timings);
   } finally {d.cleanup();}
