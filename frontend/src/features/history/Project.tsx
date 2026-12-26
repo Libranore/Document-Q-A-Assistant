@@ -35,12 +35,14 @@ function active(chat?: Chat) {
 }
 
 function summarize(chat: Chat) {
+  const supported = chat.citations?.length || chat.deliverySources?.length
   return {
-    decision: chat.citations?.length && !active(chat) ? chat.answer : '',
+    decision: supported && !active(chat) ? chat.answer : '',
     limits: chat.scope,
     versions: [...(chat.pages ?? []).map(p => 'V' + p.version),
-      ...(chat.citations ?? []).map(c => c.path + ' · ' + c.sha)].join('、'),
-    gaps: active(chat) || !chat.citations?.length || /未知|无法|未覆盖|未找到/.test(chat.answer) ? chat.question : '',
+      ...(chat.citations ?? []).map(c => c.path + ' · ' + c.sha),
+      ...(chat.deliverySources?.length ? chat.answer.match(/\b[a-f0-9]{40,64}\b/g) ?? [] : [])].join('、'),
+    gaps: active(chat) || !supported || /未知|无法|未覆盖|未找到|缺少|待确认|待核实/.test(chat.answer) ? chat.question : '',
   }
 }
 
@@ -345,7 +347,7 @@ function Workspace(props: Props) {
         {error && <p role="alert">{error}</p>}
         {queued && <p role="status">已排队，当前轮次结束后发送。
           <Button variant="link" onClick={() => queue(undefined)}>取消排队</Button></p>}
-        {(!selected || current && run?.status !== 'paused' && !current.scope.startsWith('交付任务') && !current.deliverySources?.length) && (
+        {(!selected || current && run?.status !== 'paused' && current.question !== '所选资料不可读') && (
           <form key={selected ?? 'new'} className="rounded-xl border bg-background p-4"
             onChange={event => { setChoices([]); context.capture(event.currentTarget) }}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>
