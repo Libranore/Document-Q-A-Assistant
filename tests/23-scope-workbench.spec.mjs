@@ -31,6 +31,9 @@ test('严格模式不能空选、忽略失效来源或在追问中隐式扩围',
   expect(first.scope).toContain('仅使用所选资料')
   expect(first.answer).toContain('3 次')
   expect(JSON.stringify(first)).not.toContain('99 次')
+  const policy = await post(api, root + '/questions/selected', { scope, question: '上线前正式环境支付失败后最多重试几次？' })
+  expect(policy.answer).toContain('3 次')
+  expect((await api.post(root + '/questions/selected', { data: { question } })).status()).toBe(400)
   const follow = await post(api, root + '/questions', { conversationId: first.id, question: '几次？' })
   expect(follow.answer).toContain('3 次')
   expect((await ask({ conversationId: first.id, scope: { repositoryId: 0 } })).status()).toBe(400)
@@ -122,4 +125,72 @@ test('助手搜索精确版本，收起后保留严格选择，移除最后一�
   await page.getByLabel('向助手提问').fill('已经上线了吗？')
   await click('发送问题')
   await expect(page.getByRole('alert')).toContainText('至少选择')
+})
+
+test('旧服务缺少选材入口时停止，不重发至全项目问答', async ({ page }) => {
+  const { root } = await setup(page.request)
+  await page.goto('/workbench/p/' + root.split('/').at(-1) + '?view=history')
+  await page.getByText('选择参考资料', { exact: true }).click()
+  await page.getByLabel('支付重试.md · V3').check()
+  await page.getByLabel('仅使用所选资料').check()
+  const paths = []
+  await page.route('**/questions**', route => {
+    paths.push(new URL(route.request().url()).pathname)
+    return route.fulfill({ status: 404 })
+  })
+  await page.getByLabel('你的问题').fill('支付重试几次？')
+  await page.getByRole('button', { name: '发送问题', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('选材')
+  expect(paths).toEqual([root + '/questions/selected'])
+})
+
+test('独立页面失权时清除未发仓库和问题，不静默扩围', async ({ page }) => {
+  test.setTimeout(75000)
+  const api = page.request
+  const { root } = await setup(api)
+  await post(api, '/api/gitlab/token', { token: 'pat-9825' })
+  await post(api, root + '/repositories', { repositoryIds: [21] })
+  await post(api, root + '/sync', {})
+  await page.goto('/workbench/p/' + root.split('/').at(-1) + '?view=history')
+  await page.getByText('选择参考资料', { exact: true }).click()
+  await page.getByLabel('仅使用所选资料').check()
+  await page.getByRole('checkbox', { name: /!128/ }).first().check({ timeout: 15000 })
+  await page.getByLabel('你的问题').fill('未发内容')
+  const state = 'http://127.0.0.1:18173/source-state?user=9825&repo=21&mode=revoke'
+  try {
+    await api.post(state)
+    await expect(page.getByLabel('你的问题')).toHaveValue('', { timeout: 16000 })
+    await expect(page.getByText(/!128/)).toHaveCount(0)
+    await expect(page.getByText('已选 0 项 · 仅使用所选资料')).toBeVisible()
+  } finally { await api.delete(state) }
+})
+
+test('明确优先后只补查所选仓库、MR 与提交相符的部署，追问保留范围', async ({ request: api }) => {
+  test.setTimeout(100000)
+  const { root } = await setup(api)
+  await post(api, '/api/gitlab/token', { token: 'pat-9826' })
+  await post(api, root + '/repositories', { repositoryIds: [32, 31, 21] })
+  await post(api, root + '/sync', {})
+  const draft = await post(api, root + '/tasks/drafts', {
+    issueRepositoryId: 32, issue: 12, environment: 'production', configuration: 'blue',
+    mergeRequests: [{ repositoryId: 31, mr: 12 }, { repositoryId: 21, mr: 12 }],
+  })
+  await post(api, root + '/tasks/' + draft.id + '/start', { version: 1 })
+  const options = await (await api.get(root + '/materials')).json()
+  const merge = options.find(m => m.repositoryId === 31 && m.mr === 12)
+  expect(merge).toBeTruthy()
+  const question = '上线了吗？'
+  const ask = (mode, conversationId) => post(api, root + '/questions', { question, conversationId, scope: { mode, references: [merge] } })
+  const strict = await ask('strict')
+  expect(strict.answer).toContain('部署状态未知')
+  expect(strict.deliverySources).toEqual([])
+  const next = await ask('prefer', strict.id)
+  expect(next.scope).toContain('补查来源')
+  expect(next.answer).toContain('已上线')
+  expect(next.deliverySources.some(s => s.quote === '部署 #73')).toBe(true)
+  expect(next.selection.merges).toEqual([merge])
+  expect(next.previousId).toBe(strict.id)
+  const follow = await post(api, root + '/questions', { question, conversationId: next.id })
+  expect(follow.previousId).toBe(next.id)
+  expect(follow.selection.merges).toEqual([merge])
 })

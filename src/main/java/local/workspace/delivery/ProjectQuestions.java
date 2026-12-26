@@ -223,6 +223,18 @@ class ProjectQuestions {
         return new Resolution(scope,new DecisionInquiry.FollowUp(follow.previousId(),query,follow.previousEnvironment(),
             follow.reason(),follow.historical()),choices,partial);
     }
+    private static boolean releaseStatus(String question) {
+        return question.matches("(?s).*(上线了[吗么]|是否已上线|实际部署了吗|部署了吗|部署状态|上线状态|是否已部署).*");
+    }
+
+    // A pre-selection server must reject this URL before it can dispatch an unrestricted question.
+    @PostMapping(value="/questions/selected",consumes="application/json")
+    Chat selected(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
+                  HttpServletRequest request,HttpServletResponse response) {
+        if(input.scope==null || input.scope.mode()==null) throw new ResponseStatusException(BAD_REQUEST);
+        return ask(id,input,background,request,response);
+    }
+
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
              HttpServletRequest request,HttpServletResponse response) {
@@ -240,7 +252,8 @@ class ProjectQuestions {
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
             null,List.of(),input.conversationId,resolution.choices,null,null,null);
-        if(scope.mode()==null && !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
+        if(!scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
+            !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && releaseStatus(input.question) &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
                 var refs=tasks.lookup(id,account,scope);
@@ -384,7 +397,14 @@ class ProjectQuestions {
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
     private DecisionInquiry.Investigation decode(String payload) {
         var tree=sync.decode(payload,new TypeReference<JsonNode>(){});
-        if(tree.has("deliveryTasks")) throw new ResponseStatusException(CONFLICT,"请新建项目问答");
+        if(tree.has("deliveryTasks")) {
+            // Inherit identifiers and filters only. Never reuse an old deployment verdict.
+            if(!tree.hasNonNull("scope")) throw new ResponseStatusException(CONFLICT,"旧交付记录缺少范围，请新建问答");
+            var scope=sync.decode(tree.get("scope").toString(),new TypeReference<ProjectEvidence.Scope>(){});
+            var follow=tree.hasNonNull("followUp")?sync.decode(tree.get("followUp").toString(),
+                new TypeReference<DecisionInquiry.FollowUp>(){}):null;
+            return new DecisionInquiry.Investigation(DEFAULT_PLAN,new Answer("",List.of()),scope,follow);
+        }
         if(tree.has("plan")) return sync.decode(payload,new TypeReference<DecisionInquiry.Investigation>(){});
         var oldAnswer=sync.decode(payload,new TypeReference<Answer>(){});
         return new DecisionInquiry.Investigation(DEFAULT_PLAN,oldAnswer);
@@ -403,13 +423,21 @@ class ProjectQuestions {
             (r,i)->List.of(r.getString(1),r.getString(2)),id,account,key).stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         var tree=sync.decode(payload.get(1),new TypeReference<JsonNode>(){});
         if(tree.has("deliveryTasks")) {
+            var selected=tree.path("scope").hasNonNull("mode")?
+                sync.decode(tree.get("scope").toString(),new TypeReference<ProjectEvidence.Scope>(){}):null;
+            if(selected!=null) evidence.questionSources(id,account,Instant.now(),selected);
             var refs=sync.decode(tree.get("deliveryTasks").toString(),new TypeReference<List<DeliveryTasks.AnswerRef>>(){});
             var answer=DeliveryRuns.id()==null?
                 deliveryRuns.execute("release-history",response,()->tasks.answer(id,account,refs)):tasks.answer(id,account,refs);
             String label="交付任务"+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
+            if(selected!=null) {
+                evidence.questionSources(id,account,Instant.now(),selected);
+                label=selected.label()+" · 补查来源为匹配提交的交付记录 · "+label;
+            }
             String question=detailTitle(id,account,payload.get(0),tree);
             String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
-            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null,null,null);
+            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),
+                tree.path("followUp").path("previousId").asText(null),List.of(),null,selected==null?null:selected.pages(),selected);
         }
         var view=data.tx.execute(tx->{
             projects.require(id,account);
@@ -464,12 +492,12 @@ class ProjectQuestions {
             sources.repositories().keySet().stream().findFirst().orElse("所选资料不可读");
         if(scope.strict()) {
             range="未补查其他来源";
-            if(saved.question.matches("(?s).*(上线|部署).*")) text="部署状态未知。所选资料不能证明实际部署。";
+            if(releaseStatus(saved.question)) text="部署状态未知。所选资料不能证明实际部署。";
         } else if("prefer".equals(scope.mode())) {
             var added=original.citations().stream().filter(ref->!scope.selected(ref))
                 .filter(ref->readable.stream().anyMatch(d->ref.sameVersion(d.ref())))
                 .map(ref->ref.repository()+" / "+ref.path()+" · "+ref.sha()).distinct().toList();
-            if(saved.question.matches("(?s).*(上线|部署).*")) text="部署状态未知，未查到匹配的部署记录。";
+            if(releaseStatus(saved.question)) text="部署状态未知，当前依据不能证明实际部署。";
             range=added.isEmpty()?"未引用补查资料":"补查来源 "+String.join("、",added);
         }
         boolean unavailable=scope.repositoryId()!=null && !localOnly && !sources.online();

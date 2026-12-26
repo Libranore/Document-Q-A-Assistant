@@ -85,3 +85,22 @@ test('助手明确关联历史，摘要标明来源，确认删除后同账号�
   await expect(other.getByLabel('向助手提问')).toHaveValue('')
   for (const p of [page, other]) await expect(p.getByText(question)).toHaveCount(0)
 })
+
+test('已保存的部署问答可以继续并保留追问链，删除后整链失效', async ({ request: api }) => {
+  test.setTimeout(80000)
+  await register(api)
+  const repo = 'delivery/history-' + randomUUID().replaceAll('-', '')
+  const root = '/api/projects/' + (await post(api, '/api/projects', { name: '核对' })).id
+  await post(api, root + '/repository', { repository: repo })
+  await post(api, root + '/connection', { token: 'full-' + repo })
+  expect((await api.post('http://127.0.0.1:18173/delivery-stage', { params: { repo, stage: 'failed' } })).ok()).toBeTruthy()
+  await post(api, root + '/tasks', { issue: 17, mr: 8, environment: 'production' })
+  const question = '上线了吗？'
+  const first = await post(api, root + '/questions', { question, scope: { mr: 8 } })
+  expect(first.deliverySources.length).toBeGreaterThan(0)
+  const next = await post(api, root + '/questions', { question, conversationId: first.id })
+  expect(next.previousId).toBe(first.id)
+  expect(next.deliverySources.length).toBeGreaterThan(0)
+  expect((await api.delete(root + '/conversations/' + next.id)).ok()).toBe(true)
+  expect((await api.get(root + '/conversations/' + first.id)).status()).toBe(404)
+})

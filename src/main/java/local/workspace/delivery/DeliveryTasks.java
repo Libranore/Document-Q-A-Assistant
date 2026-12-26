@@ -216,8 +216,10 @@ class DeliveryTasks {
         return matches;
     }
     List<AnswerRef> lookup(String project,String account,ProjectEvidence.Scope scope) {
+        if(scope.strict() || scope.mode()!=null && scope.merges().isEmpty()) return List.of();
         var matching=matchingMerges(project,account,scope);
         java.util.function.Predicate<MergeRequestId> includes=merge->
+            (scope.mode()==null || scope.merges().stream().anyMatch(m->m.repositoryId()==merge.repositoryId() && m.mr()==merge.mr())) &&
             (scope.repositoryId()==null || scope.repositoryId()==merge.repositoryId()) &&
             (scope.mr()==null || scope.mr()==merge.mr()) && (matching==null || matching.contains(merge));
         var result=new ArrayList<AnswerRef>();
@@ -238,7 +240,8 @@ class DeliveryTasks {
             var snapshot=view.snapshots.get(view.snapshots.size()-1);
             if(!task.needsMultiReport()) {
                 var access=sync.access(project,account,task.issueRepositoryId);
-                if(access!=null)
+                if(access!=null && (scope.mode()==null || scope.merges().contains(
+                        new ProjectEvidence.Merge(access.id(),task.target.mr(),snapshot.sha))))
                     result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,
                         investigation.deployments(view.target,access.token(),snapshot.sha),List.of()));
                 return;
@@ -246,6 +249,8 @@ class DeliveryTasks {
             var deployments=new ArrayList<MergeDeployment>();
             for(var version:snapshot.versions) {
                 if(!includes.test(new MergeRequestId(version.repositoryId(),version.mr()))) continue;
+                if(scope.mode()!=null && !scope.merges().contains(
+                        new ProjectEvidence.Merge(version.repositoryId(),version.mr(),version.sha()))) continue;
                 var access=sync.verified(project,account,version.repositoryId());
                 if(access==null) continue;
                 var target=task.target.at(access.repository());
