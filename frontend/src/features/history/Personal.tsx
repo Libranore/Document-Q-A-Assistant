@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, BookOpen, Plus } from 'lucide-react'
 import { type Identity, RequestError } from '@/transport/api'
@@ -70,16 +71,33 @@ function Answer({ turn, identity }: { turn: Turn; identity: Identity }) {
   )
 }
 
-export function PersonalHistory({ identity }: { identity: Identity }) {
-  const [id, select] = useState<string>()
-  const [text, type] = useState('')
-  const [selection, choose] = useState<string[] | 'all'>()
+type Choice = { ids: string[] | 'all'; versions: Record<string, number> }
+export type Draft = { text: string; choice?: Choice }
+type Assistant = {
+  draft?: Draft
+  save?: (value: Draft) => void
+  host: HTMLElement | null
+  conversation?: string
+  manual?: { id: string; version: number }
+  remember: (id?: string) => void
+}
+
+export function PersonalHistory({ identity, assistant }: { identity: Identity; assistant?: Assistant }) {
+  const [id, select] = useState(assistant?.conversation)
+  const [text, type] = useState(assistant?.draft?.text ?? '')
+  const [choice, setChoice] = useState<Choice | undefined>(() => {
+    const manual = assistant?.manual
+    return assistant?.draft ? assistant.draft.choice : manual
+      ? { ids: [manual.id], versions: { [manual.id]: manual.version } } : undefined
+  })
+  const selection = choice?.ids
+  useLayoutEffect(() => { assistant?.save?.({ text, choice }) }, [assistant, text, choice])
   const [pending, show] = useState<Turn>()
   const [error, fail] = useState('')
   const controller = useRef<AbortController | null>(null)
   useEffect(() => () => controller.current?.abort(), [])
-  const manuals = usePersonal<Manual[]>(identity, 'manuals')
-  const entries = usePersonal<Entry[]>(identity, 'conversations')
+  const manuals = usePersonal<Manual[]>(identity, 'manuals', !assistant || !!assistant.host)
+  const entries = usePersonal<Entry[]>(identity, 'conversations', !assistant)
   const history = usePersonal<Turn[]>(identity, 'conversations/' + (id ?? ''), !!id,
     turns => turns.at(-1)?.status === 'RUNNING')
   const turns = history.isError ? [] : history.data ?? []
@@ -90,9 +108,22 @@ export function PersonalHistory({ identity }: { identity: Identity }) {
   const busy = !!pending || last?.status === 'RUNNING'
   const ready = chosen === 'all' ? available.length > 0
     : chosen.length > 0 && chosen.every(key => available.some(m => m.id === key))
-  const canAsk = !busy && ready && !!text.trim() && (!id || !!last)
+  const versions = choice?.versions ?? Object.fromEntries(scope?.scope.map(m => [m.id, m.version ?? 1]) ?? [])
+  function differs(list: Manual[]) {
+    const current = list.filter(m => m.latestAvailableVersion)
+    return (chosen === 'all' && current.length !== Object.keys(versions).length) ||
+      Object.entries(versions).some(([key, number]) =>
+        current.find(m => m.id === key)?.latestAvailableVersion?.number !== number)
+  }
+  function choose(ids?: string[] | 'all') {
+    setChoice(ids && { ids, versions: Object.fromEntries(available.filter(m => ids === 'all' || ids.includes(m.id))
+      .map(m => [m.id, m.latestAvailableVersion!.number])) })
+  }
+  const changed = assistant && !manuals.isPending && differs(available)
+  const canAsk = !busy && !changed && ready && !!text.trim() && (!id || !!last)
 
   function open(key?: string) {
+    assistant?.remember(key)
     select(key)
     choose(undefined)
     type('')
@@ -109,9 +140,22 @@ export function PersonalHistory({ identity }: { identity: Identity }) {
     fail('')
     show({ id: 'live', question, status: 'RUNNING', events: [] })
     try {
-      await ask(identity.generation, { question, conversationId: id, all: chosen === 'all',
-        manualIds: chosen === 'all' ? [] : chosen }, abort.signal, event => {
-        if (event.type === 'scope') conversationId = event.conversationId
+      if (assistant) {
+        const current = await manuals.refetch()
+        if (abort.signal.aborted) return
+        if (current.isError || !current.data || differs(current.data)) {
+          fail('请重新核对手册和版本。')
+          return
+        }
+      }
+      await ask(identity.generation, { question, conversationId: id, all: !assistant && chosen === 'all',
+        manualIds: assistant ? Object.keys(versions) : chosen === 'all' ? [] : chosen }, abort.signal, event => {
+        if (abort.signal.aborted) return
+        if (event.type === 'scope') {
+          conversationId = event.conversationId
+          if (assistant) type('')
+          assistant?.remember(conversationId)
+        }
         if (event.type === 'complete' || event.type === 'error') finished = true
         show(previous => previous && { ...previous, events: [...previous.events, event] })
       })
@@ -126,16 +170,17 @@ export function PersonalHistory({ identity }: { identity: Identity }) {
           else select(conversationId)
           type('')
         }
-        void entries.refetch()
+        if (!assistant) void entries.refetch()
         show(undefined)
       }
       controller.current = null
     }
   }
 
-  return (
-    <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
-      <section aria-label="个人问答历史" className="min-w-0">
+  if (assistant && !assistant.host) return null
+  const content = (
+    <div className={assistant ? 'mx-auto max-w-3xl' : "grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]"}>
+      {!assistant && <section aria-label="个人问答历史" className="min-w-0">
         <Button variant="outline" className="w-full" disabled={!!pending} onClick={() => open()}><Plus size={16} />新对话</Button>
         <h2 className="mt-5 mb-2 font-medium">历史问答</h2>
         <div className="grid max-h-48 gap-1 overflow-auto lg:max-h-[60vh]">
@@ -147,9 +192,10 @@ export function PersonalHistory({ identity }: { identity: Identity }) {
               </Button>)}
           {!entries.isError && !entries.data?.length && !entries.isPending && <p className="text-sm text-muted">暂无历史问答</p>}
         </div>
-      </section>
-      <div className="min-w-0 rounded-xl border p-4 sm:p-6">
-        <section aria-label="当前会话" aria-live="polite" className="max-h-[46dvh] overflow-y-auto">
+      </section>}
+      <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
+        {assistant && <Button variant="outline" size="sm" disabled={busy || !!text} onClick={() => open()}>新对话</Button>}
+        <section aria-label={assistant ? '助手会话' : '当前会话'} aria-live="polite" className="max-h-[46dvh] overflow-y-auto">
           {id && history.isPending && <p role="status">正在读取会话…</p>}
           {id && history.isError && <p role="alert">无法读取此会话。</p>}
           {turns.map(turn => <Answer key={turn.id} turn={turn} identity={identity} />)}
@@ -166,11 +212,11 @@ export function PersonalHistory({ identity }: { identity: Identity }) {
               }} /> {m.filename} · V{m.latestAvailableVersion?.number}
             </label>)}
           {!manuals.isPending && !manuals.isError && !available.length && <p className="text-muted">请先在个人资料中添加可提问的手册。</p>}
-          {!ready && chosen !== 'all' && chosen.length > 0 &&
-            <Button size="sm" variant="outline" onClick={() => choose([])}>原范围包含不可用手册，重新选择</Button>}
+          {(changed || (!ready && chosen !== 'all' && chosen.length > 0)) &&
+            <Button size="sm" variant="outline" onClick={() => choose([])}>{changed ? '原范围版本变化，请重新选择' : '原范围包含不可用手册，重新选择'}</Button>}
         </fieldset>
         <form onSubmit={e => { e.preventDefault(); void send() }}>
-          <textarea aria-label="你的问题" className="min-h-24 w-full rounded-lg border bg-background p-3"
+          <textarea autoComplete="off" aria-label={assistant ? '向助手提问' : '你的问题'} className="min-h-24 w-full rounded-lg border bg-background p-3"
             placeholder="根据所选手册提问…" maxLength={500} value={text} disabled={busy} onChange={e => type(e.target.value)} />
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-xs text-muted">使用当前可提问版本 · {text.length}/500</span>
@@ -181,4 +227,5 @@ export function PersonalHistory({ identity }: { identity: Identity }) {
       </div>
     </div>
   )
+  return assistant?.host ? createPortal(content, assistant.host) : content
 }
