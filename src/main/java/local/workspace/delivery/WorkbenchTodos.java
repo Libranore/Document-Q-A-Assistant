@@ -70,9 +70,11 @@ class WorkbenchTodos {
                   cycle=(select max(cycle) from delivery_duty_cycle where task=?)
                 """,tester,due,task,task);
             boolean assigned=!Objects.equals(tester,before.assignee);
+            // Match the overview cutoff precision. A rounded timestamp can land in the next microsecond.
             if(tester!=null && (assigned || !Objects.equals(due,before.due))) db.update("""
                 insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
-                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now()),assigned?"指派补证":"调整补证期限");
+                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),
+                    assigned?"指派补证":"调整补证期限");
             return Map.of("version",input.version+1);
         });
     }
@@ -87,7 +89,8 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        var items=visibleDuties(account,project,now,request,Projection.TODOS);
+        var items=visibleDuties(account,project,now,Projection.TODOS);
+        if(!Accounts.current(request).equals(account)) throw new ResponseStatusException(CONFLICT);
         boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
         items.removeIf(i->!source.equals("all") && !source.equals(i.role)
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
@@ -113,7 +116,7 @@ class WorkbenchTodos {
     }
     // Same membership, lifecycle and evidence rules for the brief and the filtered list.
     enum Projection { TODOS, LOCAL_BRIEF }
-    List<Item> visibleDuties(String account,String project,Instant now,HttpServletRequest request,Projection projection) {
+    List<Item> visibleDuties(String account,String project,Instant now,Projection projection) {
         // The brief has no live evidence check. Keep local responsibilities and deadlines only.
         var access=projection==Projection.TODOS?DutyCycles.authorized(data,sync,account):Map.<String,Map<Long,String>>of();
         var items=new ArrayList<Item>();
@@ -168,8 +171,7 @@ class WorkbenchTodos {
                         dutyStatus,r.getInt(11),at,supplied?null:plan,now));
                 }
             },account,Objects.toString(project,""),Objects.toString(project,""));
-        if(!Accounts.current(request).equals(account) ||
-            (projection==Projection.TODOS && !access.equals(DutyCycles.authorized(data,sync,account))))
+        if(projection==Projection.TODOS && !access.equals(DutyCycles.authorized(data,sync,account)))
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);
