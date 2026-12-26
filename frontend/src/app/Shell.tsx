@@ -12,6 +12,7 @@ import { Overview } from './Overview'
 import { Link } from 'react-router'
 import { History, useHistoryView } from '@/features/history/History'
 import { MessageSquareText } from 'lucide-react'
+import { type AssistantMemory, AssistantProvider, AssistantFrame, forgetAssistant } from '@/features/history/Assistant'
 import { Library, useLibraryView } from '@/features/library/Library'
 
 function Switcher({ current, joined }: Space) {
@@ -112,7 +113,7 @@ function Workspace(space: Space & { onExit: () => void }) {
     dispatch({ type: 'visit', id: current?.id ?? '', allowed: joined.map(p => p.id) })
   }, [dispatch, current, joined])
   return (
-    <div className="flex h-dvh">
+    <AssistantFrame><div className="flex h-dvh">
       {!narrow && !view.collapsed && <aside className="side"><Navigation {...space} toggle={toggle} /></aside>}
       <div className="flex min-w-0 grow flex-col">
         <header className="flex h-[61px] shrink-0 items-center gap-2.5 border-b px-3 text-[13px] sm:px-7">
@@ -141,13 +142,19 @@ function Workspace(space: Space & { onExit: () => void }) {
         {history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
           : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}
       </div>
-    </div>
+    </div></AssistantFrame>
   )
 }
 
-export function Shell({ identity, onExit, onChange }: {
+export function Shell(props: ShellProps) {
+  return <CheckedShell {...props} onExit={() => { forgetAssistant(); props.onExit() }} />
+}
+
+type ShellProps = {
+  memory: AssistantMemory
   identity: Identity; onExit: () => void; onChange: () => void
-}) {
+}
+function CheckedShell({ identity, onExit, onChange, memory }: ShellProps) {
   const { go } = useWorkspace()
   useBindingChanges(onChange)
   const location = useLocation()
@@ -185,5 +192,7 @@ export function Shell({ identity, onExit, onChange }: {
   if (id && !current) return (
     <div role="alert">无法访问该项目。<Button onClick={() => go()}>返回个人空间</Button></div>
   )
-  return <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+  return <AssistantProvider key={location.key} identity={identity} joined={joined} current={current} memory={memory}>
+    <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+  </AssistantProvider>
 }
