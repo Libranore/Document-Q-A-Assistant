@@ -9,6 +9,8 @@ const messages = {
   ready: '已进入分析队列。',
   waiting: '正在等待可用额度，稍后自动重试。',
   running: '正在生成解读…',
+  uncertain: '外部请求结果不明，可能已计费。请核对后再刷新。',
+  dead: '投递多次失败，已停止重试。请联系管理员。',
   failed: '暂时无法生成解读，可稍后重试。',
   cancelled: '本次解读已取消。',
   stale: '事实或范围已变化，请先刷新动态。',
@@ -39,9 +41,14 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     refetchOnWindowFocus: 'always',
     refetchInterval: query => {
       const state = query.state.data?.state
-      if (state === 'failed' || state === 'stale' || state === 'cancelled') return false
+      if (state === 'dead' || state === 'uncertain' || state === 'failed' || state === 'stale' || state === 'cancelled') return false
       return state === 'delayed' || state === 'complete' ? 5000 : 1500
     },
+  })
+  const cancel = useMutation({
+    mutationFn: (job: string) => read('/' + job + '/cancel', { method: 'POST' }),
+    onSettled: () => { void status.refetch() },
+    gcTime: 0, retry: false,
   })
   const error = request.error ?? status.error
   const job = error || request.isPending ? undefined : status.data ?? request.data
@@ -52,9 +59,12 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     <div className="flex flex-wrap items-center gap-2">
       <Sparkles size={16} aria-hidden="true" className="text-link" />
       <h3 className="mr-auto font-semibold">AI 解读</h3>
+      {waiting && id && <Button size="sm" variant="ghost" disabled={cancel.isPending}
+        onClick={() => cancel.mutate(id)}>取消解读</Button>}
       <Button size="sm" variant="outline" disabled={request.isPending || waiting}
         onClick={() => request.mutate()}>刷新解读</Button>
     </div>
+    {cancel.isError && waiting && cancel.variables === id && <p role="alert">未确认取消，请核对任务状态。</p>}
     <div role="status" className="mt-1">
       {job?.state === 'complete' && job.analyzedAt && job.result ? <>
         <p className="whitespace-pre-wrap break-words">{job.result}</p>

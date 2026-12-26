@@ -36,7 +36,7 @@ class BriefJobs {
     }
     record Status(String jobId,Window window,String factsRevision,String accessRevision,String state,
                   String result,Instant analyzedAt) {}
-    private static final Set<String> REPLACE=Set.of("failed","stale","cancelled");
+    private static final Set<String> REPLACE=Set.of("failed","stale","cancelled","uncertain","dead");
     private static String id() {return UUID.randomUUID().toString();}
 
     Status refresh(String account,Scope scope) {
@@ -70,6 +70,23 @@ class BriefJobs {
         });
     }
 
+    void renew(BriefRunner.Claim claim) {
+        long now=System.currentTimeMillis();
+        data.db.update("""
+            update brief_job set lease_until=? where job_id=? and execution_id=?
+            and state in ('claimed','running') and not cancelled and lease_until>? and expires_at>?
+            """,now+60000,claim.id(),claim.execution(),now,now);
+    }
+
+    boolean startCall(BriefRunner.Claim claim) {
+        long now=System.currentTimeMillis();
+        return data.db.update("""
+            update brief_job set state='running' where job_id=? and execution_id=? and state='claimed'
+            and lease_until>? and expires_at>? and not cancelled
+            and exists (select 1 from brief_target t where t.job_id=brief_job.job_id and t.generation=brief_job.generation)
+            """,claim.id(),claim.execution(),now,now)==1;
+    }
+
     Facts current(BriefRunner.Claim claim) {
         var facts=overview.personalFacts(claim.account(),claim.window());
         var status=status(claim.account(),claim.id(),facts);
@@ -89,10 +106,22 @@ class BriefJobs {
             long now=System.currentTimeMillis();
             int changed=data.db.update("""
                 update brief_job set state=?,result_text=?,analyzed_at=?,retry_at=?,lease_until=0,execution_id=null
-                where job_id=? and execution_id=? and state='running' and lease_until>? and not cancelled
+                where job_id=? and execution_id=? and state in ('claimed','running') and lease_until>? and not cancelled
                 """,valid?state:"stale",success?text:null,success?now:null,retryAt,claim.id(),claim.execution(),now);
             return valid && changed==1;
         }));
+    }
+
+    Status cancel(String account,String job) {
+        return data.tx.execute(tx->{
+            int changed=data.db.update("""
+                update brief_job set cancelled=true,state='cancelled',execution_id=null,lease_until=0
+                where account=? and job_id=? and state in ('pending','ready','claimed','running','waiting')
+                """,account,job);
+            var status=get(account,job);
+            if(changed==0 && !"cancelled".equals(status.state)) throw new ResponseStatusException(CONFLICT);
+            return status;
+        });
     }
 
     Status get(String account,String job) {
@@ -118,6 +147,7 @@ class BriefJobs {
                 else if(r.getBoolean("cancelled")) state="cancelled";
                 else if(state.equals("pending") && (!configured || r.getInt("send_attempts")>0
                     || System.currentTimeMillis()-r.getLong("requested_at")>5000)) state="delayed";
+                if(state.equals("claimed")) state="running";
                 boolean success=state.equals("complete");
                 return new Status(job,window,scope.factsRevision,scope.accessRevision,state,
                     success?r.getString("result_text"):null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null);

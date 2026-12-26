@@ -86,14 +86,14 @@ class ProjectOverview {
     }
 
     // The worker builds the same local projection without a session, receipt or remote reads.
-    record Facts(String factsRevision,String accessRevision,int open,int changes) {}
+    record Facts(String factsRevision,String accessRevision,int open,int changes,Set<String> projects) {}
     Facts personalFacts(String account,Window window) {
         var scope=access(account);
         var now=Instant.now();
         var groups=collect(null,account,window,now,scope);
         if(!scope.equals(access(account))) throw new ResponseStatusException(CONFLICT);
         return new Facts(revision(account,"personal",window,now,groups),scope.revision,
-            groups.get(Section.open).size(),groups.get(Section.changes).size());
+            groups.get(Section.open).size(),groups.get(Section.changes).size(),Set.copyOf(scope.joined.keySet()));
     }
 
     private String revision(String account,String space,Window window,Instant now,Map<Section,List<Entry>> groups) {

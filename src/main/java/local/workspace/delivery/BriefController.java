@@ -22,6 +22,11 @@ class BriefController {
         return ResponseEntity.status(status.state().equals("complete")?OK:ACCEPTED).body(status);
     }
 
+    @PostMapping("/{jobId}/cancel")
+    BriefJobs.Status cancel(@PathVariable String jobId,HttpServletRequest request) {
+        return jobs.cancel(Accounts.current(request),jobId);
+    }
+
     @GetMapping("/{jobId}")
     BriefJobs.Status status(@PathVariable String jobId,HttpServletRequest request) {
         String account=Accounts.current(request);

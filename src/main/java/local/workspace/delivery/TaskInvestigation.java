@@ -139,9 +139,9 @@ class TaskInvestigation {
         var docs=DeliveryRuns.measure("retrieve-approvals",()->readableApprovals(project,account,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
         var requirements=requirements(issue,List.of(new SelectedMerge(access.id(),access.repository(),t.mr)),previous==null);
-        return investigate(project,t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs,requirements),null);
+        return investigate(project,account,t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs,requirements),null);
     }
-    Report investigate(String project,Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
+    Report investigate(String project,String account,Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
         var docs=ticket.documents;
         var token=access.token(); String mr=GitLab.mr(t.repository,t.mr);
         String sha=selected==null?merge.path("sha").asText():selected;
@@ -218,7 +218,7 @@ class TaskInvestigation {
             else affected.add(item.scenario);
         }
         if(!pending.isEmpty() || !affected.isEmpty()) {
-            var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(project,pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
+            var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(project,account,pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
                 .map(TestResult::identity).toList(),Map.of("sha",sha,"environment",t.environment,"configuration",t.configuration),prior));
             cached.putAll(decision.findings());
             acceptance.putAll(decision.acceptance());
@@ -250,7 +250,7 @@ class TaskInvestigation {
 
     // A reader can contribute new evidence for this revision without replacing the owner's
     // approval history, implementation findings or reports that the reader cannot see.
-    Report refreshTests(String project,Target t,GitLab.Token token,JsonNode issue,Report previous) {
+    Report refreshTests(String project,String account,Target t,GitLab.Token token,JsonNode issue,Report previous) {
         var tests=new LinkedHashSet<>(previous.tests);
         collectTests(new Ticket(t,token,issue,List.of(),List.of()),previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>());
         readJobs(t,token,previous.sha,tests);
@@ -258,7 +258,7 @@ class TaskInvestigation {
             .filter(r->previous.acceptance.containsKey(r.scenario)).filter(r->readableTest(token,r)).toList();
         if(additions.isEmpty()) return previous;
         var scenarios=additions.stream().map(TestResult::scenario).distinct().toList();
-        var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(project,List.of(),List.of(),scenarios,
+        var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(project,account,List.of(),List.of(),scenarios,
             additions.stream().map(TestResult::identity).toList(),Map.of("sha",previous.sha,"environment",t.environment,
                 "configuration",t.configuration),Map.of()));
         var accepted=new HashMap<>(previous.acceptance);
