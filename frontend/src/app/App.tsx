@@ -6,6 +6,7 @@ import { identity, legacy, logout, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Login } from './Login'
 import { ViewProvider, type Preferences } from './session'
+import type { AssistantMemory } from '@/features/history/Assistant'
 import { Shell } from './Shell'
 
 function newClient() {
@@ -20,6 +21,7 @@ function newClient() {
 type Gate = 'check' | 'hidden' | 'exiting' | 'failed'
 
 export function App() {
+  const [memory] = useState<AssistantMemory>(() => ({}))
   const [preferences] = useState<Preferences>(() => ({}))
   const [client, setClient] = useState(newClient)
   const [epoch, setEpoch] = useState(0)
@@ -64,6 +66,7 @@ export function App() {
 
   async function exit(generation: string) {
     replaceSession('exiting')
+    memory.current = undefined
     try {
       await logout(generation)
       channel?.postMessage('invalidate')
@@ -81,14 +84,15 @@ export function App() {
   if (gate !== 'check') return <p role="status">正在核对登录状态…</p>
   return (
     <QueryClientProvider client={client}>
-      <Entry key={epoch} preferences={preferences} notifyTabs={() => channel?.postMessage('invalidate')}
+      <Entry key={epoch} memory={memory} preferences={preferences} notifyTabs={() => channel?.postMessage('invalidate')}
         onLogin={() => { channel?.postMessage('invalidate'); replaceSession() }}
         onExit={exit} onChange={replaceSession} />
     </QueryClientProvider>
   )
 }
 
-function Entry({ onLogin, onExit, onChange, preferences, notifyTabs }: {
+function Entry({ onLogin, onExit, onChange, preferences, notifyTabs, memory }: {
+  memory: AssistantMemory
   notifyTabs: () => void
   preferences: Preferences
   onLogin: () => void; onExit: (generation: string) => void; onChange: () => void
@@ -100,12 +104,15 @@ function Entry({ onLogin, onExit, onChange, preferences, notifyTabs }: {
       return <a href={legacy('/?library')}>打开个人手册</a>
     return <div role="alert">无法核对登录状态。<Button onClick={() => session.refetch()}>重试</Button></div>
   }
-  if (!session.data) return <Login onSuccess={onLogin} />
+  if (!session.data) {
+    memory.current = undefined
+    return <Login onSuccess={onLogin} />
+  }
   const account = session.data
   return (
     <BrowserRouter basename="/workbench">
       <ViewProvider key={account.generation} generation={account.generation} preferences={preferences} notifyTabs={notifyTabs}>
-        <Shell identity={account} onExit={() => onExit(account.generation)} onChange={onChange} />
+        <Shell identity={account} memory={memory} onExit={() => onExit(account.generation)} onChange={onChange} />
       </ViewProvider>
     </BrowserRouter>
   )

@@ -109,6 +109,8 @@ createServer(async (request, response) => {
   for (let i=0; i<items.length; i++) {
     const line = JSON.stringify(items[i]) + '\n';
     delta(line.slice(0,7)); delta(line.slice(7));
+    if (i === 0 && heldQuestions.has(input.question))
+      await new Promise(resolve => heldQuestions.get(input.question).push(resolve))
     if (i === 0 && input.question.includes('等待版本整理')) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 30000);

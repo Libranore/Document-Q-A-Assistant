@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { AssistantFrame } from '@/features/history/Assistant'
+import type { PageObject } from '@/features/history/ContextPanel'
+import { useEffect, useMemo, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, FileText, RefreshCw } from 'lucide-react'
 import { RequestError } from '@/transport/api'
@@ -195,6 +197,14 @@ export function Report(scope: Scope) {
     queryFn: async ({ signal }) => await checkAccess(scope, signal) === access,
   })
   const invalid = check.isError || check.data === false
+  const report = invalid ? undefined : command.data?.report
+  const page = useMemo<PageObject | undefined>(() => {
+    const latest = report?.snapshots.at(-1)
+    if (!latest) return
+    const label = '完整报告 · v' + latest.revision
+    return report?.target ? { kind: 'report', project: scope.projectId, label, ...report.target }
+      : { kind: 'readonly', label }
+  }, [report, scope.projectId])
   useEffect(() => () => controller.current?.abort(), [])
   function open(read?: ReportView, complete = false) {
     controller.current?.abort()
@@ -215,6 +225,7 @@ export function Report(scope: Scope) {
     }}>
       <DialogTrigger asChild><Button className="mt-5 mr-2"><FileText size={16} />查看完整报告</Button></DialogTrigger>
       <DialogContent className="inset-0 h-dvh max-h-dvh w-full">
+        <AssistantFrame detail page={page}>
         <div className="mx-auto max-w-4xl px-4 pb-12 sm:px-8">
           <header className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b bg-background py-3 pr-10">
             <DialogClose asChild><Button variant="ghost"><ArrowLeft size={16} />返回摘要</Button></DialogClose>
@@ -227,6 +238,7 @@ export function Report(scope: Scope) {
           {invalid && <p className="my-5" role="alert">报告或可见范围已变化，请刷新并重新核对。</p>}
           {!invalid && command.data && <Document report={command.data.report} read={() => open(command.data?.report)} complete={() => open(command.data?.report, true)} />}
         </div>
+        </AssistantFrame>
       </DialogContent>
     </Dialog>
   )
