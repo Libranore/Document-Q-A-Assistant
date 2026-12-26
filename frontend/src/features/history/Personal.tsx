@@ -170,6 +170,18 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   }
 
   const focused = scope?.conversationId ?? id
+  const listed = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!id || !entries.data) return
+    if (entries.data.some(entry => entry.id === id)) listed.current = id
+    else if (listed.current === id || history.error instanceof RequestError && history.error.status === 404) {
+      controller.current?.abort()
+      stopping.current?.abort()
+      show(undefined)
+      setSavingStop(false)
+      open()
+    }
+  }, [id, entries.data, history.error])
   useRemoval(ids => {
     if (focused && ids.includes(focused)) {
       controller.current?.abort()

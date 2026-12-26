@@ -64,7 +64,9 @@ class InquiryRuns {
         data.tx.executeWithoutResult(tx->{
             guardParent(project,account,key);
             var edges=new HashMap<String,List<String>>();
+            var owned=new HashSet<String>();
             data.db.query("select id,payload from delivery_chat where project=? and account=?", r->{
+                owned.add(r.getString(1));
                 var node=sync.decode(r.getString(2),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
                 var parent=node.path("followUp").path("previousId").asText(null);
                 if(parent!=null) {
@@ -76,7 +78,7 @@ class InquiryRuns {
             queue.add(key);
             while(!queue.isEmpty()) {
                 String id=queue.remove();
-                if(!deleted.add(id)) continue;
+                if(!owned.contains(id) || !deleted.add(id)) continue;
                 queue.addAll(edges.getOrDefault(id,List.of()));
                 data.db.queryForList("select lease from delivery_inquiry where chat=? for update",String.class,id)
                     .stream().filter(Objects::nonNull).forEach(leases::add);

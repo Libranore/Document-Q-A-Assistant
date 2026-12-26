@@ -35,6 +35,16 @@ function active(chat?: Chat) {
   return chat?.run?.status === 'running' || chat?.run?.status === 'waiting'
 }
 
+function summarize(chat: Chat) {
+  return {
+    decision: chat.citations?.length && !active(chat) ? chat.answer : '',
+    limits: chat.scope,
+    versions: [...(chat.pages ?? []).map(p => 'V' + p.version),
+      ...(chat.citations ?? []).map(c => c.path + ' · ' + c.sha)].join('、'),
+    gaps: active(chat) || !chat.citations?.length || /未知|无法|未覆盖|未找到/.test(chat.answer) ? chat.question : '',
+  }
+}
+
 function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean) {
   const { identity, project } = props
   const query = useQuery<T>({
@@ -290,12 +300,21 @@ function Workspace(props: Props) {
         {chat.isError && <p role="alert">暂时无法读取该会话，请核对所选资料、版本及权限。
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}
         {current && <Privacy key={'privacy-' + current.id} id={current.id} identity={identity} project={project.id}
-          summary={current.question === '所选资料不可读' ? undefined : {
-            decision: current.citations?.length && !busy ? current.answer : '',
-            limits: current.scope,
-            versions: [...(current.pages ?? []).map(p => 'V' + p.version),
-              ...(current.citations ?? []).map(c => c.path + ' · ' + c.sha)].join('、'),
-            gaps: busy || !current.citations?.length || /未知|无法|未覆盖|未找到/.test(current.answer) ? current.question : '',
+          summary={current.question === '所选资料不可读' ? undefined : summarize(current)}
+          earlier={!current.previousId ? undefined : async signal => {
+            const previous = []
+            const seen = new Set([current.id])
+            let id = current.previousId
+            while (id && !seen.has(id) && previous.length < 20) {
+              seen.add(id)
+              const response = await request(props, '/conversations/' + encodeURIComponent(id), signal)
+              const turn: Chat = await response.json()
+              if (turn.question === '所选资料不可读') break
+              previous.unshift(summarize(turn))
+              id = turn.previousId
+            }
+            if (id) previous.unshift({ limits: '更早的问答未纳入摘要', versions: '', gaps: '', decision: '' })
+            return previous
           }} />}
         {current && (
           <article aria-label="当前会话" aria-live="polite" className="space-y-3 rounded-xl border p-4">
