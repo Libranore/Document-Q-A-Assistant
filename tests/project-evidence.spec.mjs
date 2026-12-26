@@ -108,7 +108,8 @@ test('同一组正式与沙箱依据经过检索、业务、分支、时点、�
     const issueSearch=await (await page.request.get(root+'/search',{params:{q:'财务核对暗号'}})).json();
     const restricted=issueSearch.hits.find(h=>h.path.startsWith('#41')).href;
     expect((await limited.request.get(restricted)).status()).toBe(404);
-    const secret=await ask('财务核对暗号写了什么？');
+    // Place the original conversation before the simulated edit, including on later reopens.
+    const secret=await ask('财务核对暗号写了什么？','2026-03-19T01:00:00Z');
     expect(secret.answer).toContain('银杏');
     const denied=await (await limited.request.get(root+'/search',{params:{q:'财务核对暗号'}})).text();expect(denied).not.toContain('银杏');
     await page.goto('/projects.html?project='+project.id+'&branch=maintenance');
@@ -129,6 +130,8 @@ test('同一组正式与沙箱依据经过检索、业务、分支、时点、�
     await expect(guest.getByRole('article')).toContainText('无法确认正式环境');
     expect((await page.request.post('http://127.0.0.1:18173/edit-issue?token='+token,{headers:{'PRIVATE-TOKEN':token}})).ok()).toBe(true);
     expect((await ask('财务核对暗号写了什么？')).answer).toContain('白杨');
+    expect((await ask('财务核对暗号写了什么？','2026-03-20T00:59:59Z')).answer).toContain('银杏');
+    expect((await ask('财务核对暗号写了什么？','2026-03-20T01:00:00Z')).answer).toContain('白杨');
     expect((await (await page.request.get(restricted)).json()).document.text).toContain('银杏');
     await page.request.delete(root+'/connection');
     expect((await page.request.get(restricted)).status()).toBe(404);

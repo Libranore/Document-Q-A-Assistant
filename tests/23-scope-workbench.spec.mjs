@@ -15,6 +15,26 @@ async function setup(api) {
   return { root, pages: [{ document: id, version: 3 }] }
 }
 
+test('共享资料发布后立即按精确版本查询，优先补查也能读到刚提交的版本', async ({ request: api }) => {
+  await post(api, '/api/accounts', { account: 'publish-' + randomUUID(), password: 'synthetic-only' })
+  // Exercise consecutive writes and reads within a single clock tick. Never retry a missing version.
+  for (let i = 0; i < 12; i++) {
+    const root = '/api/projects/' + (await post(api, '/api/projects', { name: '范围' + i })).id
+    const doc = await post(api, root + '/documents', { filename: '支付.md', text: '正式环境支付失败后最多重试 3 次。' })
+    const references = [{ document: doc.id, version: 1 }]
+    const first = await post(api, root + '/questions/selected', {
+      question: '正式环境支付失败后最多重试几次？', scope: { mode: 'strict', references },
+    })
+    expect(first.answer).toContain('3 次')
+    await post(api, root + '/documents', { filename: '退款.md', text: '沙箱退款最多重试 7 次。' })
+    const next = await post(api, root + '/questions/selected', {
+      question: '沙箱退款最多重试几次？', scope: { mode: 'prefer', references },
+    })
+    expect(next.scope).toContain('退款.md')
+    expect(next.answer).toContain('7 次')
+  }
+})
+
 test('严格模式不能空选、忽略失效来源或在追问中隐式扩围', async ({ request: api }) => {
   const { root, pages } = await setup(api)
   const question = '正式环境支付失败后最多重试几次？'

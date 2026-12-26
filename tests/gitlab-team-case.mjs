@@ -14,7 +14,12 @@ const edits=new Map();
 const reasons=[note(73,'2026-03-03','采纳理由：避免重复扣款。'),note(74,'2026-03-03','讨论意见：降低调试成本。')];
 const notes=[note(71,'2026-03-03','暂缓开发，等待发布排期。'),note(72,'2026-03-06','此前要求暂缓开发，现恢复开发。')];
 export function teamCase(req,url,token,send) {
-  if(url.pathname==='/edit-issue' && req.method==='POST') {edits.set(url.searchParams.get('token'),new Date().toISOString());send({});return true;}
+  // Keep this revision on the fixture timeline. Node and JVM clocks can disagree at the query boundary.
+  if(url.pathname==='/edit-issue' && req.method==='POST') {
+    edits.set(url.searchParams.get('token'),'2026-03-20T01:00:00Z');
+    send({});
+    return true;
+  }
   const root='/api/v4/projects/team/collab';
   const path=decodeURIComponent(url.pathname);
   if(!path.startsWith(root)) return false;
