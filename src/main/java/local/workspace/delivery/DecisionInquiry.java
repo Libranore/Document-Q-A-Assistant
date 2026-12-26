@@ -169,7 +169,11 @@ class DecisionInquiry {
         throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"交付核对工作进程中断");
     }
     record Plan(String topic,String scope,String intent) {}
-    record FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical) {}
+    record FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical,String askedAt) {
+        FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical) {
+            this(previousId,query,previousEnvironment,reason,historical,java.time.Instant.now().toString());
+        }
+    }
     record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp) {
         Investigation(Plan plan,ApprovalHistory.Answer answer) {this(plan,answer,ProjectEvidence.Scope.ALL,null);}
         String query(String question) {return followUp==null?question:followUp.query;}

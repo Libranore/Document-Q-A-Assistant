@@ -147,16 +147,14 @@ function Workspace(space: Space & { onExit: () => void }) {
 }
 
 export function Shell(props: ShellProps) {
-  return <AssistantProvider memory={props.memory} key={props.identity.generation} identity={props.identity}>
-    <CheckedShell {...props} onExit={() => { forgetAssistant(); props.onExit() }} />
-  </AssistantProvider>
+  return <CheckedShell {...props} onExit={() => { forgetAssistant(); props.onExit() }} />
 }
 
 type ShellProps = {
   memory: AssistantMemory
   identity: Identity; onExit: () => void; onChange: () => void
 }
-function CheckedShell({ identity, onExit, onChange }: ShellProps) {
+function CheckedShell({ identity, onExit, onChange, memory }: ShellProps) {
   const { go } = useWorkspace()
   useBindingChanges(onChange)
   const location = useLocation()
@@ -194,5 +192,7 @@ function CheckedShell({ identity, onExit, onChange }: ShellProps) {
   if (id && !current) return (
     <div role="alert">无法访问该项目。<Button onClick={() => go()}>返回个人空间</Button></div>
   )
-  return <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+  return <AssistantProvider key={location.key} identity={identity} joined={joined} current={current} memory={memory}>
+    <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+  </AssistantProvider>
 }

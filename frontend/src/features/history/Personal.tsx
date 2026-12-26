@@ -101,6 +101,11 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     return assistant?.draft ? assistant.draft.choice : manual
       ? { ids: [manual.id], versions: { [manual.id]: manual.version } } : undefined
   })
+  const page = assistant?.manual
+  useLayoutEffect(() => {
+    if (page && !id && !text && !choice)
+      setChoice({ ids: [page.id], versions: { [page.id]: page.version } })
+  }, [page, id, text, choice])
   const selection = choice?.ids
   const [pending, show] = useState<Turn>()
   const [error, fail] = useState('')
@@ -139,6 +144,11 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   function choose(ids?: string[] | 'all') {
     setChoice(ids && { ids, versions: Object.fromEntries(available.filter(m => ids === 'all' || ids.includes(m.id))
       .map(m => [m.id, m.latestAvailableVersion!.number])) })
+  }
+  function addPage(fresh = false) {
+    if (!page) return
+    const ids = fresh || chosen === 'all' ? [] : chosen
+    setChoice({ ids: [...ids, page.id], versions: { ...(fresh ? {} : versions), [page.id]: page.version } })
   }
   const changed = !manuals.isPending && differs(available)
   const canAsk = !busy && !savingStop && !queued && !changed && ready && !!text.trim() && (!id || !!last)
@@ -285,6 +295,20 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
       </section>}
       <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
         {assistant && <Button variant="outline" size="sm" disabled={busy || !!queued || !!text} onClick={() => open()}>新对话</Button>}
+        {page && !busy && !queued && chosen !== 'all' && !chosen.includes(page.id) && (
+          <div className="mt-3 flex flex-wrap gap-1 text-sm">
+            <p className="w-full">当前页面尚未加入，原范围保持不变。</p>
+            <Button size="sm" variant="outline" onClick={() => addPage()}>加入当前页面</Button>
+            <Button size="sm" variant="outline" disabled={!chosen.length} onClick={() => {
+              addPage()
+              type(value => value || '对比两份手册中的')
+            }}>对比</Button>
+            <Button size="sm" variant="outline" onClick={() => {
+              open()
+              addPage(true)
+            }}>新开会话</Button>
+          </div>
+        )}
         <section aria-label={assistant ? '助手会话' : '当前会话'} aria-live="polite" className="max-h-[46dvh] overflow-y-auto">
           {id && history.isPending && <p role="status">正在读取会话…</p>}
           {id && history.isError && <p role="alert">无法读取此会话。</p>}

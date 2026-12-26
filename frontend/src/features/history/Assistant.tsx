@@ -1,7 +1,9 @@
 import { createContext, useContext, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { MessagesSquare, PanelRightClose, Expand } from 'lucide-react'
 import { useWorkspace } from '@/app/session'
-import type { Identity } from '@/transport/api'
+import { ProjectHistory } from './Project'
+import type { PageObject, ProjectDraft } from './ContextPanel'
+import type { Identity, Project } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { PersonalHistory, type Draft } from './Personal'
 
@@ -9,10 +11,11 @@ const bookmark = 'assistant-turn'
 export function forgetAssistant() {
   try { sessionStorage.removeItem(bookmark) } catch { /* Storage may be disabled. */ }
 }
-function restore(generation: string): string | undefined {
+type Bookmark = { generation: string; id: string; project?: string; revision?: string; pinned?: boolean }
+function restore(generation: string): Bookmark | undefined {
   try {
     const value = JSON.parse(sessionStorage.getItem(bookmark) ?? 'null')
-    if (value?.generation === generation && /^[a-f0-9-]{36}$/.test(value.id)) return value.id
+    if (value?.generation === generation && /^[a-f0-9-]{36}$/.test(value.id)) return value
     forgetAssistant()
   } catch { forgetAssistant() }
 }
@@ -20,60 +23,98 @@ function restore(generation: string): string | undefined {
 type State = {
   mode: 'closed' | 'side' | 'page'
   width: number
-  initial?: { manual?: { id: string; version: number }; conversation?: string }
+  started?: boolean
+  pinned?: string
   detail: boolean
+  page?: PageObject
 }
-export type AssistantMemory = {
-  current?: { generation: string; account: string; state: State; draft?: Draft }
+type Session = Identity & {
+  state: State
+  personal?: string
+  draft?: Draft
+  projects: Map<string, ProjectDraft>
 }
-
+export type AssistantMemory = { current?: Session }
 const Context = createContext<{
   state: State
+  current?: Project
+  owner?: Project
   update: (patch: Partial<State>) => void
   mount: (host: HTMLDivElement | null) => void
 } | null>(null)
 
-export function AssistantProvider({ identity, memory, children }: { identity: Identity; memory: AssistantMemory; children: ReactNode }) {
-  const [state, update] = useReducer((s: State, patch: Partial<State>) => ({ ...s, ...patch }), identity.generation,
-    (generation): State => {
-      const conversation = restore(generation)
-      const previous = memory.current
-      if (previous?.generation === generation && previous.account === identity.account)
-        return { ...previous.state, detail: false, initial: previous.state.initial && { conversation } }
-      return { mode: conversation ? 'side' : 'closed', width: 392, detail: false,
-        initial: conversation ? { conversation } : undefined }
-    })
+function resume(identity: Identity, memory: AssistantMemory, joined: Project[], current?: Project): Session {
   const last = memory.current
-  const draft = useRef(last?.generation === identity.generation && last.account === identity.account ? last.draft : undefined)
-  function save(value: Draft) {
-    draft.current = value
-    memory.current = { ...identity, state, draft: value }
+  const mark = restore(identity.generation)
+  const valid = (id: string, revision?: string) => joined.some(p => p.id === id && p.membershipRevision === revision)
+  if (mark?.project && !valid(mark.project, mark.revision)) forgetAssistant()
+  if (last?.generation === identity.generation && last.account === identity.account) {
+    const projects = new Map([...last.projects].filter(([id, entry]) => valid(id, entry.revision)))
+    const pinned = last.state.pinned
+    return { ...last, projects, state: { ...last.state, detail: false, page: undefined,
+      pinned: pinned === 'me' || pinned && projects.has(pinned) ? pinned : undefined } }
   }
-  useLayoutEffect(() => { memory.current = { ...identity, state, draft: draft.current } }, [identity, memory, state])
+  const open = !!mark && (mark.pinned || mark.project === current?.id) && (!mark.project || valid(mark.project, mark.revision))
+  const projects = new Map<string, ProjectDraft>()
+  if (open && mark.project && mark.revision) projects.set(mark.project, { revision: mark.revision, selected: mark.id })
+  return { ...identity, personal: mark && !mark.project ? mark.id : undefined, projects,
+    state: { pinned: open && mark.pinned ? mark.project ?? 'me' : undefined, mode: open ? 'side' : 'closed', started: open, width: 392, detail: false } }
+}
+
+// Mounted only inside CheckedShell, after identity and membership have been revalidated.
+export function AssistantProvider({ identity, memory, children, current, joined }: {
+  identity: Identity; memory: AssistantMemory; children: ReactNode; current?: Project; joined: Project[]
+}) {
+  const [session] = useState(() => resume(identity, memory, joined, current))
+  const [state, update] = useReducer((s: State, patch: Partial<State>) => ({ ...s, ...patch }), session.state)
   const [host, mount] = useState<HTMLDivElement | null>(null)
+  const owner = state.pinned ? joined.find(p => p.id === state.pinned) : current
+  const page = owner?.id === current?.id ? state.page : undefined
+  useLayoutEffect(() => {
+    session.state = state
+    memory.current = session
+    if (state.started && owner && !session.projects.has(owner.id))
+      session.projects.set(owner.id, { revision: owner.membershipRevision })
+  }, [state, memory, session, owner])
   function remember(id?: string) {
+    if (!owner) session.personal = id
     if (!id) return forgetAssistant()
-    try { sessionStorage.setItem(bookmark, JSON.stringify({ generation: identity.generation, id })) }
-    catch { /* Conversation history remains available from the server. */ }
+    try { sessionStorage.setItem(bookmark, JSON.stringify({ generation: identity.generation, id,
+      project: owner?.id, revision: owner?.membershipRevision, pinned: !!state.pinned })) }
+    catch { /* Reopen history on the server. */ }
   }
-  return <Context.Provider value={{ state, update, mount }}>
+  useLayoutEffect(() => {
+    if (!state.started) return
+    const id = owner ? session.projects.get(owner.id)?.selected : session.personal
+    if (id) remember(id)
+    else forgetAssistant()
+  }, [state.pinned, state.started, owner, session])
+
+  return <Context.Provider value={{ state, update, mount, owner, current }}>
     {children}
-    {state.initial && <PersonalHistory identity={identity} assistant={{ ...state.initial, host, remember, draft: draft.current, save }} />}
+    {state.started && (owner
+      ? <ProjectHistory identity={identity} project={owner} assistant={{ host, page,
+        draft: session.projects.get(owner.id), remember,
+        save: draft => session.projects.set(owner.id, draft) }} />
+      : <PersonalHistory identity={identity} assistant={{ host, remember, conversation: session.personal,
+        manual: page?.kind === 'manual' ? page : undefined, draft: session.draft,
+        save: value => { session.draft = value } }} />)}
   </Context.Provider>
 }
 
-export function AssistantFrame({ children, detail = false, manual }: {
-  children: ReactNode; detail?: boolean; manual?: { id: string; version: number }
+export function AssistantFrame({ children, detail = false, page }: {
+  children: ReactNode; detail?: boolean; page?: PageObject
 }) {
   const context = useContext(Context)
   if (!context) return children
-  return <Frame {...context} detail={detail} manual={manual}>{children}</Frame>
+  return <Frame {...context} detail={detail} page={page}>{children}</Frame>
 }
 
-function Frame({ children, detail, manual, state, update, mount }: NonNullable<React.ContextType<typeof Context>> & {
-  children: ReactNode; detail: boolean; manual?: { id: string; version: number }
+function Frame({ children, detail, page, current, owner, state, update, mount }: NonNullable<React.ContextType<typeof Context>> & {
+  children: ReactNode; detail: boolean; page?: PageObject
 }) {
-  const { narrow } = useWorkspace()
+  const { narrow, go } = useWorkspace()
+  const title = owner ? '项目助手' : '个人手册助手'
   const active = detail === state.detail
   const open = active && state.mode !== 'closed'
   const full = open && (state.mode === 'page' || narrow)
@@ -82,9 +123,9 @@ function Frame({ children, detail, manual, state, update, mount }: NonNullable<R
   const wasOpen = useRef(false)
   useLayoutEffect(() => {
     if (!detail) return
-    update({ detail: true })
-    return () => update({ detail: false })
-  }, [detail, update])
+    update({ detail: true, page })
+    return () => update({ detail: false, page: undefined })
+  }, [detail, update, page])
   useLayoutEffect(() => {
     if (!active) return
     if (open) {
@@ -117,14 +158,14 @@ function Frame({ children, detail, manual, state, update, mount }: NonNullable<R
     <div inert={full} className={full ? 'invisible absolute inset-0 overflow-auto' : 'min-w-0 grow overflow-auto'}>{children}</div>
     {active && !open && <Button ref={trigger} aria-label="打开助手" title="打开助手"
       className="absolute right-5 bottom-5 z-20 size-12 rounded-full shadow-lg"
-      onClick={() => update({ mode: 'side', initial: state.initial ?? { manual } })}>
+      onClick={() => update({ mode: 'side', started: true })}>
       <MessagesSquare size={21} />
     </Button>}
-    {open && <section aria-label="个人手册助手" ref={panel}
+    {open && <section aria-label={title} ref={panel}
       style={full ? undefined : { width: 'min(' + state.width + 'px, 46vw)' }}
       className={'relative flex h-full shrink-0 flex-col border-l bg-background [overflow-wrap:anywhere] ' + (full ? 'w-full' : '')}>
       <div className={'flex flex-wrap items-center gap-2 border-b py-3 pl-4 ' + (detail ? 'pr-12' : 'pr-3')}>
-        <b className="mr-auto text-sm">个人手册助手</b>
+        <b className="mr-auto text-sm">{title}</b>
         {!narrow && <Button variant="ghost" size="sm" onClick={() => update({ mode: full ? 'side' : 'page' })}>
           <Expand size={15} />{full ? '返回原页' : '独立会话'}
         </Button>}
@@ -134,7 +175,19 @@ function Frame({ children, detail, manual, state, update, mount }: NonNullable<R
         <span className="shrink-0">助手宽度</span><input type="range" min={320} max={720} step={8} value={state.width}
           className="min-w-0 flex-1 accent-link" onChange={e => update({ width: +e.target.value })} />
       </label>}
-      <div ref={mount} className="grow overflow-auto" />
+      <div ref={mount} className="min-h-0 grow overflow-auto" />
+      <div className="flex max-h-[30dvh] flex-wrap items-center gap-x-3 overflow-auto border-t bg-sidebar px-4 py-2 text-xs">
+        <div className="min-w-0 grow space-y-1">
+          <p>浏览空间 · {current?.name ?? '个人空间'}</p>
+          <p className="font-medium text-link">私人会话 · {owner?.name ?? '个人空间'}{state.pinned && ' · 已固定'}</p>
+          <p>当前对象 · {page?.label ?? '无'}</p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => update({ pinned: state.pinned ? undefined : owner?.id ?? 'me' })}>
+          {state.pinned ? '取消固定' : '固定会话'}
+        </Button>
+        {owner?.id !== current?.id && <p className="w-full">当前页面不会加入此会话。
+          <Button variant="link" size="sm" onClick={() => go(owner?.id)}>切回原空间</Button></p>}
+      </div>
     </section>}
   </div>
 }

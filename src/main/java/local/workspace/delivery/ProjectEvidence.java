@@ -12,7 +12,17 @@ import static org.springframework.http.HttpStatus.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectEvidence {
-    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path) {
+    record Page(UUID document,int version) {}
+    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path,List<Page> pages) {
+        Scope {
+            if(pages==null) pages=List.of();
+            if(pages.size()>2 || pages.stream().anyMatch(p->p==null || p.document()==null || p.version()<1))
+                throw new ResponseStatusException(BAD_REQUEST);
+            pages=List.copyOf(new LinkedHashSet<>(pages));
+        }
+        Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path) {
+            this(branch,mr,issue,business,repositoryId,path,List.of());
+        }
         Scope(String branch,Integer mr,Integer issue,String business) {this(branch,mr,issue,business,null,null);}
         Scope in(long id) {return new Scope(branch,mr,issue,business,id,path);}
         static final Scope ALL=new Scope("",null,null,"");
@@ -20,6 +30,7 @@ class ProjectEvidence {
             var parts=new ArrayList<String>();
             if(branch!=null && !branch.isBlank()) parts.add("分支 "+branch);
             if(path!=null) parts.add(path);
+            for(var page:pages) parts.add("项目文档 V"+page.version());
             if(mr!=null) parts.add("MR !"+mr);
             if(issue!=null) parts.add("票据 #"+issue);
             if(business!=null && !business.isBlank()) parts.add("小业务 "+business);
@@ -81,6 +92,17 @@ class ProjectEvidence {
         }
     }
     Sources questionSources(String project,String account,Instant at,Scope scope) {
+        if(scope!=null && !scope.pages().isEmpty()) {
+            projects.require(project,account);
+            var docs=new ArrayList<Document>();
+            for(var page:scope.pages()) {
+                var ref=Reference.manual(SourceKind.SHARED,page.document().toString(),page.version(),"",null);
+                var versions=library.readable(project,at,ref);
+                if(versions.size()!=1) throw new ResponseStatusException(NOT_FOUND);
+                docs.add(versions.get(0));
+            }
+            return new Sources(docs,false);
+        }
         if(scope==null || scope.repositoryId==null) return sources(project,account,at,null,Selection.ALL);
         if(scope.repositoryId==0) return sources(project,account,at,null,new Selection(true,Set.of()));
         return sources(project,account,at,null,new Selection(false,Set.of(scope.repositoryId)));

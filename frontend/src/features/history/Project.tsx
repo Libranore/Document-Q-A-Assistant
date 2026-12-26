@@ -1,23 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { usePageContext, type ProjectAssistant, type PageRef, type ProjectQueue, type QuestionBody } from './ContextPanel'
+import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { History, Plus, Send } from 'lucide-react'
 import { RequestError, type Identity, type Project } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 
-type Props = { identity: Identity; project: Project }
+type Props = { identity: Identity; project: Project; assistant?: ProjectAssistant }
 type Entry = { id: string; question: string }
 type Chat = Entry & {
-  scope: string; answer: string; previousId?: string
+  scope: string; answer: string; pages?: PageRef[]; previousId?: string
   citations?: { repository?: string; href: string; path: string; sha: string; label: string; quote: string }[]
   run?: { status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
   deliverySources?: { url: string; quote: string; digest: string }[]
 }
 type Listing = { repositories: { id: number; path: string }[]; partial: boolean }
-type QuestionBody = {
-  question: string; conversationId: string | null; asOf: string
-  scope: { repositoryId: number | null; branch: string; business: string; mr: number | null; issue: number | null } | null
-}
 type Result = { id: string | null; candidates?: { repositoryId: number }[] }
 
 async function request({ identity, project }: Props, path: string, signal: AbortSignal, data?: unknown) {
@@ -38,7 +36,7 @@ function active(chat?: Chat) {
 function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean) {
   const { identity, project } = props
   const query = useQuery<T>({
-    queryKey: ['project-history', identity.account, identity.generation, project.id, path],
+    queryKey: [props.assistant ? 'assistant-history' : 'project-history', identity.account, identity.generation, project.id, path],
     enabled: !!path, gcTime: 0, retry: false,
     // History and finished answers are re-authorized periodically. Running chats use the subscription below.
     refetchInterval: query => query.state.data && live?.(query.state.data) ? false : 5000,
@@ -50,19 +48,50 @@ function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean) {
 export function ProjectHistory(props: Props) {
   const { identity, project } = props
   if (!project.accepted) return null
+  if (props.assistant) return <VerifiedAssistant key={project.id} {...props} assistant={props.assistant} />
   return <Workspace key={JSON.stringify([identity.account, identity.generation, project.id])} {...props} />
+}
+
+function VerifiedAssistant(props: Props & { assistant: ProjectAssistant }) {
+  const { project, assistant } = props
+  const history = useRead<Entry[]>(props, '/conversations?history=true')
+  const listing = useRead<Listing>(props, '/repositories')
+  const { host } = assistant
+  const latest = useRef(assistant.draft)
+  const draft = latest.current
+  const entries = history.data?.filter(entry => entry.question !== '所选资料不可读')
+  const access = JSON.stringify(listing.data?.repositories.map(r => r.id).sort())
+  const revoked = draft && (draft.access && draft.access !== access ||
+    draft.selected && !entries?.some(item => item.id === draft.selected))
+  const invalid = history.isError || listing.isError
+  const ready = !!entries && !!listing.data
+  useLayoutEffect(() => {
+    if (invalid || ready && revoked) {
+      latest.current = { revision: project.membershipRevision }
+      assistant.save(latest.current)
+      assistant.remember()
+    }
+  }, [invalid, ready, revoked, project, assistant])
+  if (!ready) return host && createPortal(invalid
+    ? <p className="p-4" role="alert">暂时无法核实项目会话和仓库权限。</p>
+    : <p className="p-4" role="status">正在核实项目会话和仓库权限…</p>, host)
+  const safe = revoked ? undefined : draft
+  const selected = safe?.fresh ? undefined : safe?.selected ?? entries[0]?.id
+  return <Workspace key={JSON.stringify([access, history.data?.filter(e => e.question === '所选资料不可读').map(e => e.id)])}
+    {...props} assistant={{ ...assistant, save: value => { latest.current = value; assistant.save(value) }, draft: { ...safe, selected, revision: project.membershipRevision, access } }} />
 }
 
 function Workspace(props: Props) {
   const history = useRead<Entry[]>(props, '/conversations?history=true')
   const listing = useRead<Listing>(props, '/repositories')
-  const [selected, select] = useState<string>()
+  const { assistant } = props
+  const [selected, select] = useState<string | undefined>(assistant?.draft?.selected)
   const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected), active)
-  const [repository, setRepository] = useState('')
+  const [repository, setRepository] = useState(assistant?.draft?.fields?.repository ?? '')
   const [choices, setChoices] = useState<number[]>([])
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
-  const [queued, queue] = useState<{ after: string; status: 'complete' | 'stopped'; body: QuestionBody }>()
+  const [queued, queue] = useState<ProjectQueue | undefined>(assistant?.draft?.queued)
   const [connection, setConnection] = useState<'live' | 'polling' | 'lost'>('live')
   const [subscription, restart] = useState(0)
   const pending = useRef<AbortController | null>(null)
@@ -73,6 +102,10 @@ function Workspace(props: Props) {
   const unavailable = !!repository && repository !== '0' && !sources.some(r => String(r.id) === repository)
   const candidates = sources.filter(repo => choices.includes(repo.id))
   const current = chat.data
+  const context = usePageContext(assistant, props.project.id, selected, current?.pages, sources, () => open(), queued)
+  useLayoutEffect(() => {
+    if (assistant && current && current.question !== '所选资料不可读') assistant.remember(current.id)
+  }, [assistant, current])
   const run = current?.run
   const busy = active(current)
   const version = busy && run ? [run.status, run.completed.length, run.calls].join('-') : undefined
@@ -133,6 +166,8 @@ function Workspace(props: Props) {
   }
 
   function open(id?: string) {
+    context.clear()
+    assistant?.remember(id)
     queue(undefined)
     setChoices([])
     setRepository('')
@@ -146,16 +181,20 @@ function Workspace(props: Props) {
     if (action === 'regenerate' && !form.checkValidity() && form.querySelector('textarea')?.value) return
     const data = new FormData(form)
     const field = (key: string) => String(data.get(key) ?? '').trim()
-    const question = field('question') || (action === 'regenerate' ? current?.question : '')
-    if (!question || question === '所选资料不可读') return
+    const input = field('question') || (action === 'regenerate' ? current?.question : '')
+    if (!input || input === '所选资料不可读') return
     const scope = {
       repositoryId: repositoryId ?? (field('repository') ? Number(field('repository')) : null),
       branch: field('branch'), business: field('business'),
       mr: Number(field('mr')) || null, issue: Number(field('issue')) || null,
     }
+    const resolved = context.resolve(scope, input)
+    if ('error' in resolved) return setError(resolved.error!)
+    const question = (context.compare ? '对比：' : '') + input
+    if (question.length > 500) return setError('请缩短问题后再试。')
     const body = {
       question, conversationId: selected ?? null, asOf: field('asOf'),
-      scope: Object.values(scope).some(value => value !== '' && value !== null) ? scope : null,
+      scope: Object.values(resolved.scope).some(value => value !== '' && value !== null) ? resolved.scope : null,
     }
     if (busy && selected) {
       if (action === 'queue') queue({ after: selected, status: 'complete', body })
@@ -201,9 +240,13 @@ function Workspace(props: Props) {
     })
   }
 
-  return (
-    <div className="grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]">
-      <section aria-label="项目问答历史" className="min-w-0">
+  if (assistant && !assistant.host) return null
+  const content = (
+    <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
+      {assistant ? <>
+        <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
+        {!sending && !queued && context.controls}
+      </> : <section aria-label="项目问答历史" className="min-w-0">
         <Button variant="outline" className="mb-5 w-full" disabled={sending || !!queued || !selected} onClick={() => open()}>
           <Plus size={16} />新对话
         </Button>
@@ -218,7 +261,7 @@ function Workspace(props: Props) {
             <span className="truncate">{item.question}</span>
           </Button>)}
         </div>
-      </section>
+      </section>}
       <div className="min-w-0 space-y-4">
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
         {chat.isError && <p role="alert">暂时无法读取该会话。
@@ -262,10 +305,10 @@ function Workspace(props: Props) {
           <Button variant="link" onClick={() => queue(undefined)}>取消排队</Button></p>}
         {(!selected || current && run?.status !== 'paused' && !current.scope.startsWith('交付任务') && !current.deliverySources?.length) && (
           <form key={selected ?? 'new'} className="rounded-xl border bg-background p-4"
-            onChange={() => setChoices([])}
+            onChange={event => { setChoices([]); context.capture(event.currentTarget) }}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>
             <fieldset disabled={sending || !!queued} className="min-w-0 space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 @md:grid-cols-2">
                 <label>问答仓库
                   <select name="repository" value={repository} onChange={e => setRepository(e.target.value)}
                     className="mt-2 block w-full rounded-lg border border-input bg-background p-2">
@@ -275,21 +318,22 @@ function Workspace(props: Props) {
                     {sources.map(repo => <option value={repo.id} key={repo.id}>{repo.path}</option>)}
                   </select>
                 </label>
-                <label>查询日期<input type="date" name="asOf" /></label>
+                <label>查询日期<input type="date" name="asOf" defaultValue={context.fields.asOf} /></label>
               </div>
               {(listing.isError || listing.data?.partial) &&
                 <p className="text-sm text-muted">部分仓库暂不可读，仍可查询本地资料。</p>}
               <details>
                 <summary className="cursor-pointer text-sm text-link">限定查证范围</summary>
-                <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                  <label>分支<input name="branch" /></label>
-                  <label>小业务<input name="business" /></label>
-                  <label>MR 编号<input type="number" min="1" name="mr" /></label>
-                  <label>票据编号<input type="number" min="1" name="issue" /></label>
+                <div className="mt-2 grid gap-3 @md:grid-cols-2">
+                  <label>分支<input name="branch" defaultValue={context.fields.branch} /></label>
+                  <label>小业务<input name="business" defaultValue={context.fields.business} /></label>
+                  <label>MR 编号<input type="number" min="1" name="mr" defaultValue={context.fields.mr} /></label>
+                  <label>票据编号<input type="number" min="1" name="issue" defaultValue={context.fields.issue} /></label>
                 </div>
               </details>
               <label className="block">你的问题
-                <textarea required maxLength={500} name="question" rows={3}
+                <textarea required maxLength={500} name="question" rows={3} aria-label={assistant ? '向助手提问' : undefined}
+                  defaultValue={context.fields.question}
                   placeholder={current ? '继续追问…' : '想核对什么？'}
                   className="mt-2 block w-full rounded-lg border border-input bg-background p-3" />
               </label>
@@ -321,6 +365,7 @@ function Workspace(props: Props) {
 
     </div>
   )
+  return assistant?.host ? createPortal(content, assistant.host) : content
 }
 
 type Document = {
