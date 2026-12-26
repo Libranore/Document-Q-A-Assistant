@@ -35,7 +35,7 @@ const libraryRoutes = [
   { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
   { path: library + '/(?:materials|repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },
   { path: conversation + '(?:/events|/evidence/[a-f0-9]{64}(?:[?]expand=true)?)?', methods: ['GET'] },
-  { path: '/api/questions|' + library + '/questions[?]background=true|' + conversation + '/(?:resume|stop|retry)', methods: ['POST'] },
+  { path: '/api/questions|' + library + '/questions(?:/selected)?[?]background=true|' + conversation + '/(?:resume|stop|retry)', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '/turns/' + objectId + '/stop', methods: ['POST'] },
   { path: '/api/manuals|' + library + '/(?:folders|documents)|' + document + '/versions', methods: ['GET', 'POST'] },
   { path: personal + version + '/source|' + document + version, methods: ['GET'] },

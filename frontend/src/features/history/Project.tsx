@@ -121,7 +121,22 @@ function Workspace(props: Props) {
   useLayoutEffect(() => {
     if (assistant && current && current.question !== '所选资料不可读') assistant.remember(current.id)
   }, [assistant, current])
-  const selection = context.materials ?? current?.selection
+  const requested = context.materials ?? current?.selection
+  const revoked = requested && (listing.data || listing.isError) &&
+    requested.merges.some(m => !sources.some(r => r.id === m.repositoryId))
+  const selection = revoked ? { mode: requested.mode, pages: [], merges: [] } : requested
+  const [formRevision, resetForm] = useState(0)
+  useLayoutEffect(() => {
+    if (!revoked || !requested) return
+    pending.current?.abort()
+    queue(undefined)
+    context.clear()
+    context.setMaterials({ mode: requested.mode, pages: [], merges: [] })
+    setChoices([])
+    setRepository('')
+    resetForm(n => n + 1)
+    setError('选材权限已变化，请重新选择资料。')
+  }, [revoked])
   const run = current?.run
   const busy = active(current)
   const version = busy && run ? [run.status, run.completed.length, run.calls].join('-') : undefined
@@ -165,9 +180,12 @@ function Workspace(props: Props) {
       const response = await request(props, path, controller.signal, body)
       const result: Result = await response.json()
       if (!controller.signal.aborted) onResult(result)
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
-        setError('提交未确认，请检查历史、问题范围和项目权限。')
+        const unsupported = path.startsWith('/questions/selected') && error instanceof RequestError &&
+          [400, 403, 404, 405, 409, 415].includes(error.status)
+        setError(unsupported ? '选材无效、范围冲突或当前服务不支持选材。已停止，请核对版本、权限或新开会话。'
+          : '提交未确认，请检查历史、问题范围和项目权限。')
         void history.refetch()
         if (selected) void refresh()
       }
@@ -261,7 +279,7 @@ function Workspace(props: Props) {
   }, [queued, busy, sending, chat.isPending, listing.isPending, selected, run?.status, unavailable, current])
 
   function ask(body: QuestionBody) {
-    void submit('/questions?background=true', body, result => {
+    void submit(body.scope?.mode ? '/questions/selected?background=true' : '/questions?background=true', body, result => {
       if (result.candidates?.length) {
         setChoices(result.candidates.map(r => r.repositoryId))
         void listing.refetch()
@@ -356,7 +374,7 @@ function Workspace(props: Props) {
         {queued && <p role="status">已排队，当前轮次结束后发送。
           <Button variant="link" onClick={() => queue(undefined)}>取消排队</Button></p>}
         {(!selected || current && run?.status !== 'paused' && current.question !== '所选资料不可读') && (
-          <form key={selected ?? 'new'} className="rounded-xl border bg-background p-4"
+          <form key={JSON.stringify([selected, formRevision])} className="rounded-xl border bg-background p-4"
             onChange={event => { setChoices([]); context.capture(event.currentTarget) }}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>
             <fieldset disabled={sending || !!queued} className="min-w-0 space-y-3">

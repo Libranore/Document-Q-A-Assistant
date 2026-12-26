@@ -157,7 +157,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(([921,922,923,9823,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if(([921,922,923,9823,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -172,7 +172,7 @@ createServer(async(req,res)=>{
       if(res.destroyed) return;
     }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
-    if(userId>=940 && userId!==9823 || [907,908,931,935,936].includes(userId)) {
+    if(userId>=940 && ![9823,9825].includes(userId) || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
       if(id===32 && path.startsWith('/issues/12/notes')) {
         const rows=integrationNotes.get(userId)||[];
@@ -181,7 +181,7 @@ createServer(async(req,res)=>{
         return send(row||{},row?200:404);
       }
       // 971/972 supply integration records through the issue, never via the default CI fixture.
-      if(userId===971 && id===31 && path.startsWith('/deployments')) {
+      if([971,9826].includes(userId) && id===31 && path.startsWith('/deployments')) {
         const deploy={id:73,iid:4,sha,status:'success',environment:{id:9,name:'production'}};
         return send(path==='/deployments'?[deploy]:deploy);
       }
@@ -245,7 +245,7 @@ createServer(async(req,res)=>{
     if(path==='/merge_requests' && userId===959 && id===31)
       return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
         detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
-    const materialMr=userId===9823?128:12;
+    const materialMr=[9823,9825].includes(userId)?128:12;
     if(path==='/merge_requests') return send([{iid:materialMr}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
