@@ -33,7 +33,7 @@
 
 两个入口的「高级选项」都可以提交个人只读令牌。建议只勾选 `read_api`。助手通过 GitLab 的 `/user` 和 [令牌自查接口](https://docs.gitlab.com/api/personal_access_tokens/#self-inform) 核实用户 ID、有效状态及只读范围。无法核实时保留原授权。切换成功后所有使用个人授权的项目只用当前凭据，失效时须重新授权。个人中心通过 `GET /api/gitlab` 查看绑定，使用 `POST /api/gitlab/authorize` 或 `POST /api/gitlab/token` 授权，无需先加入项目。
 
-升级时保持原 GitLab 实例和加密密钥。首次有效访问时从原路径核实仓库 ID，利用归档票据 ID 或 MR 留言 ID 和时间核对来源。核对不通过时保留历史并停止读取。旧库没有可核实的记录时，管理员可根据升级前的可信记录，将 `DELIVERY_LEGACY_REPOSITORY_IDS` 设为助手项目 ID 到原 GitLab 项目数字 ID 的 JSON 映射，例如 `{"项目UUID":123}`。该配置仅用于首次固定身份，切勿根据当前路径猜测原 ID。已固定的关联不允许换成其他仓库。旧令牌只在原项目及原仓库使用。逐个进入需要迁移的项目，点击「迁移到 OAuth」或在高级选项中选择「迁移到个人令牌」。确认身份后清除该项目的旧凭据，无权访问的资料随即隐藏。取消或验证失败仍可使用旧连接。个人中心授权不会迁移项目。可设置 `DELIVERY_PREVIOUS_JAR` 指向升级前的 JAR，运行 `npx playwright test tests/repository-upgrade.spec.mjs` 重放升级。
+升级时保持原 GitLab 实例和加密密钥。首次有效访问时从原路径核实仓库 ID，利用归档票据 ID 或 MR 留言 ID 和时间核对来源。核对不通过时保留历史并停止读取。旧库没有可核实的记录时，管理员可根据升级前的可信记录，将 `DELIVERY_LEGACY_REPOSITORY_IDS` 设为助手项目 ID 到原 GitLab 项目数字 ID 的 JSON 映射，例如 `{"项目UUID":123}`。该配置仅用于首次固定身份，切勿根据当前路径猜测原 ID。已固定的关联不允许换成其他仓库。旧令牌只在原项目及原仓库使用。逐个进入需要迁移的项目，点击「迁移到 OAuth」或在高级选项中选择「迁移到个人令牌」。确认身份后清除该项目的旧凭据，无权访问的资料随即隐藏。取消或验证失败仍可使用旧连接。个人中心授权不会迁移项目。可设置 `DELIVERY_PREVIOUS_JAR` 指向升级前的 JAR，并将 `DELIVERY_PREVIOUS_AGENT` 指向相同提交的 `agent/decision.py` 绝对路径（含 `c8ecd5d` 的旧协议需要配套脚本）。仅旧版写入数据时使用旧脚本。运行 `npx playwright test tests/repository-upgrade.spec.mjs` 重放升级。
 
 API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/account-session` 登录，请求体均为 `{"account":"账号","password":"密码"}`。创建项目使用 `POST /api/projects`。以下路径均以 `/api/projects/{id}` 为前缀。
 
@@ -70,7 +70,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 
 项目页「个人问答」列出本人待继续的问题。打开后可查看已核验原文、待查事项和中断原因。点击「继续」会按本人当前权限恢复同一会话。API 可用 `GET /conversations` 找回未完成的问题，再用 `POST /conversations/{id}/resume` 恢复。回答中的 `run` 包含状态、已完成步骤、待查事项、模型调用次数和累计额度等待毫秒数。
 
-启动多人服务前，准备 Redis，并令所有 Worker 与 Java 指向同一个 `DELIVERY_REDIS_URL`（默认 `redis://127.0.0.1:6379/0`）。同一模型接口和凭据共享 `DELIVERY_MODEL_LIMIT` 次额度，窗口为 `DELIVERY_MODEL_WINDOW_MS` 毫秒，默认每 60 秒 60 次。每次模型重试单独申请额度。窗口已满的项目问答会自动等待并继续。Redis 连续三次不可用时，模型步骤暂停，项目检索仍可使用 PostgreSQL。
+启动模型问答前，在 Java 服务端设置共享的 `DELIVERY_REDIS_URL` 和[模型许可](docs/model-policy.md)。Python 不接收 Redis 连接信息。同一模型接口和凭据共享 `DELIVERY_MODEL_LIMIT` 次额度，窗口为 `DELIVERY_MODEL_WINDOW_MS` 毫秒，默认每 60 秒 60 次。每次模型重试单独申请额度。窗口已满的项目问答会自动等待并继续。Redis 未配置或无法确认额度时，模型步骤暂停，项目检索仍可使用 PostgreSQL。
 
 `DELIVERY_INQUIRY_STEP_BUDGET` 设置每次执行允许完成的步骤数，默认 3。`DELIVERY_INQUIRY_LEASE_MS` 默认 90000 毫秒，服务失联且租约过期后可重领。检查点和引用持久化在项目数据库中。
 
@@ -82,7 +82,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 
 从首页进入「项目决定查证」。这里使用人工编写的 GitLab 历史回放样本。评审成员可读取正式环境和沙箱，沙箱成员只能读取沙箱。每次提问都由 Python 的 LangGraph 工作流调用对话模型识别所问的决定、环境和是否需要补查理由。Java 根据登录会话限定工具可读范围，按文档版本核验原文、审批规则和批准人数，保存回答、引用和运行记录。
 
-在已有 JDK、Maven 和 `MANUAL_MODEL_URL`、`MANUAL_MODEL_NAME`、`MANUAL_MODEL_KEY` 配置的终端，为回放单独准备一个可创建表的空 PostgreSQL 数据库。在项目根目录用 PowerShell 7 运行以下命令。首次启用会创建回放数据表并装入样本，后续启动沿用该库。启用多人模式时，个人手册与会话也保存到该数据库。
+在已按[模型许可](docs/model-policy.md)设置 Redis、回放项目授权、JDK、Maven 和 `MANUAL_MODEL_URL`、`MANUAL_MODEL_NAME`、`MANUAL_MODEL_KEY` 配置的终端，为回放单独准备一个可创建表的空 PostgreSQL 数据库。在项目根目录用 PowerShell 7 运行以下命令。首次启用会创建回放数据表并装入样本，后续启动沿用该库。启用多人模式时，个人手册与会话也保存到该数据库。
 
 ```powershell
 python -m venv .venv
@@ -127,6 +127,9 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 | `MANUAL_MODEL_URL` | 服务商的完整 HTTPS 请求地址，含 `/chat/completions` 路径 |
 | `MANUAL_MODEL_NAME` | 服务商提供的模型标识 |
 | `MANUAL_MODEL_KEY` | 该服务的 API 密钥 |
+| `MANUAL_MODEL_GRANTS` | [逐个提供方、模型、空间、类别设置费率及许可](docs/model-policy.md)，留空不外发 |
+| `DELIVERY_REDIS_URL` | 所有调用方共享的模型额度库，单人模式调用模型也需配置 |
+| `MANUAL_MODEL_OPS_KEY` | 可选，独立的诊断读取密钥，未配置时关闭 |
 
 配置后启动或重启应用，从已就绪手册点击「提问」。回答中的手册名可打开原文，突出显示引用的段落和相邻上下文。
 
@@ -140,7 +143,7 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 
 浏览器验收使用上述 Node.js 版本 和 Playwright。依次运行 `mvn package`、`npm ci`、`npx playwright install chromium` 和 `npm test`。也可设置 `CHROME_PATH` 指向已安装的 Chrome。测试在本机 18081 端口启动独立工作区，并使用 18082 端口的模型替身。
 
-真实模型联调单独运行，不使用本机模型替身：先完成 `mvn package`，确保上述三个 `MANUAL_MODEL_*` 环境变量已配置，然后运行 `npx playwright test --config=playwright.live.config.mjs`。使用本机 Chrome 时仍可设置 `CHROME_PATH`；如果使用其他构建包，可用 `MANUAL_TEST_JAR` 指定 JAR 路径。
+真实模型联调单独运行，不使用本机模型替身：先完成 `mvn package`，确保上表的 Redis 与 `MANUAL_MODEL_*` 环境变量已配置，然后运行 `npx playwright test --config=playwright.live.config.mjs`。使用本机 Chrome 时仍可设置 `CHROME_PATH`；如果使用其他构建包，可用 `MANUAL_TEST_JAR` 指定 JAR 路径。
 
 联调在 18091 端口和独立内存数据库中使用人工编写的测试手册，覆盖单手册缺依据项、连续追问与刷新引用、多文档范围、同条件冲突及不同环境区分，并观察真实流式结果是否在结束前展示引用。测试不会修改工作区原有的手册和会话。结果保存在 `test-results/live-results.json`，包含本次问答事件和流式展示时间；密钥不写入测试文件或结果。
 
@@ -201,7 +204,7 @@ CI 构建可在 GitLab Job artifacts 根目录发布 `delivery-tests.json`。每
 
 ## 生产部署与交付核对排障
 
-在仓库根目录运行 `mvn package`，再运行 `docker build -t delivery-assistant:<发布版本> .`。Compose 使用同一应用镜像运行 Java 和它通过标准输入输出启动的 Python 工作进程。设置 `DELIVERY_IMAGE` 为构建出的版本或镜像摘要，并从部署密钥存储注入 `DELIVERY_DB_PASSWORD`、`DELIVERY_TOKEN_KEY` 和三个 `MANUAL_MODEL_*` 变量。自托管 GitLab 另设 `DELIVERY_GITLAB_URL`。使用 `docker compose up -d --wait` 启动，默认入口在本机 8088 端口，`DELIVERY_PORT` 可改端口。首次导入二版数据时，在首个账号注册前将已停机的 `manuals.mv.db` 放入 `legacy` 卷，确保应用 UID 10001 可读。
+在仓库根目录运行 `mvn package`，再运行 `docker build -t delivery-assistant:<发布版本> .`。Compose 使用同一应用镜像运行 Java 和它通过标准输入输出启动的 Python 工作进程。设置 `DELIVERY_IMAGE` 为构建出的版本或镜像摘要，并从部署密钥存储注入 `DELIVERY_DB_PASSWORD`、`DELIVERY_TOKEN_KEY` 和[模型许可及服务配置](docs/model-policy.md)，另按需注入独立的运维诊断密钥。自托管 GitLab 另设 `DELIVERY_GITLAB_URL`。使用 `docker compose up -d --wait` 启动，默认入口在本机 8088 端口，`DELIVERY_PORT` 可改端口。首次导入二版数据时，在首个账号注册前将已停机的 `manuals.mv.db` 放入 `legacy` 卷，确保应用 UID 10001 可读。
 
 成员在项目的交付报告或失败提示中复制运行标识。任务 API 在响应头 `X-Delivery-Run` 返回相同标识。维护者运行 `docker compose logs app | grep -F "delivery_run=$run_id "` 核对该次请求。定时重新核对的入口步骤为 `scheduled-refresh`。日志按步骤记录 GitLab 工具、审批资料检索、Python 调查及模型调用。`ms` 是该步骤的耗时，外层步骤包含内层耗时。`attempt` 从 1 开始计每次模型请求的尝试，`tokens` 取服务商返回的本次总用量，-1 表示未获得用量。按同一运行中全部模型尝试统计已知用量，保留缺失标记。
 
