@@ -7,7 +7,7 @@ export const namesrv = '127.0.0.1:18530'
 // Use only the distribution's libraries. The store, logs and consumer offsets live under this test.
 // RocketMQ 5.5's replication port ignores bindAddress. Skip that listener during single-node startup,
 // then return to standalone commit offsets before the client is allowed to publish anything.
-export function broker(info) {
+export function broker(info, loseOffset = false) {
   const cwd = info.outputDir
   const home = resolve(process.env.BRIEF_ROCKETMQ_HOME)
   const cp = '.' + delimiter + resolve(home, 'lib', '*')
@@ -50,6 +50,20 @@ public class LocalRocketMQ {
         store.setTimerWheelEnable(false);
         var broker = new BrokerController(config, server(18534), new NettyClientConfig(), store);
         if (!broker.initialize()) throw new IllegalStateException();
+        if (${loseOffset}) {
+            broker.setConsumerOffsetManager(new org.apache.rocketmq.broker.offset.ConsumerOffsetManager(broker) {
+                @Override public void commitOffset(String host,String group,String topic,int queue,long offset) {
+                    if ("BriefTestConsumer".equals(group) && "BriefTest".equals(topic) && offset>0) {
+                        if (!java.nio.file.Files.exists(java.nio.file.Path.of("accept-offsets"))) {
+                            System.out.println("Offset discarded "+offset);
+                            return;
+                        }
+                        super.commitOffset(host,group,topic,queue,offset);
+                        System.out.println("Offset saved "+queryOffset(group,topic,queue));
+                    } else super.commitOffset(host,group,topic,queue,offset);
+                }
+            });
+        }
         broker.start();
         store.setDuplicationEnable(false);
         broker.getTopicConfigManager().updateTopicConfig(new org.apache.rocketmq.common.TopicConfig("BriefTest",1,1));

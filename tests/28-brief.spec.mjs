@@ -369,3 +369,134 @@ test('到达投递上限的旧租约进入死信，可按作业与事件定位�
   }
   expect(db.sql("select count(*) from brief_outbox where attempts=8 and event_id is not null and job_id=trace_id")).toMatch(/\n1\r?\n/)
 })
+
+test('容量隔离：项目预算、供应方、全局和后台并发上限保留交互名额', async ({}, info) => {
+  const { writeFileSync } = await import('node:fs')
+  const { delimiter } = await import('node:path')
+  info.outputPath('Capacity.java')
+  const dir = info.outputDir
+  const run = (cmd, args) => execFileSync(cmd, args, { cwd: dir, encoding: 'utf8', windowsHide: true })
+  const jar = resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar')
+  const redis = startRedis(18535)
+  try {
+    run('jar', ['xf', jar, 'BOOT-INF/classes', 'BOOT-INF/lib'])
+    const cp = ['.', 'BOOT-INF/classes', 'BOOT-INF/lib/*'].join(delimiter)
+    writeFileSync(info.outputPath('Capacity.java'), `
+package local.workspace;
+import java.util.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+public class Capacity {
+    static final String endpoint="http://127.0.0.1:18082/fixture";
+    static ModelPolicy policy(String provider,int cap,int calls,int budget) {
+        return new ModelPolicy(new ObjectMapper(),endpoint,"test","key-"+provider,
+            endpoint+"|test|personal|brief,document,question|1","redis://127.0.0.1:18535",
+            calls,60000,10000,100,2000,cap,100,budget,1,1,100000);
+    }
+    static ModelPolicy.Lease take(ModelPolicy p,String lane,String project) {
+        return p.authorize("personal",lane,"brief",new ObjectMapper().createObjectNode(),
+            UUID.randomUUID().toString(),Set.of(project));
+    }
+    static void denied(ModelPolicy p,String lane,String project,String reason) {
+        try(var slot=take(p,lane,project)) { throw new AssertionError("unexpected grant: "+lane+" "+project); }
+        catch(ModelPolicy.Denied failure) {
+            if(!reason.equals(failure.getMessage())) throw failure;
+        }
+    }
+    public static void main(String[] args) {
+        var first=policy("a",3,100,500);
+        take(first,"question","p").close();
+        denied(first,"question","p","quota-wait");
+        var second=policy("b",3,1,10000);
+        take(second,"question","other").close();
+        denied(second,"question","another","quota-wait");
+        var all=policy("c",3,100,50000);
+        try(var b=take(all,"brief","a"); var d=take(all,"document","b")) {
+            denied(all,"brief","c","busy");
+            denied(all,"document","d","busy");
+            try(var i=take(all,"question","e")) { denied(first,"question","f","busy"); }
+        }
+        var one=policy("d",1,100,50000);
+        denied(one,"brief","g","busy");
+        denied(one,"document","h","busy");
+        take(one,"question","i").close();
+        var two=policy("e",2,100,50000);
+        try(var b=take(two,"brief","j")) {
+            denied(two,"document","k","busy");
+            take(two,"question","l").close();
+        }
+        System.out.println("capacity verified");
+    }
+}`)
+    run('javac', ['-proc:none', '-cp', cp, '-d', '.', 'Capacity.java'])
+    expect(run('java', ['-cp', cp, 'local.workspace.Capacity'])).toContain('capacity verified')
+  } finally { await stop(redis) }
+})
+
+test('真实消费断点：事务已提交丢失偏移，重投确认后进程退出，重启仅发布一次', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要隔离的 RocketMQ')
+  test.setTimeout(210000)
+  const { writeFileSync } = await import('node:fs')
+  const db = database(info)
+  const api = await playwright.request.newContext({ baseURL })
+  const redis = startRedis(redisPort)
+  const user = login()
+  let calls = 0
+  const provider = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk
+    calls++
+    res.end(JSON.stringify({ choices: [{ message: { content: '恢复后唯一结果' } }] }))
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const url = 'http://127.0.0.1:' + provider.address().port + '/brief'
+  const settings = { MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|brief|1',
+    BRIEF_GROUP: 'BriefTestConsumer', BRIEF_TOPIC: 'BriefTest', BRIEF_NAMESRV: namesrv }
+  let app = db.start(), queue
+  try {
+    await register(api, user)
+    await stop(app)
+    // Prevent the independent runner from claiming until after the second crash.
+    db.sql("alter table brief_job add constraint before_claim check (state <> 'claimed')")
+    queue = broker(info, true)
+    const log = () => readFileSync(info.outputPath('broker.log'), 'utf8')
+    await expect.poll(log, { timeout: 22000 }).toContain('RocketMQ ready')
+    const restart = async () => {
+      app = db.start(settings)
+      await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(), { timeout: 35000 }).toBe(200)
+      expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+    }
+    const crash = async () => {
+      const dead = once(app, 'exit')
+      app.kill('SIGKILL')
+      await dead
+      expect(db.sql("select count(*) from brief_job where state='ready'")).toMatch(/\n1\r?\n/)
+      expect(db.sql('select count(*) from brief_received')).toMatch(/\n1\r?\n/)
+      expect(calls).toBe(0)
+    }
+    await restart()
+    const data = await scope(api)
+    const response = await api.post(root + '/refresh', { data })
+    expect(response.status()).toBe(202)
+    const { jobId } = await response.json()
+    await expect.poll(log, { timeout: 40000 }).toContain('Offset discarded 1')
+    await crash()
+    writeFileSync(info.outputPath('accept-offsets'), '')
+    await restart()
+    await expect.poll(log, { timeout: 65000 }).toContain('Offset saved 1')
+    await crash()
+    db.sql('alter table brief_job drop constraint before_claim')
+    await restart()
+    const status = async () => (await api.get(root + '/' + jobId)).json()
+    await expect.poll(status, { timeout: 15000 }).toMatchObject({ state: 'complete', result: '恢复后唯一结果' })
+    expect((await (await api.post(root + '/refresh', { data })).json()).jobId).toBe(jobId)
+    expect(calls).toBe(1)
+  } finally {
+    await stop(app)
+    if (queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+  }
+  expect(db.sql("select count(*) from brief_job where state='complete' and attempts=1")).toMatch(/\n1\r?\n/)
+})

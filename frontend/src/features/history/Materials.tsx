@@ -6,7 +6,7 @@ import type { PageRef } from './ContextPanel'
 type Merge = { repositoryId: number; mr: number; sha: string }
 type DocumentVersion = PageRef & { filename?: string }
 type Source = Merge | DocumentVersion
-export type Selection = { mode: 'priority' | 'strict'; pages: DocumentVersion[]; merges: Merge[] }
+export type Selection = { mode: 'prefer' | 'strict'; pages: DocumentVersion[]; merges: Merge[] }
 const key = (item: Source) => 'document' in item ? item.document + '/' + item.version
   : [item.repositoryId, item.mr, item.sha].join('/')
 type Props = {
@@ -39,7 +39,7 @@ export function Materials({ value, change, owner, repositories, read }: Props) {
     },
   })
   const options = isError ? [] : data ?? []
-  const mode = value?.mode ?? 'priority'
+  const mode = value?.mode ?? 'prefer'
   const selected = [...value?.pages ?? [], ...value?.merges ?? []]
   function toggle(item: Source) {
     const items = selected.some(s => key(s) === key(item))
@@ -57,7 +57,7 @@ export function Materials({ value, change, owner, repositories, read }: Props) {
     <details onToggle={event => setBrowse(event.currentTarget.open)}>
       <summary className="cursor-pointer text-link">选择参考资料</summary>
       <div className="mt-2 grid gap-2">
-        {(['priority', 'strict'] as const).map(option => <label key={option}>
+        {(['prefer', 'strict'] as const).map(option => <label key={option}>
           <input type="radio" checked={mode === option} onChange={() => change({ pages: [], merges: [], ...value, mode: option })} />
           {option === 'strict' ? '仅使用所选资料' : '优先使用所选资料'}
         </label>)}
