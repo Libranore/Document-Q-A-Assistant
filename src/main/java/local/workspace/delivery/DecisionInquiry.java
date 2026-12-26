@@ -199,10 +199,19 @@ class DecisionInquiry {
         pump.start();
         return messages;
     }
-    String investigate(String project,ModelTrace.Run trace,java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
+    private final Map<String,Process> active = new ConcurrentHashMap<>();
+
+    void stop(String lease) {
+        if (lease == null) return;
+        var process = active.get(lease);
+        if (process != null) process.destroyForcibly();
+    }
+
+    String investigate(String project,String lease,ModelTrace.Run trace,java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
                        java.util.function.IntConsumer charge,java.util.function.Function<ToolStep,Map<String,Object>> step) {
         try(var worker=new Worker()) {
             var process=worker.process;
+            active.put(lease,process);
             try(var writer=process.outputWriter(StandardCharsets.UTF_8); var reader=process.inputReader(StandardCharsets.UTF_8)) {
                 send(writer,Map.of("projectHistory",true));
                 String hello=reader.readLine();
@@ -256,6 +265,7 @@ class DecisionInquiry {
             }
         } catch(InterruptedException e) {Thread.currentThread().interrupt();}
         catch(IOException e) { /* Present a bounded interruption, without logging private questions. */ }
+        finally { active.remove(lease); }
         throw new WorkerStop("工作进程中断",0,0);
     }
     Turn ask(String member, Snapshot snapshot, String question, Turn previous) {

@@ -29,7 +29,8 @@ import static org.springframework.http.HttpStatus.*;
 @RestController
 @RequestMapping("/api")
 class ManualQuestions {
-    record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId) {}
+    record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId,
+                    UUID retryOf, UUID afterTurn, Map<UUID, Integer> versions) {}
     record ScopeEntry(UUID id, String filename, Manuals.Status status, int version) {}
     record Evidence(UUID manualId, String filename, int version, int position, int offset, String heading, String text) {
         Citation citation(int start, int end) {
@@ -80,6 +81,15 @@ class ManualQuestions {
     @GetMapping("/conversations/{id}")
     List<Conversations.Turn> history(@PathVariable UUID id) { return conversations.history(id); }
 
+    private final Map<UUID, java.io.InputStream> streams = new ConcurrentHashMap<>();
+
+    @PostMapping("/conversations/{id}/turns/{turn}/stop")
+    void stop(@PathVariable UUID id, @PathVariable UUID turn) {
+        conversations.stop(id, turn);
+        var input = streams.remove(turn);
+        if (input != null) try { input.close(); } catch (IOException ignored) { /* The status already fences writes. */ }
+    }
+
     @GetMapping("/manuals/{id}/source/{position}")
     List<Manuals.Passage> source(@PathVariable UUID id, @PathVariable int position) {
         return manuals.context(id, position);
@@ -114,7 +124,28 @@ class ManualQuestions {
         if (question == null || question.isBlank() || question.length() > 500) {
             throw new ResponseStatusException(BAD_REQUEST, "问题长度应为 1 至 500 个字符");
         }
-        var history = conversations.history(conversation).stream().filter(t -> t.status().equals("COMPLETE")).toList();
+        if (scope.size() > 64) throw new ResponseStatusException(BAD_REQUEST, "请缩小范围至 64 本手册以内");
+        var turns = conversations.history(conversation);
+        var versions = new java.util.HashMap<UUID, Integer>();
+        for (var manual : scope) {
+            var version = manual.latestAvailableVersion();
+            if (version == null) throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
+            versions.put(manual.id(), version.number());
+        }
+        if (input.versions() != null && !versions.equals(input.versions()))
+            throw new ResponseStatusException(CONFLICT, "手册版本已变化");
+        if (input.retryOf() != null) {
+            var previous = turns.stream().filter(t -> t.id().equals(input.retryOf())).findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+            if (!previous.question().equals(question) || !List.of("STOPPED","FAILED","INTERRUPTED").contains(previous.status()))
+                throw new ResponseStatusException(CONFLICT);
+            var original = new java.util.HashMap<UUID, Integer>();
+            for (var event : previous.events()) if ("scope".equals(event.path("type").asText()))
+                for (var item : event.path("scope"))
+                    original.put(UUID.fromString(item.path("id").asText()), item.path("version").asInt(1));
+            if (!versions.equals(original)) throw new ResponseStatusException(CONFLICT, "原范围已变化，请重新选择");
+        }
+        var history = turns.stream().filter(t -> t.status().equals("COMPLETE")).toList();
         history = history.subList(Math.max(0, history.size() - 6), history.size());
         final var context = history;
         String previousTopic = context.isEmpty() ? "" : context.get(context.size() - 1).events().stream()
@@ -123,37 +154,44 @@ class ManualQuestions {
                 .collect(java.util.stream.Collectors.joining(" "));
         if (previousTopic.length() > 2000) previousTopic = previousTopic.substring(0, 2000);
         String retrievalContext = previousTopic + " " + String.join(" ", context.stream().map(Conversations.Turn::question).toList());
-        if(scope.size()>64) throw new ResponseStatusException(BAD_REQUEST,"请缩小范围至 64 本手册以内");
         var answerScope = new ArrayList<ScopeEntry>();
         var passages = new ArrayList<Evidence>();
         for (var manual : scope) {
             var version = manual.latestAvailableVersion();
-            if (version == null) throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
             answerScope.add(new ScopeEntry(manual.id(), manual.filename(), version.status(), version.number()));
             for (var excerpt : PassageRetrieval.find(question, retrievalContext, manuals.passages(version.id()))) {
                 passages.add(new Evidence(manual.id(), manual.filename(), version.number(), excerpt.position(),
                         excerpt.offset(), excerpt.heading(), excerpt.text()));
             }
         }
-        var scopeEvent = Map.of("type", "scope", "scope", answerScope, "conversationId", conversation);
-        UUID turn = conversations.begin(conversation, question, json.writeValueAsString(List.of(scopeEvent)));
+        UUID turn = UUID.randomUUID();
+        var scopeEvent = Map.of("type", "scope", "scope", answerScope, "conversationId", conversation,
+                "turnId", turn, "sequence", 0);
+        conversations.begin(conversation, turn, question, json.writeValueAsString(List.of(scopeEvent)),
+                input.retryOf() == null ? input.afterTurn() : input.retryOf());
         return output -> {
             var events = new AnswerEvents(output, conversation, turn, scopeEvent);
             var trace = traces.begin("manual",turn.toString(),conversation.toString());
             trace.stage("retrieved");
             try {
+                events.checkRunning();
                 events.write(scopeEvent);
                 var stream = new ModelItems(events, passages);
                 var payload = json.valueToTree(Map.of("question",question,"passages",passages,"history",context));
                 try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload)) {
+                    events.checkRunning();
                     trace.call(lease,INSTRUCTIONS);
                     askModel(lease.content,stream,trace);
                 }
                 if (!stream.done || stream.names.isEmpty()) throw new IOException("Incomplete model answer");
                 trace.stage("verified");
-                trace.finish("complete",!stream.missing.isEmpty(),events.references());
                 events.send(Map.of("type", "complete", "missing", stream.missing));
+                trace.finish("complete",!stream.missing.isEmpty(),events.references());
             } catch (Exception failure) {
+                if (!conversations.running(turn)) {
+                    trace.finish("stopped",true,events.references());
+                    return;
+                }
                 String reason = failure instanceof ModelPolicy.Denied ? failure.getMessage()
                     : failure instanceof HttpTimeoutException ? "timeout" : "model-error";
                 try { trace.finish(reason,true,events.references()); }
@@ -178,11 +216,21 @@ class ManualQuestions {
         List<String> references() {
             return json.valueToTree(saved).findValues("citation").stream().map(JsonNode::toString).toList();
         }
+        void checkRunning() {
+            if (!conversations.running(turn)) throw new CancellationException();
+        }
         void send(Map<String, ?> event) throws IOException {
-            saved.add(event);
+            var numbered = new java.util.LinkedHashMap<String, Object>(event);
+            numbered.put("turnId", turn);
+            numbered.put("sequence", saved.size());
             String type = event.get("type").toString();
-            conversations.save(conversation, turn, saved, type.equals("complete") ? "COMPLETE" : type.equals("error") ? "FAILED" : "RUNNING");
-            write(event);
+            var next = new ArrayList<>(saved);
+            next.add(numbered);
+            if (!conversations.save(conversation, turn, next,
+                    type.equals("complete") ? "COMPLETE" : type.equals("error") ? "FAILED" : "RUNNING"))
+                throw new CancellationException();
+            saved.add(numbered);
+            write(numbered);
         }
         void write(Map<String, ?> event) throws IOException {
             if (output == null) return;
@@ -225,6 +273,7 @@ class ManualQuestions {
 
         void accept(String line) throws IOException {
             if (line.isBlank()) return;
+            events.checkRunning();
             if (done) throw new IOException("Unexpected item after completion");
             JsonNode item = json.readTree(line);
             if (item == null || !item.isObject()) throw new IOException("Invalid model item");
@@ -306,6 +355,8 @@ class ManualQuestions {
         var response = model.send(request,HttpResponse.BodyHandlers.ofInputStream());
         var timer = Executors.newSingleThreadScheduledExecutor();
         try (var input = response.body()) {
+            streams.put(items.events.turn, input);
+            items.events.checkRunning();
             if(response.statusCode()/100!=2) throw new IOException("Model request failed");
             timer.schedule(()->{try {input.close();} catch(IOException ignored) {}},end-System.nanoTime(),TimeUnit.NANOSECONDS);
             // Bound the transport as well as decoded content, even for a single unterminated line.
@@ -351,6 +402,9 @@ class ManualQuestions {
         } catch(IOException failure) {
             if(System.nanoTime()>=end) throw new HttpTimeoutException("Model timeout");
             throw failure;
-        } finally {timer.shutdownNow();}
+        } finally {
+            streams.remove(items.events.turn);
+            timer.shutdownNow();
+        }
     }
 }

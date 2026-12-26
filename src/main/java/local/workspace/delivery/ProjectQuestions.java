@@ -201,6 +201,32 @@ class ProjectQuestions {
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
     }
+    record Control(String id, InquiryRuns.Progress run) {}
+
+    @PostMapping("/conversations/{key}/stop")
+    Control stop(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        runs.stop(id,Accounts.current(request),key);
+        return new Control(key,runs.progress(key));
+    }
+
+    @PostMapping("/conversations/{key}/retry")
+    Control retry(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var original=saved(id,key,account);
+        if (!"stopped".equals(runs.progress(key).status())) throw new ResponseStatusException(CONFLICT);
+        var scope=original.result.scope();
+        var sources=evidence.questionSources(id,account,original.cutoff,scope);
+        Long repo=scope==null?null:scope.repositoryId();
+        if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
+            throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
+        if (REPOSITORY.matcher(original.question).find() && !visibleNames(original.question,readableRepositories(id,account)))
+            throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
+        for (var ref:original.result.answer().citations())
+            if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
+                throw new ResponseStatusException(CONFLICT,"原依据已不可读，请重新核对范围");
+        String next=runs.retry(id,account,key);
+        return new Control(next,runs.progress(next));
+    }
     @PostMapping("/conversations/{key}/resume")
     Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
