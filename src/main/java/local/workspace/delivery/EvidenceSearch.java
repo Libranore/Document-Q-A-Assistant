@@ -108,7 +108,9 @@ class EvidenceSearch {
     List<Hit> rank(String question,DecisionInquiry.Plan plan,List<Document> docs,ProjectEvidence.Scope scope) {
         boolean contextual=scope.path()!=null || scope.issue()!=null || scope.mr()!=null || (scope.branch()!=null && !scope.branch().isBlank())
             || (scope.business()!=null && !scope.business().isBlank());
-        return rank(question,plan,docs,false,contextual);
+        var ranked=rank(question,plan,docs,false,contextual);
+        if(!"priority".equals(scope.mode())) return ranked;
+        return ranked.stream().sorted(Comparator.comparing(hit->!scope.selected(hit.document().ref()))).toList();
     }
     void rebuild(List<Document> documents) {
         rank("",new DecisionInquiry.Plan("","","decision"),documents,true,false);

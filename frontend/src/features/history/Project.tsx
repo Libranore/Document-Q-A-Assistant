@@ -1,3 +1,4 @@
+import { Materials, type Selection } from './Materials'
 import { HistoryPicker, Privacy, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { usePageContext, type ProjectAssistant, type PageRef, type ProjectQueue, type QuestionBody } from './ContextPanel'
@@ -11,7 +12,7 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 type Props = { identity: Identity; project: Project; assistant?: ProjectAssistant }
 type Entry = { id: string; question: string }
 type Chat = Entry & {
-  scope: string; answer: string; pages?: PageRef[]; previousId?: string
+  scope: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
   citations?: { repository?: string; href: string; path: string; sha: string; label: string; quote: string }[]
   run?: { status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
   deliverySources?: { url: string; quote: string; digest: string }[]
@@ -108,6 +109,7 @@ function Workspace(props: Props) {
   useLayoutEffect(() => {
     if (assistant && current && current.question !== '所选资料不可读') assistant.remember(current.id)
   }, [assistant, current])
+  const selection = context.materials ?? current?.selection
   const run = current?.run
   const busy = active(current)
   const version = busy && run ? [run.status, run.completed.length, run.calls].join('-') : undefined
@@ -201,9 +203,14 @@ function Workspace(props: Props) {
       branch: field('branch'), business: field('business'),
       mr: Number(field('mr')) || null, issue: Number(field('issue')) || null,
     }
-    const resolved = context.resolve(scope, input)
+    if (selection && !selection.pages.length && !selection.merges.length)
+      return setError('请至少选择一项有效资料，或新开会话。')
+    if (selection && (scope.repositoryId !== null || scope.mr || scope.issue || scope.branch || scope.business))
+      return setError('所选资料与其他范围限制冲突，请先核对。')
+    const resolved = selection ? { scope: { ...scope, mode: selection.mode, merges: selection.merges,
+      pages: selection.pages.map(({ document, version }) => ({ document, version })) } } : context.resolve(scope, input)
     if ('error' in resolved) return setError(resolved.error!)
-    const question = (context.compare ? '对比：' : '') + input
+    const question = (!selection && context.compare ? '对比：' : '') + input
     if (question.length > 500) return setError('请缩短问题后再试。')
     const body = {
       question, conversationId: selected ?? null, asOf: field('asOf'),
@@ -248,6 +255,7 @@ function Workspace(props: Props) {
         void listing.refetch()
       } else if (result.id) {
         open(result.id)
+        if (selection && body.scope?.mode === selection.mode) context.setMaterials(selection)
         void history.refetch()
       } else setError('未获取到会话，请查看历史后重试。')
     })
@@ -260,7 +268,7 @@ function Workspace(props: Props) {
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
         <HistoryPicker entries={entries.filter(item => item.question !== '所选资料不可读')}
           disabled={sending || !!queued || !!context.fields.question} open={open} />
-        {!sending && !queued && context.controls}
+        {!selection && !sending && !queued && context.controls}
       </> : <section aria-label="项目问答历史" className="min-w-0">
         <Button variant="outline" className="mb-5 w-full" disabled={sending || !!queued || !selected} onClick={() => open()}>
           <Plus size={16} />新对话
@@ -279,7 +287,7 @@ function Workspace(props: Props) {
       </section>}
       <div className="min-w-0 space-y-4">
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
-        {chat.isError && <p role="alert">暂时无法读取该会话。
+        {chat.isError && <p role="alert">暂时无法读取该会话，请核对所选资料、版本及权限。
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}
         {current && <Privacy key={'privacy-' + current.id} id={current.id} identity={identity} project={project.id}
           summary={current.question === '所选资料不可读' ? undefined : {
@@ -331,6 +339,8 @@ function Workspace(props: Props) {
             onChange={event => { setChoices([]); context.capture(event.currentTarget) }}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>
             <fieldset disabled={sending || !!queued} className="min-w-0 space-y-3">
+              <Materials owner={[identity.account, identity.generation, project.id]} repositories={sources}
+                value={selection} change={context.setMaterials} read={(path, signal) => request(props, path, signal)} />
               <div className="grid gap-3 @md:grid-cols-2">
                 <label>问答仓库
                   <select name="repository" value={repository} onChange={e => setRepository(e.target.value)}

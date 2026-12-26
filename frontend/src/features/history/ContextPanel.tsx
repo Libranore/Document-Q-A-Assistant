@@ -1,3 +1,4 @@
+import type { Selection } from './Materials'
 import { useLayoutEffect, useState } from 'react'
 import { Button } from '@/ui/button'
 
@@ -13,10 +14,11 @@ type Attachment = Extract<PageObject, { kind: 'report' | 'document' }>
 type Choice = { page?: Attachment; compare?: boolean }
 export type QuestionBody = {
   question: string; conversationId: string | null; asOf: string
-  scope: (Filters & { pages?: PageRef[] }) | null
+  scope: (Filters & Partial<Selection>) | null
 }
 export type ProjectQueue = { after: string; status: 'complete' | 'stopped'; body: QuestionBody }
 export type ProjectDraft = {
+  materials?: Selection
   queued?: ProjectQueue
   revision: string; selected?: string; fresh?: boolean; access?: string
   fields?: Record<string, string>; choice?: Choice
@@ -40,6 +42,7 @@ function conflict(question: string, pages: PageRef[]) {
 
 export function usePageContext(assistant: ProjectAssistant | undefined, project: string,
   selected: string | undefined, previous: PageRef[] = [], sources: Source[], reset: () => void, queued?: ProjectQueue) {
+  const [materials, setMaterials] = useState(assistant?.draft?.materials)
   const [fields, setFields] = useState<Record<string, string>>(assistant?.draft?.fields ?? {})
   const [choice, choose] = useState(assistant?.draft?.choice)
   const object = assistant?.page
@@ -51,8 +54,8 @@ export function usePageContext(assistant: ProjectAssistant | undefined, project:
     if (assistant && !selected && page && !choice && !explicit && fields.question) choose({ page })
   }, [assistant, page, choice, selected, explicit, fields.question])
   useLayoutEffect(() => {
-    if (assistant?.draft) assistant.save({ ...assistant.draft, fields, selected, fresh: !selected, choice, queued })
-  }, [assistant, fields, selected, choice, queued])
+    if (assistant?.draft) assistant.save({ ...assistant.draft, fields, materials, selected, fresh: !selected, choice, queued })
+  }, [assistant, fields, materials, selected, choice, queued])
 
   function resolve(scope: Filters, question: string) {
     if (!assistant) return { scope }
@@ -101,10 +104,10 @@ export function usePageContext(assistant: ProjectAssistant | undefined, project:
       <Button size="sm" variant="outline" onClick={() => { reset(); choose({ page }) }}>新开会话</Button>
     </div>}
   </div>
-  return { fields, controls, resolve, compare: choice?.compare,
+  return { fields, materials, setMaterials, controls, resolve, compare: choice?.compare,
     capture(form: HTMLFormElement) {
       if (assistant) setFields(Object.fromEntries(Array.from(new FormData(form), ([k, v]) => [k, String(v)])))
     },
-    clear() { setFields({}); choose(undefined) },
+    clear() { setMaterials(undefined); setFields({}); choose(undefined) },
   }
 }

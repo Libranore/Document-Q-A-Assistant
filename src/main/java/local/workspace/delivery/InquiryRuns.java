@@ -175,7 +175,7 @@ class InquiryRuns {
         String outcome="interrupted";
         try {
             var scope=loadCheckpoint(key,project,account).result.scope();
-            var connection=scope!=null && Objects.equals(scope.repositoryId(),0L)?null:sync.initialize(project,account);
+            var connection=scope!=null && (scope.strict() || Objects.equals(scope.repositoryId(),0L))?null:sync.initialize(project,account);
             if(connection!=null && (connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
                     && connection.associated())) {
                 String stopped=worker.investigate(project,token,attempt.trace,attempt::claim,attempt::renew,n->{

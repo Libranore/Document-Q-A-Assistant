@@ -3,6 +3,7 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const selectedReads = []
 const failures=new Set(),revoked=new Set(),updates=new Set();
 const heldRepositories=new Set(),readingRepositories=new Set();
 const grants=new Map(), integrationNotes=new Map(), delayedNotes=new Map();
@@ -94,6 +95,8 @@ createServer(async(req,res)=>{
   }
   if(denied.has(token)) return send({},401);
   if(offline.has(token)) return send({},503);
+  if(url.pathname==='/selection-reads') return send(selectedReads.splice(0))
+  if(token==='pat-9823') selectedReads.push(url.pathname + url.search)
   const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-fraction|-alt)?$/);
   // Existing project-scoped fixtures represent different read-only users.
   const legacy=token && /^(?:[0-9a-f-]{36}$|full|limited|task-|private-)/.test(token);
@@ -154,7 +157,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(([921,922,923,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if(([921,922,923,9823,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -169,7 +172,7 @@ createServer(async(req,res)=>{
       if(res.destroyed) return;
     }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
-    if(userId>=940 || [907,908,931,935,936].includes(userId)) {
+    if(userId>=940 && userId!==9823 || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
       if(id===32 && path.startsWith('/issues/12/notes')) {
         const rows=integrationNotes.get(userId)||[];

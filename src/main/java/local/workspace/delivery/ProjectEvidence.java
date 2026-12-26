@@ -13,10 +13,31 @@ import static org.springframework.http.HttpStatus.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectEvidence {
     record Page(UUID document,int version) {}
-    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path,List<Page> pages) {
+    record Merge(long repositoryId,int mr,String sha) {}
+    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path,List<Page> pages,
+                 String mode,List<Merge> merges) {
+        Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path,List<Page> pages) {
+            this(branch,mr,issue,business,repositoryId,path,pages,null,List.of());
+        }
+        boolean strict() { return "strict".equals(mode); }
+        boolean selected(Reference ref) {
+            if(ref.kind()==SourceKind.SHARED)
+                return pages.stream().anyMatch(p->p.document().toString().equals(ref.blob()) && p.version()==ref.sourceNumber());
+            return merges.stream().anyMatch(m->Objects.equals(m.repositoryId(),ref.repositoryId()) &&
+                m.mr()==ref.mr() && m.sha().equals(ref.sha()));
+        }
         Scope {
             if(pages==null) pages=List.of();
-            if(pages.size()>2 || pages.stream().anyMatch(p->p==null || p.document()==null || p.version()<1))
+            if(merges==null) merges=List.of();
+            if(mode!=null && !Set.of("strict","priority").contains(mode)
+                    || mode==null && !merges.isEmpty()
+                    || mode!=null && (pages.isEmpty() && merges.isEmpty() || repositoryId!=null && repositoryId!=0 ||
+                        path!=null || mr!=null || issue!=null || branch!=null && !branch.isBlank() || business!=null && !business.isBlank())
+                    || merges.size()>8 || merges.stream().anyMatch(m->m==null || m.mr()<1 || m.repositoryId()<1 ||
+                        m.sha()==null || !m.sha().matches("[a-f0-9]{40}|[a-f0-9]{64}")))
+                throw new ResponseStatusException(BAD_REQUEST,"请核对所选资料、版本和限制模式");
+            merges=List.copyOf(new LinkedHashSet<>(merges));
+            if(pages.size()>(mode==null?2:8) || pages.stream().anyMatch(p->p==null || p.document()==null || p.version()<1))
                 throw new ResponseStatusException(BAD_REQUEST);
             pages=List.copyOf(new LinkedHashSet<>(pages));
         }
@@ -28,6 +49,8 @@ class ProjectEvidence {
         static final Scope ALL=new Scope("",null,null,"");
         String label() {
             var parts=new ArrayList<String>();
+            if(mode!=null) parts.add(strict()?"仅使用所选资料":"优先使用所选资料");
+            for(var m:merges) parts.add("仓库 "+m.repositoryId()+" !"+m.mr()+" · "+m.sha().substring(0,8));
             if(branch!=null && !branch.isBlank()) parts.add("分支 "+branch);
             if(path!=null) parts.add(path);
             for(var page:pages) parts.add("项目文档 V"+page.version());
@@ -91,8 +114,24 @@ class ProjectEvidence {
             return new Selection(values.contains("local"),numbers);
         }
     }
+    List<Merge> materials(String project,String account) {
+        projects.require(project,account);
+        var choices=new LinkedHashSet<Merge>();
+        for(long id:sync.repositories(project)) {
+            var access=sync.verified(project,account,id);
+            if(access==null || !access.healthy()) continue;
+            var options=new LinkedHashSet<Merge>();
+            for(var v:sync.history(project,account,access).versions())
+                options.add(new Merge(id,v.mr(),v.sha()));
+            for(var m:options) if(!history.documents(project,account,Instant.now(),null,access,false,m).isEmpty())
+                choices.add(m);
+        }
+        projects.require(project,account);
+        return List.copyOf(choices);
+    }
+
     Sources questionSources(String project,String account,Instant at,Scope scope) {
-        if(scope!=null && !scope.pages().isEmpty()) {
+        if(scope!=null && (scope.mode()!=null || !scope.pages().isEmpty())) {
             projects.require(project,account);
             var docs=new ArrayList<Document>();
             for(var page:scope.pages()) {
@@ -101,7 +140,23 @@ class ProjectEvidence {
                 if(versions.size()!=1) throw new ResponseStatusException(NOT_FOUND);
                 docs.add(versions.get(0));
             }
-            return new Sources(docs,false);
+            var repos=new LinkedHashMap<String,Long>();
+            for(var m:scope.merges()) {
+                var access=sync.verified(project,account,m.repositoryId());
+                if(access==null || !access.healthy()) throw new ResponseStatusException(NOT_FOUND);
+                var versions=history.documents(project,account,at,null,access,false,m);
+                var verified=sync.verified(project,account,m.repositoryId());
+                if(versions.isEmpty() || verified==null || !verified.healthy() || !verified.token().equals(access.token()))
+                    throw new ResponseStatusException(NOT_FOUND);
+                repos.put(access.repository(),m.repositoryId());
+                docs.addAll(versions);
+            }
+            if("priority".equals(scope.mode())) {
+                var extra=sources(project,account,at,null,Selection.ALL);
+                for(var doc:extra.documents()) if(!scope.selected(doc.ref())) docs.add(doc);
+                return new Sources(docs,extra.online(),extra.roots(),extra.repositories(),extra.partial());
+            }
+            return new Sources(docs,false,List.of(),repos,false);
         }
         if(scope==null || scope.repositoryId==null) return sources(project,account,at,null,Selection.ALL);
         if(scope.repositoryId==0) return sources(project,account,at,null,new Selection(true,Set.of()));
