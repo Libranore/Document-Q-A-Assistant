@@ -384,7 +384,14 @@ class ProjectQuestions {
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
     private DecisionInquiry.Investigation decode(String payload) {
         var tree=sync.decode(payload,new TypeReference<JsonNode>(){});
-        if(tree.has("deliveryTasks")) throw new ResponseStatusException(CONFLICT,"请新建项目问答");
+        if(tree.has("deliveryTasks")) {
+            // Inherit identifiers and filters only. Never reuse an old deployment verdict.
+            if(!tree.hasNonNull("scope")) throw new ResponseStatusException(CONFLICT,"旧交付记录缺少范围，请新建问答");
+            var scope=sync.decode(tree.get("scope").toString(),new TypeReference<ProjectEvidence.Scope>(){});
+            var follow=tree.hasNonNull("followUp")?sync.decode(tree.get("followUp").toString(),
+                new TypeReference<DecisionInquiry.FollowUp>(){}):null;
+            return new DecisionInquiry.Investigation(DEFAULT_PLAN,new Answer("",List.of()),scope,follow);
+        }
         if(tree.has("plan")) return sync.decode(payload,new TypeReference<DecisionInquiry.Investigation>(){});
         var oldAnswer=sync.decode(payload,new TypeReference<Answer>(){});
         return new DecisionInquiry.Investigation(DEFAULT_PLAN,oldAnswer);
@@ -409,7 +416,8 @@ class ProjectQuestions {
             String label="交付任务"+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
             String question=detailTitle(id,account,payload.get(0),tree);
             String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
-            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null,null,null);
+            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),
+                tree.path("followUp").path("previousId").asText(null),List.of(),null,null,null);
         }
         var view=data.tx.execute(tx->{
             projects.require(id,account);
