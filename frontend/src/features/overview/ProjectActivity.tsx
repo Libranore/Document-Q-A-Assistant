@@ -3,11 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { Activity, ArrowLeft, RefreshCw } from 'lucide-react'
 import { repositoryApi } from '@/features/repositories/api'
 import { Button } from '@/ui/button'
+import { BriefAnalysis } from './BriefAnalysis'
 
 const labels = { open: '当前未结', risks: '需要关注', changes: '最近变化', documents: '近期资料' }
 type Section = keyof typeof labels
 type Entry = { key: string; title: string; at?: string; reason: string }
 type Snapshot = {
+  factsRevision: string
   accessRevision?: string
   counts: Record<Section, number>; highlights: Record<Section, Entry[]>; zone: string
   items: Entry[]; receipt?: { token: string }; previous?: string; joined?: Record<string, string>; asOf: string; nextCursor?: string
@@ -218,6 +220,9 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
             setSection(key)
           }}>{labels[key]} <b className="text-xl text-link">{data.counts[key]}</b></button>)}
       </div>
+      {!project && data.accessRevision && data.factsRevision &&
+        <BriefAnalysis key={[generation, period, data.accessRevision, data.factsRevision].join('/')} generation={generation}
+          scope={{ window: period, accessRevision: data.accessRevision, factsRevision: data.factsRevision }} />}
       {!project && <PersonalBrief data={data} more={() => setBriefCursor(data.nextCursor)} />}
       {project && <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读和本人未结的交付，证据风险请按权限打开摘要核实。</p>}
       {project && <div className="grid gap-5 pt-4 xl:grid-cols-3">
