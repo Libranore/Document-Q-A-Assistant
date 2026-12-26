@@ -1,3 +1,4 @@
+import { HistoryPicker, Privacy, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { usePageContext, type ProjectAssistant, type PageRef, type ProjectQueue, type QuestionBody } from './ContextPanel'
 import { useLayoutEffect, useEffect, useRef, useState } from 'react'
@@ -101,7 +102,8 @@ function Workspace(props: Props) {
   const sources = listing.data?.repositories ?? []
   const unavailable = !!repository && repository !== '0' && !sources.some(r => String(r.id) === repository)
   const candidates = sources.filter(repo => choices.includes(repo.id))
-  const current = chat.data
+  const current = history.isError || entries.some(e => e.id === selected && e.question === '所选资料不可读')
+    ? undefined : chat.data
   const context = usePageContext(assistant, props.project.id, selected, current?.pages, sources, () => open(), queued)
   useLayoutEffect(() => {
     if (assistant && current && current.question !== '所选资料不可读') assistant.remember(current.id)
@@ -175,6 +177,17 @@ function Workspace(props: Props) {
     select(id)
   }
 
+  useRemoval(ids => {
+    if (selected && ids.includes(selected)) {
+      pending.current?.abort()
+      open()
+    }
+    void history.refetch()
+  })
+  useLayoutEffect(() => {
+    if (selected && chat.error instanceof RequestError && chat.error.status === 404) open()
+  }, [selected, chat.error])
+
   function send(form: HTMLFormElement, repositoryId?: number, action: 'send' | 'queue' | 'regenerate' = 'send') {
     if (pending.current || queued || unavailable || (busy && action === 'send')) return
     if (action !== 'regenerate' && !form.reportValidity()) return
@@ -245,6 +258,8 @@ function Workspace(props: Props) {
     <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
       {assistant ? <>
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
+        <HistoryPicker entries={entries.filter(item => item.question !== '所选资料不可读')}
+          disabled={sending || !!queued || !!context.fields.question} open={open} />
         {!sending && !queued && context.controls}
       </> : <section aria-label="项目问答历史" className="min-w-0">
         <Button variant="outline" className="mb-5 w-full" disabled={sending || !!queued || !selected} onClick={() => open()}>
@@ -266,6 +281,14 @@ function Workspace(props: Props) {
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
         {chat.isError && <p role="alert">暂时无法读取该会话。
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}
+        {current && <Privacy key={'privacy-' + current.id} id={current.id} identity={identity} project={project.id}
+          summary={current.question === '所选资料不可读' ? undefined : {
+            decision: current.citations?.length && !busy ? current.answer : '',
+            limits: current.scope,
+            versions: [...(current.pages ?? []).map(p => 'V' + p.version),
+              ...(current.citations ?? []).map(c => c.path + ' · ' + c.sha)].join('、'),
+            gaps: busy || !current.citations?.length || /未知|无法|未覆盖|未找到/.test(current.answer) ? current.question : '',
+          }} />}
         {current && (
           <article aria-label="当前会话" aria-live="polite" className="space-y-3 rounded-xl border p-4">
             <h2 className="font-semibold">{current.question}</h2>

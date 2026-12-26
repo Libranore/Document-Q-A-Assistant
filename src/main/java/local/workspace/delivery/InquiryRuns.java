@@ -48,11 +48,54 @@ class InquiryRuns {
         this.data=data;this.projects=projects;this.sync=sync;this.evidence=evidence;
         this.search=search;this.history=history;this.worker=worker;this.budget=budget;
     }
+    // Serialize attachment, retry and removal before taking an individual run lease.
+    void guardParent(String project,String account,String parent) {
+        if(parent==null) return;
+        projects.require(project,account);
+        data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
+        projects.require(project,account);
+        if(data.db.queryForList("select id from delivery_chat where id=? and project=? and account=?",
+                String.class,parent,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+    }
+
+    List<String> remove(String project,String account,String key) {
+        var deleted=new LinkedHashSet<String>();
+        var leases=new ArrayList<String>();
+        data.tx.executeWithoutResult(tx->{
+            guardParent(project,account,key);
+            var edges=new HashMap<String,List<String>>();
+            data.db.query("select id,payload from delivery_chat where project=? and account=?", r->{
+                var node=sync.decode(r.getString(2),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+                var parent=node.path("followUp").path("previousId").asText(null);
+                if(parent!=null) {
+                    edges.computeIfAbsent(parent,k->new ArrayList<>()).add(r.getString(1));
+                    edges.computeIfAbsent(r.getString(1),k->new ArrayList<>()).add(parent);
+                }
+            },project,account);
+            var queue=new ArrayDeque<String>();
+            queue.add(key);
+            while(!queue.isEmpty()) {
+                String id=queue.remove();
+                if(!deleted.add(id)) continue;
+                queue.addAll(edges.getOrDefault(id,List.of()));
+                data.db.queryForList("select lease from delivery_inquiry where chat=? for update",String.class,id)
+                    .stream().filter(Objects::nonNull).forEach(leases::add);
+                data.db.update("delete from delivery_inquiry_event where chat=?",id);
+                data.db.update("delete from delivery_inquiry where chat=?",id);
+                data.db.update("delete from delivery_personal_citation where chat=?",id);
+                data.db.update("delete from delivery_chat where id=? and project=? and account=?",id,project,account);
+            }
+        });
+        leases.forEach(worker::stop);
+        return List.copyOf(deleted);
+    }
+
     String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial) {
         String key=UUID.randomUUID().toString();
         var plan=new Plan("",EvidenceSearch.environment(followUp.query()),followUp.reason()?"reason":"decision");
         var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp);
         data.tx.executeWithoutResult(tx->{
+            guardParent(project,account,followUp.previousId());
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
             data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources',?,'等待查证')",
                 key,followUp.historical()?at.toString():"current",background?"waiting":"paused");
@@ -83,7 +126,7 @@ class InquiryRuns {
 
     String retry(String project,String account,String key) {
         return data.tx.execute(tx -> {
-            projects.require(project,account);
+            guardParent(project,account,key);
             var ids = data.db.queryForList("""
                 select chat from delivery_inquiry where chat=? and status='stopped' and exists
                 (select 1 from delivery_chat where id=chat and project=? and account=?) for update

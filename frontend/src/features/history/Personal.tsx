@@ -1,3 +1,4 @@
+import { HistoryPicker, Privacy, personalSummary, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -120,7 +121,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     stopping.current?.abort()
   }, [])
   const manuals = usePersonal<Manual[]>(identity, 'manuals', !assistant || !!assistant.host)
-  const entries = usePersonal<Entry[]>(identity, 'conversations', !assistant)
+  const entries = usePersonal<Entry[]>(identity, 'conversations', true, () => true)
   const history = usePersonal<Turn[]>(identity, 'conversations/' + (id ?? ''), !!id,
     turns => turns.at(-1)?.status === 'RUNNING')
   const turns = history.isError ? [] : history.data ?? []
@@ -167,6 +168,18 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     type('')
     fail('')
   }
+
+  const focused = scope?.conversationId ?? id
+  useRemoval(ids => {
+    if (focused && ids.includes(focused)) {
+      controller.current?.abort()
+      stopping.current?.abort()
+      setSavingStop(false)
+      show(undefined)
+      open()
+    }
+    void entries.refetch()
+  })
 
   function retainQuestion(item: Queued) {
     // Keep a separate draft intact if the user started typing while this question was queued.
@@ -222,7 +235,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
           else select(conversationId)
         }
         if (!conversationId && queued && input === queued.input) retainQuestion(queued)
-        if (!assistant) void entries.refetch()
+        void entries.refetch()
         show(undefined)
       }
       if (controller.current === abort) controller.current = null
@@ -295,6 +308,10 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
       </section>}
       <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
         {assistant && <Button variant="outline" size="sm" disabled={busy || !!queued || !!text} onClick={() => open()}>新对话</Button>}
+        {assistant && <HistoryPicker entries={entries.isError ? [] : entries.data ?? []}
+          disabled={busy || !!queued || savingStop || !!text} open={open} />}
+        {focused && <Privacy key={focused} id={focused} identity={identity}
+          summary={turns.length ? personalSummary(turns) : undefined} />}
         {page && !busy && !queued && chosen !== 'all' && !chosen.includes(page.id) && (
           <div className="mt-3 flex flex-wrap gap-1 text-sm">
             <p className="w-full">当前页面尚未加入，原范围保持不变。</p>

@@ -56,6 +56,20 @@ class Conversations {
                 }).list();
     }
 
+    private void lock(UUID id) {
+        db.sql("select id from conversation where id=? and owner=? for update")
+            .params(id,scope.owner()).query(UUID.class).optional()
+            .orElseThrow(() -> new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+    }
+
+    @Transactional
+    public void delete(UUID id) {
+        lock(id);
+        db.sql("delete from conversation_turn where conversation_id=?").param(id).update();
+        // Legacy clients choose their own IDs. Reserve the UUID without retaining any account or content.
+        db.sql("update conversation set busy=false,owner=':deleted:' where id=?").param(id).update();
+    }
+
     boolean protectsVersion(UUID manualId, int number) {
         // Only inspect turns mentioning this manual. Versionless events were written against v1.
         if(scope.multiUser() && db.sql("""
@@ -108,6 +122,7 @@ class Conversations {
 
     @Transactional
     public void stop(UUID conversation, UUID turn) {
+        lock(conversation);
         String status = db.sql("""
                 select status from conversation_turn where id=? and conversation_id=?
                   and exists (select 1 from conversation where id=? and owner=?) for update
@@ -121,6 +136,8 @@ class Conversations {
 
     @Transactional
     public boolean save(UUID conversation, UUID turn, List<Object> events, String status) throws JsonProcessingException {
+        if (db.sql("select id from conversation where id=? and busy=true for update")
+                .param(conversation).query(UUID.class).optional().isEmpty()) return false;
         int changed = db.sql("update conversation_turn set events=?,status=? where id=? and status='RUNNING'")
                 .params(json.writeValueAsString(events), status, turn).update();
         if (changed != 0 && !status.equals("RUNNING"))

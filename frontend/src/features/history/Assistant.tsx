@@ -1,3 +1,4 @@
+import { useRemoval } from './Privacy'
 import { createContext, useContext, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { MessagesSquare, PanelRightClose, Expand } from 'lucide-react'
 import { useWorkspace } from '@/app/session'
@@ -68,6 +69,16 @@ export function AssistantProvider({ identity, memory, children, current, joined 
   const [session] = useState(() => resume(identity, memory, joined, current))
   const [state, update] = useReducer((s: State, patch: Partial<State>) => ({ ...s, ...patch }), session.state)
   const [host, mount] = useState<HTMLDivElement | null>(null)
+  useRemoval(ids => {
+    if (session.personal && ids.includes(session.personal)) {
+      session.personal = undefined
+      session.draft = undefined
+    }
+    for (const [project, draft] of session.projects)
+      if (draft.selected && ids.includes(draft.selected)) session.projects.delete(project)
+    const saved = restore(identity.generation)
+    if (saved && ids.includes(saved.id)) forgetAssistant()
+  })
   const owner = state.pinned ? joined.find(p => p.id === state.pinned) : current
   const page = owner?.id === current?.id ? state.page : undefined
   useLayoutEffect(() => {

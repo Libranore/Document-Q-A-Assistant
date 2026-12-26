@@ -208,8 +208,11 @@ class ProjectQuestions {
                 var refs=tasks.lookup(id,account,scope);
                 if(refs.isEmpty()) return null;
                 String key=UUID.randomUUID().toString();
-                data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
-                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
+                data.tx.executeWithoutResult(tx->{
+                    runs.guardParent(id,account,follow.previousId());
+                    data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
+                        sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial,"followUp",follow)));
+                });
                 var trace=traces.begin("release",key,key);
                 trace.stage("delivery-lookup");
                 var chat=conversation(id,key,request,response);
@@ -224,6 +227,11 @@ class ProjectQuestions {
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
     }
+    @DeleteMapping("/conversations/{key}")
+    List<String> remove(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        return runs.remove(id,Accounts.current(request),key);
+    }
+
     record Control(String id, InquiryRuns.Progress run) {}
 
     @PostMapping("/conversations/{key}/stop")

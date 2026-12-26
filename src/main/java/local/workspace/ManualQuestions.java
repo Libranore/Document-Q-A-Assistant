@@ -78,6 +78,10 @@ class ManualQuestions {
     @GetMapping("/conversations")
     List<Conversations.Entry> list() { return conversations.list(); }
 
+    @DeleteMapping("/conversations/{id}")
+    @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+    void delete(@PathVariable UUID id) { conversations.delete(id); }
+
     @GetMapping("/conversations/{id}")
     List<Conversations.Turn> history(@PathVariable UUID id) { return conversations.history(id); }
 
