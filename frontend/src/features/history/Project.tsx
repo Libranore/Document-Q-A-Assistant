@@ -217,8 +217,8 @@ function Workspace(props: Props) {
       return setError('请至少选择一项有效资料，或新开会话。')
     if (selection && (scope.repositoryId !== null || scope.mr || scope.issue || scope.branch || scope.business))
       return setError('所选资料与其他范围限制冲突，请先核对。')
-    const resolved = selection ? { scope: { ...scope, mode: selection.mode, merges: selection.merges,
-      pages: selection.pages.map(({ document, version }) => ({ document, version })) } } : context.resolve(scope, input)
+    const resolved = selection ? { scope: { ...scope, mode: selection.mode,
+      references: [...selection.merges, ...selection.pages.map(({ document, version }) => ({ document, version }))] } } : context.resolve(scope, input)
     if ('error' in resolved) return setError(resolved.error!)
     const question = (!selection && context.compare ? '对比：' : '') + input
     if (question.length > 500) return setError('请缩短问题后再试。')
@@ -301,7 +301,7 @@ function Workspace(props: Props) {
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}
         {current && <Privacy key={'privacy-' + current.id} id={current.id} identity={identity} project={project.id}
           summary={current.question === '所选资料不可读' ? undefined : summarize(current)}
-          earlier={!current.previousId ? undefined : async signal => {
+          earlier={selection || !current.previousId ? undefined : async signal => {
             const previous = []
             const seen = new Set([current.id])
             let id = current.previousId

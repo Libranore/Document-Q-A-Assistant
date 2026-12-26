@@ -116,9 +116,16 @@ class ProjectQuestions {
     private Resolution resolve(String id,String account,Question input,Saved prior,Instant at,DecisionInquiry.FollowUp follow) {
         var last=prior==null?null:prior.result.scope();
         var base=input.scope!=null?input.scope:last!=null?last:ProjectEvidence.Scope.ALL;
-        if(last!=null && last.strict() && base.mode()==null)
+        if(last!=null && last.mode()!=null && base.mode()==null)
             throw new ResponseStatusException(BAD_REQUEST,"请明确选择优先模式后再补查");
         if(base.mode()!=null) {
+            if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
+                    last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
+                    last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
+                throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
+            if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
+                    (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
+                throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
             if(base.strict() && REPOSITORY.matcher(input.question).find())
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {
@@ -233,7 +240,7 @@ class ProjectQuestions {
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
             null,List.of(),input.conversationId,resolution.choices,null,null,null);
-        if(!scope.strict() && !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
+        if(scope.mode()==null && !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
                 var refs=tasks.lookup(id,account,scope);
@@ -364,13 +371,13 @@ class ProjectQuestions {
         String account=Accounts.current(request);
         projects.require(id,account);
         var entries=runs.unfinished(id,account);
-        if(entries.stream().noneMatch(e->REPOSITORY.matcher(e.question()).find())) return entries;
+        if(entries.isEmpty()) return entries;
         var readable=readableRepositories(id,account);
         return entries.stream().map(entry->{
-            if(!REPOSITORY.matcher(entry.question()).find()) return entry;
             var scope=saved(id,entry.id(),account).result.scope();
             Long repo=scope==null?null:scope.repositoryId();
-            boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable);
+            boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable)
+                && (scope==null || scope.merges().stream().allMatch(m->readable.containsKey(m.repositoryId())));
             return visible?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
         }).toList();
     }
@@ -399,7 +406,7 @@ class ProjectQuestions {
             var refs=sync.decode(tree.get("deliveryTasks").toString(),new TypeReference<List<DeliveryTasks.AnswerRef>>(){});
             var answer=DeliveryRuns.id()==null?
                 deliveryRuns.execute("release-history",response,()->tasks.answer(id,account,refs)):tasks.answer(id,account,refs);
-            String label="交付任务"+("priority".equals(tree.path("scope").path("mode").asText())?" · 优先使用所选资料 · 补查来源为当前可读交付记录":"")+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
+            String label="交付任务"+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
             String question=detailTitle(id,account,payload.get(0),tree);
             String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
             return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null,null,null);
@@ -458,7 +465,7 @@ class ProjectQuestions {
         if(scope.strict()) {
             range="未补查其他来源";
             if(saved.question.matches("(?s).*(上线|部署).*")) text="部署状态未知。所选资料不能证明实际部署。";
-        } else if("priority".equals(scope.mode())) {
+        } else if("prefer".equals(scope.mode())) {
             var added=original.citations().stream().filter(ref->!scope.selected(ref))
                 .filter(ref->readable.stream().anyMatch(d->ref.sameVersion(d.ref())))
                 .map(ref->ref.repository()+" / "+ref.path()+" · "+ref.sha()).distinct().toList();

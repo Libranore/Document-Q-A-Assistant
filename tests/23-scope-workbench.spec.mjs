@@ -22,7 +22,11 @@ test('严格模式不能空选、忽略失效来源或在追问中隐式扩围',
   expect((await ask({ scope: { mode: 'strict' } })).status()).toBe(400)
   expect((await ask({ scope: { mode: 'unsupported', pages } })).status()).toBe(400)
   expect((await ask({ scope: { mode: 'strict', pages, merges: [{ repositoryId: 21, mr: 12, sha: 'a'.repeat(40) }] } })).status()).toBe(404)
-  const scope = { mode: 'strict', pages, account: 'other', text: '伪造正文 99 次' }
+  const local = await post(api, root + '/questions', { question, scope: { repositoryId: 0 } })
+  expect((await ask({ conversationId: local.id, scope: { mode: 'prefer', references: pages } })).status()).toBe(400)
+  expect((await ask({ scope: { repositoryId: 0, mode: 'prefer', references: pages } })).status()).toBe(400)
+  expect((await ask({ scope: { mode: 'strict', references: [...pages, { mr: 12 }] } })).status()).toBe(400)
+  const scope = { mode: 'strict', references: pages, account: 'other', text: '伪造正文 99 次' }
   const first = await post(api, root + '/questions', { question, scope })
   expect(first.scope).toContain('仅使用所选资料')
   expect(first.answer).toContain('3 次')
@@ -33,18 +37,19 @@ test('严格模式不能空选、忽略失效来源或在追问中隐式扩围',
   const release = await post(api, root + '/questions', { conversationId: first.id, question: '已经上线了吗？' })
   expect(release.answer).toContain('部署状态未知')
   expect(release.deliverySources).toEqual([])
-  const priority = await post(api, root + '/questions', { question, conversationId: first.id, scope: { mode: 'priority', pages } })
+  const priority = await post(api, root + '/questions', { question, conversationId: first.id, scope: { mode: 'prefer', references: pages } })
   expect(priority.scope).toContain('优先')
   expect(priority.answer).toContain('3 次')
   expect(priority.answer).not.toContain('99 次')
   expect((await ask({ scope, question: '改查 V4 的要求' })).status()).toBe(400)
   await post(api, root + '/documents', { filename: '退款.md', text: '沙箱退款最多重试 7 次。' })
-  const extra = await post(api, root + '/questions', { question: '沙箱退款最多重试几次？', scope: { mode: 'priority', pages } })
+  const extra = await post(api, root + '/questions', { question: '沙箱退款最多重试几次？', scope: { mode: 'prefer', references: pages } })
   expect(extra.scope).toContain('补查来源')
   expect(extra.scope).toContain('退款.md')
 })
 
 test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、工单与部署', async ({ playwright }) => {
+  test.setTimeout(90000)
   const { startApp, stop } = await import('./runtime-app.mjs')
   const app = startApp(18623, 18174, { DELIVERY_SYNC_PERIOD_MS: '3600000' })
   const api = await playwright.request.newContext({ baseURL: 'http://127.0.0.1:18623' })
@@ -57,14 +62,15 @@ test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、�
     const reads = async () => (await api.get('http://127.0.0.1:18173/selection-reads')).json()
     const calls = async () => (await api.get('http://127.0.0.1:18082/selection-count')).json()
     const options = await (await api.get(root + '/materials')).json()
-    const merge = options.find(o => o.repositoryId === 21 && o.mr === 12)
+    const merge = options.find(o => o.repositoryId === 21 && o.mr === 128)
     expect(merge).toBeTruthy()
-    const scope = { mode: 'strict', pages, merges: [merge] }
+    expect(options.some(o => o.repositoryId === 31 && o.mr === 128)).toBe(true)
+    const scope = { mode: 'strict', references: [...pages, merge] }
     await reads()
     const before = await calls()
     const first = await post(api, root + '/questions', { question: '限定范围验收，已经上线了吗？', scope })
     expect(first.answer).toContain('部署状态未知')
-    expect(first.scope).toContain('!12')
+    expect(first.scope).toContain('!128')
     const next = await post(api, root + '/questions', { question: '正式环境支付失败后最多重试几次？', conversationId: first.id })
     expect(next.answer).not.toContain('99 次')
     expect(next.citations.length).toBeGreaterThan(0)
@@ -74,13 +80,20 @@ test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、�
       expect(original.history).toEqual([])
     }
     const paths = await reads()
-    expect(paths.some(path => path.includes('/merge_requests/12'))).toBe(true)
+    expect(paths.some(path => path.includes('/merge_requests/128'))).toBe(true)
     // GitLab.verify requires the one-entry permission probe, never enumerate the repository tree.
     for (const path of paths) {
-      expect(path).toMatch(/^\/api\/v4\/projects\/21(?:$|\/repository\/tree\?per_page=1$|\/repository\/files\/Spec.md\?ref=|\/merge_requests\/12(?:$|\/notes\/31$))/)
+      expect(path).toMatch(/^\/api\/v4\/projects\/21(?:$|\/repository\/tree\?per_page=1$|\/repository\/files\/Spec.md\?ref=|\/merge_requests\/128(?:$|\/notes\/31$))/)
     }
     for (const path of paths.filter(path => path.includes('/repository/files/'))) expect(path).toContain(merge.sha)
     expect(await calls()).toBe(before)
+    const prefer = await post(api, root + '/questions', { conversationId: next.id, question: '已经上线了吗？',
+      scope: { ...scope, mode: 'prefer' } })
+    expect(prefer.answer).toContain('部署状态未知')
+    expect(prefer.selection.merges).toEqual([merge])
+    expect(prefer.deliverySources).toEqual([])
+    const follow = await post(api, root + '/questions', { conversationId: prefer.id, question: '几次？' })
+    expect(follow.selection.mode).toBe('prefer')
     await api.post('http://127.0.0.1:18173/source-state?user=9823&repo=21&mode=revoke')
     expect((await api.get(root + '/conversations/' + first.id)).status()).toBe(404)
   } finally {

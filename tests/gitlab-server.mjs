@@ -245,10 +245,11 @@ createServer(async(req,res)=>{
     if(path==='/merge_requests' && userId===959 && id===31)
       return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
         detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
-    if(path==='/merge_requests') return send([{iid:12}]);
+    const materialMr=userId===9823?128:12;
+    if(path==='/merge_requests') return send([{iid:materialMr}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
-    if(path==='/merge_requests/12') return send({iid:12,sha:head,source_branch:'release-'+id});
+    if(path==='/merge_requests/'+materialMr) return send({iid:materialMr,sha:head,source_branch:'release-'+id});
     if(path.endsWith('/versions')) return send([{id:1,created_at:date(1),head_commit_sha:sha},
       ...head===code?[{id:2,created_at:date(4),head_commit_sha:head}]:[]]);
     if(path.includes('/versions/')) return send({diffs:[{new_path:'payments/main.js'},{new_path:'Spec.md'}]});

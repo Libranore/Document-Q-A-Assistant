@@ -109,7 +109,7 @@ class EvidenceSearch {
         boolean contextual=scope.path()!=null || scope.issue()!=null || scope.mr()!=null || (scope.branch()!=null && !scope.branch().isBlank())
             || (scope.business()!=null && !scope.business().isBlank());
         var ranked=rank(question,plan,docs,false,contextual);
-        if(!"priority".equals(scope.mode())) return ranked;
+        if(!"prefer".equals(scope.mode())) return ranked;
         return ranked.stream().sorted(Comparator.comparing(hit->!scope.selected(hit.document().ref()))).toList();
     }
     void rebuild(List<Document> documents) {
