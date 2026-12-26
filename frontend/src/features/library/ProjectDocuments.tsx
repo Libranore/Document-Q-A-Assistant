@@ -21,7 +21,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
       {versions.data.map(version => (
         <div className="entry flex-wrap last:border-b-0" key={version.number}>
           <span className="grow">V{version.number} · {version.filename}</span>
-          <Reader {...scope} path={path + '/' + version.number} version={version} />
+          <Reader {...scope} document={doc.id} path={path + '/' + version.number} version={version} />
         </div>
       ))}
     </div>

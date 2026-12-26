@@ -56,6 +56,20 @@ class Conversations {
                 }).list();
     }
 
+    private void lock(UUID id) {
+        db.sql("select id from conversation where id=? and owner=? for update")
+            .params(id,scope.owner()).query(UUID.class).optional()
+            .orElseThrow(() -> new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+    }
+
+    @Transactional
+    public void delete(UUID id) {
+        lock(id);
+        db.sql("delete from conversation_turn where conversation_id=?").param(id).update();
+        // Legacy clients choose their own IDs. Reserve the UUID without retaining any account or content.
+        db.sql("update conversation set busy=false,owner=':deleted:' where id=?").param(id).update();
+    }
+
     boolean protectsVersion(UUID manualId, int number) {
         // Only inspect turns mentioning this manual. Versionless events were written against v1.
         if(scope.multiUser() && db.sql("""
@@ -85,23 +99,49 @@ class Conversations {
     }
 
     @Transactional
-    public UUID begin(UUID conversation, String question, String initialEvents) {
+    public void begin(UUID conversation, UUID turn, String question, String initialEvents, UUID afterTurn) {
         if(scope.multiUser()) {
             db.sql("insert into conversation(id,owner) values(?,?) on conflict do nothing").params(conversation,scope.owner()).update();
         } else db.sql("merge into conversation(id) key(id) values(?)").param(conversation).update();
         if (db.sql("update conversation set busy=true where id=? and busy=false and owner=?").params(conversation,scope.owner()).update() != 1)
             throw new ResponseStatusException(CONFLICT, "会话中仍有问题正在回答");
-        UUID turn = UUID.randomUUID();
+        if (afterTurn != null) {
+            // A queued follow-up or retry must still follow the exact turn the user saw.
+            UUID last = db.sql("select id from conversation_turn where conversation_id=? order by turn_order desc limit 1")
+                    .param(conversation).query(UUID.class).optional().orElse(null);
+            if (!afterTurn.equals(last)) throw new ResponseStatusException(CONFLICT);
+        }
         db.sql("insert into conversation_turn(id,conversation_id,question,events,status) values(?,?,?,?,'RUNNING')")
                 .params(turn, conversation, question, initialEvents).update();
-        return turn;
+    }
+
+    boolean running(UUID turn) {
+        return db.sql("select count(*) from conversation_turn where id=? and status='RUNNING'")
+                .param(turn).query(Integer.class).single() == 1;
     }
 
     @Transactional
-    public void save(UUID conversation, UUID turn, List<Object> events, String status) throws JsonProcessingException {
+    public void stop(UUID conversation, UUID turn) {
+        lock(conversation);
+        String status = db.sql("""
+                select status from conversation_turn where id=? and conversation_id=?
+                  and exists (select 1 from conversation where id=? and owner=?) for update
+                """).params(turn, conversation, conversation, scope.owner()).query(String.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND));
+        if ("STOPPED".equals(status)) return;
+        if (!"RUNNING".equals(status)) throw new ResponseStatusException(CONFLICT);
+        db.sql("update conversation_turn set status='STOPPED' where id=?").param(turn).update();
+        db.sql("update conversation set busy=false where id=?").param(conversation).update();
+    }
+
+    @Transactional
+    public boolean save(UUID conversation, UUID turn, List<Object> events, String status) throws JsonProcessingException {
+        if (db.sql("select id from conversation where id=? and busy=true for update")
+                .param(conversation).query(UUID.class).optional().isEmpty()) return false;
         int changed = db.sql("update conversation_turn set events=?,status=? where id=? and status='RUNNING'")
                 .params(json.writeValueAsString(events), status, turn).update();
         if (changed != 0 && !status.equals("RUNNING"))
             db.sql("update conversation set busy=false where id=?").param(conversation).update();
+        return changed == 1;
     }
 }

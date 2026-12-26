@@ -59,6 +59,22 @@ class RepositorySync {
         this.data=data; this.projects=projects; this.git=git; this.tokens=tokens;
         timeline=new GitLabTimeline(git);
     }
+    @jakarta.annotation.PostConstruct
+    void backfillMaterials() {
+        // Upgrade only missing projections, under the same row lock as a concurrent sync.
+        data.tx.executeWithoutResult(tx->data.db.query("""
+            select project,account,repository_id,versions,reviews from delivery_repository_sync s
+            where instance=? and versions<>'[]' and not exists (
+                select 1 from delivery_material m where m.project=s.project and m.account=s.account
+                and m.instance=s.instance and m.repository_id=s.repository_id)
+            order by project,account,repository_id for update
+            """,r->{
+                indexMaterials(r.getString(1),r.getString(2),r.getLong(3),
+                    decode(r.getString(4),new TypeReference<List<Version>>(){}),
+                    decode(r.getString(5),new TypeReference<List<Review>>(){}));
+            },git.host));
+    }
+
     String encode(Object value) {
         try {return json.writeValueAsString(value);} catch(JsonProcessingException e){throw new IllegalStateException(e);}
     }
@@ -397,6 +413,7 @@ class RepositorySync {
                 data.db.update("""
                     update delivery_repository_sync set versions=?,reviews=? where project=? and account=? and instance=? and repository_id=?
                     """,encode(versions),encode(reviews),id,account,git.host,access.id());
+                indexMaterials(id,account,access.id(),versions,reviews);
                 return true;
             }));
         } catch(RuntimeException e) {
@@ -425,6 +442,38 @@ class RepositorySync {
             data.db.update("delete from delivery_repository_change where project=? and instance=? and repository_id=? and mr=? and revision=?",
                 change.project,git.host,change.repository,change.mr,change.revision);
         }
+    }
+    // Rebuild alongside the sync snapshot. Strict reads never load another MR's history.
+    private void indexMaterials(String project,String account,long repository,List<Version> versions,List<Review> reviews) {
+        data.db.update("delete from delivery_material where project=? and account=? and instance=? and repository_id=?",
+            project,account,git.host,repository);
+        record Key(int mr,String sha) {}
+        var files=new LinkedHashMap<Key,List<Version>>();
+        var approvals=new HashMap<Key,List<Review>>();
+        for(var v:versions) files.computeIfAbsent(new Key(v.mr(),v.sha()),k->new ArrayList<>()).add(v);
+        for(var r:reviews) approvals.computeIfAbsent(new Key(r.mr(),r.sha()),k->new ArrayList<>()).add(r);
+        data.db.batchUpdate("""
+            insert into delivery_material(project,account,instance,repository_id,mr,sha,versions,reviews)
+            values(?,?,?,?,?,?,?,?)
+            """,files.entrySet().stream().map(e->new Object[]{project,account,git.host,repository,e.getKey().mr(),
+                e.getKey().sha(),encode(e.getValue()),encode(approvals.getOrDefault(e.getKey(),List.of()))}).toList());
+    }
+    Stored material(String project,String account,Access source,ProjectEvidence.Merge selected) {
+        return data.db.query("""
+            select versions,reviews from delivery_material
+            where project=? and account=? and instance=? and repository_id=? and mr=? and sha=?
+            """,(r,i)->new Stored(decode(r.getString(1),new TypeReference<List<Version>>(){}),
+                decode(r.getString(2),new TypeReference<List<Review>>(){})),
+            project,account,git.host,source.id(),selected.mr(),selected.sha())
+            .stream().findFirst().orElse(new Stored(List.of(),List.of()));
+    }
+    List<Review> materialHooks(String project,Access source,ProjectEvidence.Merge selected) {
+        // Hook payloads are canonical, compact Review JSON. Also verify typed fields in ApprovalHistory.
+        return data.db.query("""
+            select payload from delivery_hook where project=? and (repository_id=? or (repository_id is null and ?))
+            and payload like ? and payload like ?
+            """,(r,i)->decode(r.getString(1),new TypeReference<Review>(){}),project,source.id(),source.primary(),
+            "%\"mr\":"+selected.mr()+",%","%\"sha\":\""+selected.sha()+"\"%");
     }
     record Stored(List<Version> versions,List<Review> reviews) {}
     Stored history(String id,String account,Access source) {
