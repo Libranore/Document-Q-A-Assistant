@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import type { Identity } from '@/transport/api'
@@ -7,11 +8,11 @@ import type { Entry, Turn } from './api'
 const channel = 'private-history-removed'
 export function useRemoval(onRemove: (ids: string[]) => void) {
   useLayoutEffect(() => {
-    const bus = new BroadcastChannel(channel)
+    const bus = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(channel)
     const local = (event: Event) => onRemove((event as CustomEvent<string[]>).detail)
-    bus.onmessage = event => onRemove(event.data)
+    if (bus) bus.onmessage = event => onRemove(event.data)
     window.addEventListener(channel, local)
-    return () => { bus.close(); window.removeEventListener(channel, local) }
+    return () => { bus?.close(); window.removeEventListener(channel, local) }
   }, [onRemove])
 }
 
@@ -40,19 +41,30 @@ export function personalSummary(turns: Turn[]) {
       if (event.type === 'scope') event.scope.forEach(m => versions.add(m.filename + ' V' + (m.version ?? 1)))
       if (event.type === 'complete') event.missing.forEach(gap => gaps.add(gap))
       if (event.type === 'conflict') gaps.add(event.item.item)
-      if (event.type === 'supported' && 'text' in event.item) facts.add(event.item.text)
+      if (event.type === 'supported') {
+        const quotes = 'sources' in event.item ? event.item.sources : [event.item]
+        for (const quote of quotes) facts.add(quote.text)
+      }
     }
   }
   return { decision: [...facts].join('；'), gaps: [...gaps].join('、'), versions: [...versions].join('、'),
     limits: '仅本人所选手册，继续提问前重新核对版本' }
 }
 
-type Summary = { decision: string; limits: string; versions: string; gaps: string }
+export type Summary = { decision: string; limits: string; versions: string; gaps: string }
 
-export function Privacy({ identity, project, id, summary }: {
-  identity: Identity; project?: string; id: string; summary?: Summary
+export function Privacy({ identity, project, id, summary, earlier }: {
+  identity: Identity; project?: string; id: string; summary?: Summary; earlier?: (signal: AbortSignal) => Promise<Summary[]>
 }) {
   const [expanded, expand] = useState(false)
+  const previous = useQuery({
+    queryKey: ['summary', identity.generation, identity.account, project, id],
+    enabled: expanded && !!earlier && !!summary, gcTime: 0, retry: false, refetchInterval: 5000,
+    queryFn: ({ signal }) => earlier!(signal),
+  })
+  const collect = (field: keyof Summary) => [...new Set([
+    ...earlier && !previous.isError ? previous.data ?? [] : [], summary,
+  ].map(turn => turn?.[field]).filter(Boolean))].join('；')
   const [busy, wait] = useState(false)
   const [error, fail] = useState(false)
   async function remove() {
@@ -65,10 +77,12 @@ export function Privacy({ identity, project, id, summary }: {
       })
       if (!response.ok && response.status !== 404) throw new Error()
       const ids = response.status === 200 ? await response.json() : [id]
-      const bus = new BroadcastChannel(channel)
-      bus.postMessage(ids)
-      bus.close()
       window.dispatchEvent(new CustomEvent(channel, { detail: ids }))
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bus = new BroadcastChannel(channel)
+        bus.postMessage(ids)
+        bus.close()
+      }
     } catch { fail(true) }
     finally { wait(false) }
   }
@@ -76,11 +90,12 @@ export function Privacy({ identity, project, id, summary }: {
     {summary && <details className="rounded-lg border p-3" onToggle={event => expand(event.currentTarget.open)}>
       <summary className="cursor-pointer font-medium">会话摘要</summary>
       {expanded && <><p className="my-2 text-muted">来源为本人可读问答，历史讨论不能证明交付。</p>
+      {earlier && previous.isError && <p>早先问答不可核实，仅显示当前一轮。</p>}
       <dl className="grid grid-cols-[auto_1fr] gap-2">
-        <dt>决定与依据</dt><dd>{summary.decision || '暂无可核实结论'}</dd>
-        <dt>限制</dt><dd>{summary.limits}</dd>
-        <dt>版本</dt><dd>{summary.versions || '暂无可读版本'}</dd>
-        <dt>未决项</dt><dd>{summary.gaps || '当前回答未列出'}</dd>
+        <dt>决定与依据</dt><dd>{collect('decision') || '暂无可核实结论'}</dd>
+        <dt>限制</dt><dd>{collect('limits')}</dd>
+        <dt>版本</dt><dd>{collect('versions') || '暂无可读版本'}</dd>
+        <dt>未决项</dt><dd>{collect('gaps') || '当前回答未列出'}</dd>
       </dl></>}
     </details>}
     <Dialog>
