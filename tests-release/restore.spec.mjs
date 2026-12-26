@@ -1,3 +1,4 @@
+import { fixturePolicy } from '../tests/model-policy.mjs'
 import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
@@ -24,7 +25,7 @@ function deployment(info) {
   const env={...process.env,COMPOSE_FILE:['compose.yaml','tests-release/compose.yaml'].join(delimiter),
     DRILL_LEGACY_VOLUME:prefix+'-legacy',DELIVERY_IMAGE:stable,DELIVERY_PORT:process.env.DRILL_PORT || '18928',
     DELIVERY_DB_PASSWORD:randomBytes(24).toString('hex'),DELIVERY_TOKEN_KEY:randomBytes(32).toString('base64'),
-    DELIVERY_GITLAB_URL:'http://127.0.0.1:18173',MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
+    DELIVERY_GITLAB_URL:'http://127.0.0.1:18173',...fixturePolicy, MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
     DELIVERY_OAUTH_CLIENT_ID:'fixture',DELIVERY_OAUTH_CLIENT_SECRET:'local-only',
     DELIVERY_OAUTH_REDIRECT_URI:'http://127.0.0.1:'+(process.env.DRILL_PORT || '18928')+'/api/gitlab/callback',
     WORKBENCH_ENABLED:'true',MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'};

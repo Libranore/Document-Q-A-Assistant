@@ -16,11 +16,12 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.MediaType;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.client.RestClient;
+import java.net.http.*;
+import java.net.URI;
+import java.time.Duration;
+import java.util.concurrent.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.springframework.http.HttpStatus.*;
@@ -57,23 +58,20 @@ class ManualQuestions {
     private final Conversations conversations;
     private final Manuals manuals;
     private final ObjectMapper json;
-    private final RestClient model;
-    private final String url;
+    private final ModelPolicy policy;
+    private final ModelTrace traces;
     private final String key;
-    private final String name;
+    private final HttpClient model = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NEVER).build();
 
-    ManualQuestions(Manuals manuals, Conversations conversations, ObjectMapper json, @Value("${manual.model.url:}") String url,
-                    @Value("${manual.model.key:}") String key, @Value("${manual.model.name:}") String name) {
+    ManualQuestions(Manuals manuals, Conversations conversations, ObjectMapper json, ModelPolicy policy,
+                    ModelTrace traces, @Value("${manual.model.key:}") String key) {
         this.manuals = manuals;
         this.conversations = conversations;
         this.json = json;
-        this.url = url;
+        this.policy = policy;
+        this.traces = traces;
         this.key = key;
-        this.name = name;
-        var transport = new SimpleClientHttpRequestFactory();
-        transport.setConnectTimeout(5000);
-        transport.setReadTimeout(45000);
-        this.model = RestClient.builder().requestFactory(transport).build();
     }
 
     @GetMapping("/conversations")
@@ -125,6 +123,7 @@ class ManualQuestions {
                 .collect(java.util.stream.Collectors.joining(" "));
         if (previousTopic.length() > 2000) previousTopic = previousTopic.substring(0, 2000);
         String retrievalContext = previousTopic + " " + String.join(" ", context.stream().map(Conversations.Turn::question).toList());
+        if(scope.size()>64) throw new ResponseStatusException(BAD_REQUEST,"请缩小范围至 64 本手册以内");
         var answerScope = new ArrayList<ScopeEntry>();
         var passages = new ArrayList<Evidence>();
         for (var manual : scope) {
@@ -136,20 +135,34 @@ class ManualQuestions {
                         excerpt.offset(), excerpt.heading(), excerpt.text()));
             }
         }
-        if (url.isBlank() || key.isBlank() || name.isBlank()) throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         var scopeEvent = Map.of("type", "scope", "scope", answerScope, "conversationId", conversation);
         UUID turn = conversations.begin(conversation, question, json.writeValueAsString(List.of(scopeEvent)));
         return output -> {
             var events = new AnswerEvents(output, conversation, turn, scopeEvent);
+            var trace = traces.begin("manual",turn.toString(),conversation.toString());
+            trace.stage("retrieved");
             try {
                 events.write(scopeEvent);
                 var stream = new ModelItems(events, passages);
-                askModel(question, passages, context, stream);
+                var payload = json.valueToTree(Map.of("question",question,"passages",passages,"history",context));
+                try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload)) {
+                    trace.call(lease,INSTRUCTIONS);
+                    askModel(lease.content,stream,trace);
+                }
                 if (!stream.done || stream.names.isEmpty()) throw new IOException("Incomplete model answer");
+                trace.stage("verified");
+                trace.finish("complete",!stream.missing.isEmpty(),events.references());
                 events.send(Map.of("type", "complete", "missing", stream.missing));
             } catch (Exception failure) {
-                org.slf4j.LoggerFactory.getLogger(ManualQuestions.class).warn("Question stream failed", failure);
-                events.send(Map.of("type", "error", "message", "查找未完成：模型服务暂时无法提供可核对的回答，请重试。"));
+                String reason = failure instanceof ModelPolicy.Denied ? failure.getMessage()
+                    : failure instanceof HttpTimeoutException ? "timeout" : "model-error";
+                try { trace.finish(reason,true,events.references()); }
+                finally {
+                    String message = failure instanceof ModelPolicy.Denied
+                            ? "外发许可或额度不足，已暂停模型调用。请直接查阅手册原文。"
+                            : "查找未完成：模型服务暂时无法提供可核对的回答，请重试。";
+                    events.send(Map.of("type","error","message",message));
+                }
             }
         };
     }
@@ -161,6 +174,9 @@ class ManualQuestions {
         AnswerEvents(OutputStream output, UUID conversation, UUID turn, Map<String, ?> scopeEvent) {
             saved.add(scopeEvent);
             this.output = output; this.conversation = conversation; this.turn = turn;
+        }
+        List<String> references() {
+            return json.valueToTree(saved).findValues("citation").stream().map(JsonNode::toString).toList();
         }
         void send(Map<String, ?> event) throws IOException {
             saved.add(event);
@@ -280,41 +296,61 @@ class ManualQuestions {
         throw new ResponseStatusException(BAD_GATEWAY);
     }
 
-    private void askModel(String question, List<Evidence> passages, List<Conversations.Turn> history, ModelItems items) throws JsonProcessingException {
-        var messages = List.of(Map.of("role", "system", "content", INSTRUCTIONS),
-                Map.of("role", "user", "content", json.writeValueAsString(Map.of("question", question, "passages", passages, "history", history))));
-        model.post().uri(url).headers(h -> h.setBearerAuth(key))
-                .contentType(MediaType.APPLICATION_JSON).body(Map.of("model", name, "messages", messages, "stream", true))
-                .exchange((request, response) -> {
-                    if (!response.getStatusCode().is2xxSuccessful()) throw new IOException("Model request failed");
-                    try (var reader = new BufferedReader(new InputStreamReader(response.getBody(), StandardCharsets.UTF_8))) {
-                        String line;
-                        var data = new StringBuilder();
-                        boolean finished = false;
-                        while ((line = reader.readLine()) != null) {
-                            if (line.startsWith("data:")) {
-                                data.append(line.substring(5).stripLeading()).append('\n');
-                                if (data.length() > 200000) throw new IOException("Model event too large");
-                            } else if (line.isEmpty() && !data.isEmpty()) {
-                                String event = data.toString().strip();
-                                data.setLength(0);
-                                if (event.equals("[DONE]")) {
-                                    items.accept(items.pending.toString());
-                                    if (!finished) throw new IOException("Model did not finish normally");
-                                    return null;
-                                }
-                                JsonNode choice = json.readTree(event).at("/choices/0");
-                                JsonNode content = choice.at("/delta/content");
-                                if (content.isTextual()) items.append(content.textValue());
-                                JsonNode reason = choice.path("finish_reason");
-                                if (!reason.isMissingNode() && !reason.isNull()) {
-                                    if (!reason.asText().equals("stop")) throw new IOException("Model output incomplete");
-                                    finished = true;
-                                }
-                            }
+    private void askModel(String message,ModelItems items,ModelTrace.Run trace) throws IOException,InterruptedException {
+        var messages = List.of(Map.of("role","system","content",INSTRUCTIONS),Map.of("role","user","content",message));
+        var body = json.writeValueAsBytes(Map.of("model",policy.model,"messages",messages,"stream",true,"max_tokens",policy.output));
+        var request = HttpRequest.newBuilder(URI.create(policy.url)).timeout(Duration.ofMillis(policy.timeout))
+            .header("Authorization","Bearer "+key).header("Content-Type","application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        long end = System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(policy.timeout);
+        var response = model.send(request,HttpResponse.BodyHandlers.ofInputStream());
+        var timer = Executors.newSingleThreadScheduledExecutor();
+        try (var input = response.body()) {
+            if(response.statusCode()/100!=2) throw new IOException("Model request failed");
+            timer.schedule(()->{try {input.close();} catch(IOException ignored) {}},end-System.nanoTime(),TimeUnit.NANOSECONDS);
+            // Bound the transport as well as decoded content, even for a single unterminated line.
+            var bounded = new java.io.FilterInputStream(input) {
+                private int remaining = policy.output*64+65536;
+                @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                    if(remaining<=0) throw new IOException("Model transport limit");
+                    int n=super.read(bytes,offset,Math.min(length,remaining));
+                    if(n>0) remaining-=n;
+                    return n;
+                }
+            };
+            try (var reader = new BufferedReader(new InputStreamReader(bounded, StandardCharsets.UTF_8))) {
+                String line;
+                var data = new StringBuilder();
+                boolean finished = false;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("data:")) {
+                        data.append(line.substring(5).stripLeading()).append('\n');
+                        if (data.length() > 200000) throw new IOException("Model event too large");
+                    } else if (line.isEmpty() && !data.isEmpty()) {
+                        String event = data.toString().strip();
+                        data.setLength(0);
+                        if (event.equals("[DONE]")) {
+                            items.accept(items.pending.toString());
+                            if (!finished) throw new IOException("Model did not finish normally");
+                            return;
                         }
-                        throw new IOException("Model stream interrupted");
+                        var packet = json.readTree(event);
+                        trace.usage(packet.at("/usage/total_tokens").asLong(-1));
+                        JsonNode choice = packet.at("/choices/0");
+                        JsonNode content = choice.at("/delta/content");
+                        if (content.isTextual()) items.append(content.textValue());
+                        JsonNode reason = choice.path("finish_reason");
+                        if (!reason.isMissingNode() && !reason.isNull()) {
+                            if (!reason.asText().equals("stop")) throw new IOException("Model output incomplete");
+                            finished = true;
+                        }
                     }
-                });
+                }
+                throw new IOException("Model stream interrupted");
+            }
+        } catch(IOException failure) {
+            if(System.nanoTime()>=end) throw new HttpTimeoutException("Model timeout");
+            throw failure;
+        } finally {timer.shutdownNow();}
     }
 }
