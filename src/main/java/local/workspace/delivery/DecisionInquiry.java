@@ -67,7 +67,7 @@ class DecisionInquiry {
         private final long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(150);
         private ScheduledFuture<?> activeCall;
 
-        void grant(BufferedWriter writer,JsonNode call,String project,String kind,ModelTrace.Run trace,
+        void grant(BufferedWriter writer,JsonNode call,String project,String account,String kind,ModelTrace.Run trace,
                    Runnable charge) throws IOException {
             int attempt=call.required("attempt").asInt();
             String instruction=call.required("instruction").asText();
@@ -75,7 +75,7 @@ class DecisionInquiry {
             if(lease!=null || ++calls>(delivery?4:2) || attempt<0 || attempt>1) throw new IOException("Model budget");
             while(true) {
                 try {
-                    lease=policy.authorize(project,kind,instruction,call.required("input"));
+                    lease=policy.authorize(project,kind,instruction,call.required("input"),account,Set.of(project));
                     break;
                 } catch(ModelPolicy.Denied denied) {
                     if(trace!=null) trace.stage(denied.getMessage());
@@ -123,7 +123,7 @@ class DecisionInquiry {
         }
     }
     record Judgement(Map<String,TaskInvestigation.Finding> findings,Map<String,List<String>> acceptance) {}
-    Judgement investigateDelivery(String project,List<String> requirements,List<TaskInvestigation.Change> changes,
+    Judgement investigateDelivery(String project,String account,List<String> requirements,List<TaskInvestigation.Change> changes,
                                   List<String> scenarios,List<Map<String,String>> tests,Map<String,String> target,Map<String,TaskInvestigation.Finding> prior) {
         try(var worker=new Worker()) {
             var process=worker.process;
@@ -136,7 +136,7 @@ class DecisionInquiry {
                     if(!run.equals(message.path("runId").asText())) throw new IOException("Run mismatch");
                     String event=message.path("event").asText();
                     if("model-call".equals(event)) {
-                        worker.grant(writer,message,project,"code",null,
+                        worker.grant(writer,message,project,account,"code",null,
                             ()->DeliveryRuns.event("model","start",0,message.path("attempt").asInt()+1,-1));
                     }
                     if("step".equals(event)) {
@@ -211,7 +211,7 @@ class DecisionInquiry {
         if (process != null) process.destroyForcibly();
     }
 
-    String investigate(String project,String lease,ModelTrace.Run trace,java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
+    String investigate(String project,String account,String lease,ModelTrace.Run trace,java.util.function.Supplier<Map<String,Object>> claim,Runnable renew,
                        java.util.function.IntConsumer charge,java.util.function.Function<ToolStep,Map<String,Object>> step) {
         try(var worker=new Worker()) {
             var process=worker.process;
@@ -230,7 +230,7 @@ class DecisionInquiry {
                         var call=messages.take();
                         if(call.isNull()) break;
                         if("model-call".equals(call.path("event").asText())) {
-                            worker.grant(writer,call,project,"question",trace,()->charge.accept(call.required("attempt").asInt()));
+                            worker.grant(writer,call,project,account,"question",trace,()->charge.accept(call.required("attempt").asInt()));
                             continue;
                         }
                         if("step".equals(call.path("event").asText())) {
@@ -290,7 +290,7 @@ class DecisionInquiry {
                         continue;
                     }
                     if ("model-call".equals(message.path("event").asText())) {
-                        try { active.grant(writer,message,"payment-replay","question",null,()->{}); }
+                        try { active.grant(writer,message,"payment-replay",member,"question",null,()->{}); }
                         catch(WorkerStop stop) {return interrupted(question,snapshot,trace,"quota-unavailable");}
                         continue;
                     }

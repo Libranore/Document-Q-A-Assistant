@@ -60,7 +60,11 @@ class BriefRunner {
         try {
             long now=System.currentTimeMillis();
             // A timed-out external call could have been billed. Never silently submit it again.
-            data.db.update("update brief_job set state='failed' where state='running' and lease_until<=?",now);
+            data.db.update("""
+                update brief_job set state=case when state='running' then 'uncertain'
+                    when attempts>=5 then 'failed' else 'ready' end, execution_id=null,lease_until=0
+                where state in ('claimed','running') and lease_until<=? and not cancelled
+                """,now);
             var claims=data.db.query("""
                 select job_id,account,period,attempts from brief_job
                 where state in ('ready','waiting') and retry_at<=? and not cancelled order by requested_at limit 1
@@ -69,7 +73,7 @@ class BriefRunner {
             if(claims.isEmpty()) return;
             var claim=claims.get(0);
             if(data.db.update("""
-                update brief_job set state='running',execution_id=?,lease_until=?,attempts=attempts+1
+                update brief_job set state='claimed',execution_id=?,lease_until=?,attempts=attempts+1
                 where job_id=? and state in ('ready','waiting') and retry_at<=? and not cancelled
                 """,claim.execution,now+60000,claim.id,now)==1) analyze(claim);
         } catch(Exception failure) {
@@ -81,6 +85,11 @@ class BriefRunner {
         var trace=traces.begin("brief",claim.id,claim.id);
         String state="failed",outcome="failed",text=null;
         long retryAt=0;
+        boolean sent=false;
+        var renewal=timer.scheduleWithFixedDelay(()->{
+            try { jobs.renew(claim); }
+            catch(RuntimeException e) { log.warn("Brief renewal failed job={}",claim.id()); }
+        },15,15,TimeUnit.SECONDS);
         try {
             var facts=jobs.current(claim);
             if(facts==null) {
@@ -88,9 +97,10 @@ class BriefRunner {
             } else {
                 trace.stage("scope");
                 var input=json.valueToTree(Map.of("open",facts.open(),"changes",facts.changes(),"window",claim.window));
-                try(var lease=policy.authorize("personal","brief",PROMPT,input)) {
-                    if(jobs.current(claim)==null) outcome=state="stale";
+                try(var lease=policy.authorize("personal","brief",PROMPT,input,claim.account(),facts.projects())) {
+                    if(jobs.current(claim)==null || !jobs.startCall(claim)) outcome=state="stale";
                     else {
+                        sent=true;
                         text=invoke(lease,trace);
                         outcome=state="complete";
                     }
@@ -107,7 +117,10 @@ class BriefRunner {
             outcome="interrupted";
         } catch(Exception failure) {
             outcome=failure instanceof HttpTimeoutException?"timeout":"unavailable";
+        } finally {
+            renewal.cancel(false);
         }
+        if(sent && !"complete".equals(state)) state="uncertain";
         try {
             if(!jobs.publish(claim,state,text,retryAt)) outcome="stale";
         } finally {

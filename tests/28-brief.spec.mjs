@@ -198,3 +198,174 @@ test('真实 RocketMQ 离线不执行，恢复补投，按组去重并复用本�
   expect(db.sql("select count(*) from brief_received where consumer_group='BriefTestConsumer'")).toMatch(/\n2\r?\n/)
   expect(db.sql("select count(*) from brief_job where state='stale' and result_text is null")).toMatch(/\n1\r?\n/)
 })
+
+test('恢复边界：仅本人可取消，已取消的消息不能再次执行', async ({ playwright }, info) => {
+  test.setTimeout(65000)
+  const db = database(info)
+  const api = await playwright.request.newContext({ baseURL })
+  const other = await playwright.request.newContext({ baseURL })
+  const app = db.start()
+  try {
+    await register(api, login())
+    await register(other, login())
+    const data = await scope(api)
+    const refresh = async () => (await api.post(root + '/refresh', { data })).json()
+    const { jobId } = await refresh()
+    const path = root + '/' + jobId
+    expect((await other.post(path + '/cancel')).status()).toBe(404)
+    expect((await api.post(path + '/cancel')).status()).toBe(200)
+    expect(await (await api.get(path)).json()).toMatchObject({ state: 'cancelled', result: null })
+    expect((await refresh()).jobId).not.toBe(jobId)
+  } finally {
+    await stop(app)
+    await api.dispose()
+    await other.dispose()
+  }
+})
+
+test('隔离队列恢复：已确认后崩溃，超期领取可恢复，已外发不明不能重复计费', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要本地 RocketMQ')
+  test.setTimeout(180000)
+  const db = database(info)
+  const api = await playwright.request.newContext({ baseURL })
+  const redis = startRedis(redisPort)
+  const user = login()
+  let calls = 0
+  const provider = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk
+    calls++
+    res.end(JSON.stringify({ choices: [{ message: { content: '已恢复' } }], usage: { total_tokens: 9 } }))
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const url = 'http://127.0.0.1:' + provider.address().port + '/brief'
+  const settings = { MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|brief|1',
+    BRIEF_GROUP: 'BriefTestConsumer', BRIEF_TOPIC: 'BriefTest', MANUAL_MODEL_TIMEOUT: '5000' }
+  let app = db.start(settings), queue
+  try {
+    await register(api, user)
+    const refresh = async window => (await api.post(root + '/refresh', { data: await scope(api, window) })).json()
+    const safe = await refresh('today')
+    const unknown = await refresh('week')
+    const status = async job => (await api.get(root + '/' + job.jobId)).json()
+    await stop(app)
+    // Restore two durable cut points after activation commit. Only one call crossed the external boundary.
+    db.sql(`insert into brief_received select 'BriefTestConsumer',event_id,1 from brief_outbox;
+      update brief_outbox set sent_at=1;
+      update brief_job set state=case when period='today' then 'claimed' else 'running' end,
+        lease_until=1,attempts=1,execution_id='expired'`)
+    queue = broker(info)
+    await expect.poll(() => readFileSync(info.outputPath('broker.log'), 'utf8'), { timeout: 22000 }).toContain('RocketMQ ready')
+    app = db.start({ ...settings, BRIEF_NAMESRV: namesrv })
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(), { timeout: 35000 }).toBe(200)
+    expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+    await expect.poll(async () => (await status(unknown)).state, { timeout: 10000 }).toBe('uncertain')
+    await expect.poll(async () => (await status(safe)).state, { timeout: 14000 }).toBe('complete')
+    expect((await status(safe)).result).toBe('已恢复')
+    expect(calls).toBe(1)
+  } finally {
+    await stop(app)
+    if (queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+  }
+})
+
+test('容量与补投：发送未标记与消费未确认重投仅执行一次，用户限额和 Redis 故障均持久等待', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要隔离的 RocketMQ')
+  test.setTimeout(200000)
+  const db = database(info)
+  const redis = startRedis(redisPort)
+  const api = await playwright.request.newContext({ baseURL })
+  const second = await playwright.request.newContext({ baseURL })
+  const user = login()
+  let calls = 0
+  const provider = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk
+    calls++
+    res.end(JSON.stringify({ choices: [{ message: { content: '核验完成' } }], usage: { total_tokens: 10 } }))
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const url = 'http://127.0.0.1:' + provider.address().port + '/brief'
+  const settings = { MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|brief|1',
+    BRIEF_GROUP: 'BriefTestConsumer', BRIEF_TOPIC: 'BriefTest', MANUAL_MODEL_TIMEOUT: '5000',
+    DELIVERY_MODEL_USER_LIMIT: '1', DELIVERY_MODEL_WINDOW_MS: '160000', DELIVERY_MODEL_LIMIT: '8' }
+  let app = db.start(settings), queue
+  try {
+    await register(api, user)
+    await stop(app)
+    db.sql('alter table brief_outbox add constraint lost_marker check (sent_at is null)')
+    queue = broker(info)
+    const ready = () => readFileSync(info.outputPath('broker.log'), 'utf8')
+    await expect.poll(ready, { timeout: 22000 }).toContain('RocketMQ ready')
+    const restart = async () => {
+      app = db.start({ ...settings, BRIEF_NAMESRV: namesrv })
+      await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(), { timeout: 35000 }).toBe(200)
+      expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+    }
+    await restart()
+    const refresh = async (client, window) => {
+      const response = await client.post(root + '/refresh', { data: await scope(client, window) })
+      expect(response.status()).toBe(202)
+      const { jobId } = await response.json()
+      return async () => (await (await client.get(root + '/' + jobId)).json()).state
+    }
+    const first = await refresh(api, 'today')
+    await expect.poll(first, { timeout: 38000 }).toBe('complete')
+    await stop(app)
+    expect(db.sql('select count(*) from brief_outbox where sent_at is null')).toMatch(/\n1\r?\n/)
+    db.sql('alter table brief_outbox drop constraint lost_marker')
+    await restart()
+    queue.stdin.write('D')
+    await expect.poll(ready, { timeout: 35000 }).toContain('Duplicate acknowledged')
+    expect(await first()).toBe('complete')
+    const next = await refresh(api, 'week')
+    await expect.poll(next, { timeout: 18000 }).toBe('waiting')
+    expect(calls).toBe(1)
+    await register(second, login())
+    await expect.poll(await refresh(second, 'today'), { timeout: 15000 }).toBe('complete')
+    await stop(redis)
+    await expect.poll(await refresh(second, 'week'), { timeout: 15000 }).toBe('waiting')
+    expect(calls).toBe(2)
+  } finally {
+    await stop(app)
+    if (queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+    await second.dispose()
+  }
+  expect(db.sql('select count(*) from brief_received')).toMatch(/\n4\r?\n/)
+  expect(db.sql('select count(*) from brief_outbox where sent_at is null')).toMatch(/\n0\r?\n/)
+})
+
+test('到达投递上限的旧租约进入死信，可按作业与事件定位，重试采用新代次', async ({ playwright }, info) => {
+  test.setTimeout(75000)
+  const db = database(info)
+  const api = await playwright.request.newContext({ baseURL })
+  const user = login()
+  let app = db.start()
+  try {
+    await register(api, user)
+    const data = await scope(api)
+    const refresh = async () => (await api.post(root + '/refresh', { data })).json()
+    const { jobId } = await refresh()
+    await stop(app)
+    db.sql("update brief_outbox set attempts=8,lease_id='stopped',lease_until=1")
+    app = db.start({ BRIEF_NAMESRV: namesrv })
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(), { timeout: 30000 }).toBe(200)
+    expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+    const status = async () => (await api.get(root + '/' + jobId)).json()
+    await expect.poll(async () => (await status()).state, { timeout: 8000 }).toBe('dead')
+    expect((await refresh()).jobId).not.toBe(jobId)
+    expect((await status()).state).toBe('stale')
+  } finally {
+    await stop(app)
+    await api.dispose()
+  }
+  expect(db.sql("select count(*) from brief_outbox where attempts=8 and event_id is not null and job_id=trace_id")).toMatch(/\n1\r?\n/)
+})

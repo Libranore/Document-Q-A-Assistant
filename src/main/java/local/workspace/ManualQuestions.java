@@ -59,14 +59,16 @@ class ManualQuestions {
     private final Conversations conversations;
     private final Manuals manuals;
     private final ObjectMapper json;
+    private final PersonalScope personal;
     private final ModelPolicy policy;
     private final ModelTrace traces;
     private final String key;
     private final HttpClient model = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
-    ManualQuestions(Manuals manuals, Conversations conversations, ObjectMapper json, ModelPolicy policy,
+    ManualQuestions(PersonalScope personal,Manuals manuals, Conversations conversations, ObjectMapper json, ModelPolicy policy,
                     ModelTrace traces, @Value("${manual.model.key:}") String key) {
+        this.personal=personal;
         this.manuals = manuals;
         this.conversations = conversations;
         this.json = json;
@@ -169,6 +171,7 @@ class ManualQuestions {
                 "turnId", turn, "sequence", 0);
         conversations.begin(conversation, turn, question, json.writeValueAsString(List.of(scopeEvent)),
                 input.retryOf() == null ? input.afterTurn() : input.retryOf());
+        String account=personal.owner();
         return output -> {
             var events = new AnswerEvents(output, conversation, turn, scopeEvent);
             var trace = traces.begin("manual",turn.toString(),conversation.toString());
@@ -178,7 +181,7 @@ class ManualQuestions {
                 events.write(scopeEvent);
                 var stream = new ModelItems(events, passages);
                 var payload = json.valueToTree(Map.of("question",question,"passages",passages,"history",context));
-                try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload)) {
+                try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload,account,java.util.Set.of())) {
                     events.checkRunning();
                     trace.call(lease,INSTRUCTIONS);
                     askModel(lease.content,stream,trace);

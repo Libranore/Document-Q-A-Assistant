@@ -78,6 +78,9 @@ class BriefQueue {
                     for(var message:messages) receive(message.getBody());
                     return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
                 } catch(Exception failure) {
+                    for(var message:messages)
+                        log.warn("Brief redelivery group={} key={} msg={} attempt={} reason={}",group,
+                            message.getKeys(),message.getMsgId(),message.getReconsumeTimes(),failure.getClass().getSimpleName());
                     return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 }
             });
@@ -98,10 +101,17 @@ class BriefQueue {
 
     private void dispatch() {
         try {
-            connect();
             long now=System.currentTimeMillis();
+            // A missing activation after broker retries must not leave the current target pending forever.
+            data.db.update("""
+                update brief_job set state='dead' where state='pending' and not cancelled and exists (
+                    select 1 from brief_outbox o where o.job_id=brief_job.job_id and
+                    ((o.sent_at is null and o.attempts>=8 and o.lease_until<=?) or o.sent_at<=?))
+                """,now,now-TimeUnit.MINUTES.toMillis(10));
+            connect();
             var pending=data.db.queryForList("""
-                select event_id from brief_outbox where sent_at is null and retry_at<=? and lease_until<=?
+                select event_id from brief_outbox o where sent_at is null and attempts<8 and retry_at<=? and lease_until<=?
+                and exists (select 1 from brief_job j where j.job_id=o.job_id and not j.cancelled)
                 order by occurred_at limit 4
                 """,String.class,now,now);
             for(String id:pending) send(id);
@@ -115,7 +125,7 @@ class BriefQueue {
         long now=System.currentTimeMillis();
         if(data.db.update("""
             update brief_outbox set lease_id=?,lease_until=?,attempts=attempts+1
-            where event_id=? and sent_at is null and retry_at<=? and lease_until<=?
+            where event_id=? and sent_at is null and attempts<8 and retry_at<=? and lease_until<=?
             """,lease,now+10000,id,now,now)!=1) return;
         var event=event(id);
         boolean sent=false;
