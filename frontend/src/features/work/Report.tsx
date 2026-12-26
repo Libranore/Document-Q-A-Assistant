@@ -1,3 +1,4 @@
+import { AssistantFrame } from '@/features/history/Assistant'
 import { useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, FileText, RefreshCw } from 'lucide-react'
@@ -215,6 +216,7 @@ export function Report(scope: Scope) {
     }}>
       <DialogTrigger asChild><Button className="mt-5 mr-2"><FileText size={16} />查看完整报告</Button></DialogTrigger>
       <DialogContent className="inset-0 h-dvh max-h-dvh w-full">
+        <AssistantFrame detail>
         <div className="mx-auto max-w-4xl px-4 pb-12 sm:px-8">
           <header className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b bg-background py-3 pr-10">
             <DialogClose asChild><Button variant="ghost"><ArrowLeft size={16} />返回摘要</Button></DialogClose>
@@ -227,6 +229,7 @@ export function Report(scope: Scope) {
           {invalid && <p className="my-5" role="alert">报告或可见范围已变化，请刷新并重新核对。</p>}
           {!invalid && command.data && <Document report={command.data.report} read={() => open(command.data?.report)} complete={() => open(command.data?.report, true)} />}
         </div>
+        </AssistantFrame>
       </DialogContent>
     </Dialog>
   )

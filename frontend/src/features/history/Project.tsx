@@ -14,6 +14,10 @@ type Chat = Entry & {
   deliverySources?: { url: string; quote: string; digest: string }[]
 }
 type Listing = { repositories: { id: number; path: string }[]; partial: boolean }
+type QuestionBody = {
+  question: string; conversationId: string | null; asOf: string
+  scope: { repositoryId: number | null; branch: string; business: string; mr: number | null; issue: number | null } | null
+}
 type Result = { id: string | null; candidates?: { repositoryId: number }[] }
 
 async function request({ identity, project }: Props, path: string, signal: AbortSignal, data?: unknown) {
@@ -27,11 +31,17 @@ async function request({ identity, project }: Props, path: string, signal: Abort
   return response
 }
 
-function useRead<T>(props: Props, path?: string) {
+function active(chat?: Chat) {
+  return chat?.run?.status === 'running' || chat?.run?.status === 'waiting'
+}
+
+function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean) {
   const { identity, project } = props
   const query = useQuery<T>({
     queryKey: ['project-history', identity.account, identity.generation, project.id, path],
-    enabled: !!path, gcTime: 0, retry: false, refetchInterval: 5000,
+    enabled: !!path, gcTime: 0, retry: false,
+    // History and finished answers are re-authorized periodically. Running chats use the subscription below.
+    refetchInterval: query => query.state.data && live?.(query.state.data) ? false : 5000,
     queryFn: async ({ signal }) => (await request(props, path!, signal)).json(),
   })
   return { ...query, data: query.isError ? undefined : query.data }
@@ -47,11 +57,14 @@ function Workspace(props: Props) {
   const history = useRead<Entry[]>(props, '/conversations?history=true')
   const listing = useRead<Listing>(props, '/repositories')
   const [selected, select] = useState<string>()
-  const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected))
+  const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected), active)
   const [repository, setRepository] = useState('')
   const [choices, setChoices] = useState<number[]>([])
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
+  const [queued, queue] = useState<{ after: string; status: 'complete' | 'stopped'; body: QuestionBody }>()
+  const [connection, setConnection] = useState<'live' | 'polling' | 'lost'>('live')
+  const [subscription, restart] = useState(0)
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
 
@@ -61,19 +74,37 @@ function Workspace(props: Props) {
   const candidates = sources.filter(repo => choices.includes(repo.id))
   const current = chat.data
   const run = current?.run
-  const busy = run?.status === 'running' || run?.status === 'waiting'
-  const version = busy ? [run.status, run.completed.length, run.calls].join('-') : undefined
+  const busy = active(current)
+  const version = busy && run ? [run.status, run.completed.length, run.calls].join('-') : undefined
   const { identity, project } = props
   const refresh = chat.refetch
   useEffect(() => {
-    if (!selected || !version) return
+    setConnection('live')
+    if (!selected || !busy || !version) return
     const controller = new AbortController()
+    const { signal } = controller
     const path = '/conversations/' + encodeURIComponent(selected) + '/events'
-    // The stream carries progress only. Reopen answers under current permissions, including after disconnects.
-    const reload = () => { if (!controller.signal.aborted) void refresh() }
-    void waitForChange({ identity, project }, path, version, controller.signal).then(reload, reload)
-    return () => controller.abort()
-  }, [selected, version, identity, project, refresh])
+    let timer: number | undefined
+    async function reconcile() {
+      if (signal.aborted) return false
+      const result = await refresh({ cancelRefetch: false })
+      return !signal.aborted && !result.isError && active(result.data)
+    }
+    async function watch(first: string) {
+      try {
+        await watchProgress({ identity, project }, path, first, signal, reconcile)
+      } catch { /* A disconnect is never a request to restart the investigation. */ }
+      if (signal.aborted || !await reconcile()) return
+      setConnection('polling')
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise<void>(resolve => { timer = window.setTimeout(resolve, Math.min(5000, 1000 * 2 ** attempt)) })
+        if (!await reconcile()) return
+      }
+      if (!signal.aborted) setConnection('lost')
+    }
+    void watch(version)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [selected, busy, identity.generation, identity.account, project.id, refresh, subscription])
 
   async function submit(path: string, body: object, onResult: (result: Result) => void) {
     if (pending.current) return
@@ -102,26 +133,63 @@ function Workspace(props: Props) {
   }
 
   function open(id?: string) {
+    queue(undefined)
     setChoices([])
     setRepository('')
     setError('')
     select(id)
   }
 
-  function send(form: HTMLFormElement, repositoryId?: number) {
-    if (pending.current || unavailable || !form.reportValidity()) return
+  function send(form: HTMLFormElement, repositoryId?: number, action: 'send' | 'queue' | 'regenerate' = 'send') {
+    if (pending.current || queued || unavailable || (busy && action === 'send')) return
+    if (action !== 'regenerate' && !form.reportValidity()) return
+    if (action === 'regenerate' && !form.checkValidity() && form.querySelector('textarea')?.value) return
     const data = new FormData(form)
     const field = (key: string) => String(data.get(key) ?? '').trim()
-    if (!field('question')) return
+    const question = field('question') || (action === 'regenerate' ? current?.question : '')
+    if (!question || question === '所选资料不可读') return
     const scope = {
       repositoryId: repositoryId ?? (field('repository') ? Number(field('repository')) : null),
       branch: field('branch'), business: field('business'),
       mr: Number(field('mr')) || null, issue: Number(field('issue')) || null,
     }
     const body = {
-      question: field('question'), conversationId: selected ?? null, asOf: field('asOf'),
+      question, conversationId: selected ?? null, asOf: field('asOf'),
       scope: Object.values(scope).some(value => value !== '' && value !== null) ? scope : null,
     }
+    if (busy && selected) {
+      if (action === 'queue') queue({ after: selected, status: 'complete', body })
+      else stop(body)
+      return
+    }
+    ask(body)
+  }
+
+  function stop(next?: QuestionBody) {
+    if (!selected) return
+    void submit('/conversations/' + encodeURIComponent(selected) + '/stop', {}, () => {
+      queue(next ? { after: selected, status: 'stopped', body: next } : undefined)
+      void refresh()
+    })
+  }
+
+  function retry() {
+    if (!selected) return
+    void submit('/conversations/' + encodeURIComponent(selected) + '/retry', {}, result => {
+      if (result.id) open(result.id)
+      void history.refetch()
+    })
+  }
+
+  useEffect(() => {
+    if (!queued || busy || sending || chat.isPending || listing.isPending) return
+    queue(undefined)
+    if (selected === queued.after && run?.status === queued.status && !unavailable && current?.question !== '所选资料不可读')
+      ask(queued.body)
+    else setError('上轮状态或范围发生变化，排队问题未发送。请重新核对。')
+  }, [queued, busy, sending, chat.isPending, listing.isPending, selected, run?.status, unavailable, current])
+
+  function ask(body: QuestionBody) {
     void submit('/questions?background=true', body, result => {
       if (result.candidates?.length) {
         setChoices(result.candidates.map(r => r.repositoryId))
@@ -136,7 +204,7 @@ function Workspace(props: Props) {
   return (
     <div className="grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]">
       <section aria-label="项目问答历史" className="min-w-0">
-        <Button variant="outline" className="mb-5 w-full" disabled={sending || !selected} onClick={() => open()}>
+        <Button variant="outline" className="mb-5 w-full" disabled={sending || !!queued || !selected} onClick={() => open()}>
           <Plus size={16} />新对话
         </Button>
         <h2 className="mb-3 flex items-center gap-2 font-semibold"><History size={16} />项目问答历史</h2>
@@ -144,7 +212,7 @@ function Workspace(props: Props) {
           : history.isError ? <p role="alert">暂时无法读取历史。</p>
           : !entries.length && <p className="text-muted">暂无历史问题。</p>}
         <div className="grid max-h-48 gap-1 overflow-auto lg:max-h-[60vh]">
-          {entries.map(item => <Button key={item.id} variant="ghost" disabled={sending}
+          {entries.map(item => <Button key={item.id} variant="ghost" disabled={sending || !!queued}
             aria-current={item.id === selected} className="min-w-0 justify-start text-left aria-current:bg-tint aria-current:text-link"
             onClick={() => open(item.id)}>
             <span className="truncate">{item.question}</span>
@@ -158,14 +226,20 @@ function Workspace(props: Props) {
         {current && (
           <article aria-label="当前会话" aria-live="polite" className="space-y-3 rounded-xl border p-4">
             <h2 className="font-semibold">{current.question}</h2>
-            <p className="text-sm text-muted">{current.scope}</p>
+            <p className="text-sm text-muted">本轮范围 · <span>{current.scope}</span></p>
             <p className="whitespace-pre-wrap leading-7">{current.answer}</p>
             {run && run.status !== 'complete' && (
               <div role="status" className="space-y-2 rounded-lg bg-sidebar p-3 text-sm">
-                <strong>{run.status === 'paused' ? '已暂停' : run.status === 'waiting' ? '等待处理' : '正在查证'}</strong>
+                <strong>{run.status === 'stopped' ? '已停止' : run.status === 'paused' ? '已暂停' : run.status === 'waiting' ? '等待处理' : '正在查证'}</strong>
                 <p>{run.completed.join(' · ')}</p>
                 {run.reason && <p>{run.reason}</p>}
                 {run.pending && <p>待查事项 · {run.pending}</p>}
+                {busy && connection === 'polling' && <p>进度连接中断，正在定时核对状态。</p>}
+                {busy && connection === 'lost' && <p>已暂停自动核对。
+                  <Button variant="link" onClick={() => { void refresh(); restart(n => n + 1) }}>重新连接</Button></p>}
+                {busy && <Button variant="outline" disabled={sending} onClick={() => stop()}>停止回答</Button>}
+                {run.status === 'stopped' && <Button disabled={sending || !!queued || current.question === '所选资料不可读'}
+                  onClick={retry}>按原范围重试</Button>}
                 {run.status === 'paused' && <Button disabled={sending} onClick={resume}>继续</Button>}
               </div>
             )}
@@ -179,16 +253,18 @@ function Workspace(props: Props) {
                   : source.quote}
               </p>
             ))}
-            {current.previousId && <Button variant="link" disabled={sending}
+            {current.previousId && <Button variant="link" disabled={sending || !!queued}
               onClick={() => open(current.previousId)}>查看上一轮</Button>}
           </article>
         )}
         {error && <p role="alert">{error}</p>}
-        {(!selected || current && (!run || run.status === 'complete') && !current.scope.startsWith('交付任务') && !current.deliverySources?.length) && (
+        {queued && <p role="status">已排队，当前轮次结束后发送。
+          <Button variant="link" onClick={() => queue(undefined)}>取消排队</Button></p>}
+        {(!selected || current && run?.status !== 'paused' && !current.scope.startsWith('交付任务') && !current.deliverySources?.length) && (
           <form key={selected ?? 'new'} className="rounded-xl border bg-background p-4"
             onChange={() => setChoices([])}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>
-            <fieldset disabled={sending} className="min-w-0 space-y-3">
+            <fieldset disabled={sending || !!queued} className="min-w-0 space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label>问答仓库
                   <select name="repository" value={repository} onChange={e => setRepository(e.target.value)}
@@ -225,9 +301,19 @@ function Workspace(props: Props) {
                       onClick={event => void send(event.currentTarget.form!, repo.id)}>{repo.path}</Button>)}
                 </div>
               )}
-              <Button disabled={unavailable || !!choices.length} type="submit">
-                <Send size={16} />{sending ? '正在提交…' : '发送问题'}
-              </Button>
+              {busy && <p className="text-sm text-muted">可先留草稿，离开不会停止本轮。排队期间请保留此会话。</p>}
+              <div className="flex flex-wrap gap-2">
+                {busy ? <Button type="button" disabled={unavailable}
+                  onClick={e => send(e.currentTarget.form!, undefined, 'queue')}>排队发送</Button>
+                  : <Button disabled={unavailable || !!choices.length} type="submit">
+                    <Send size={16} />{sending ? '正在提交…' : '发送问题'}
+                  </Button>}
+                {current && <Button type="button" variant="outline"
+                  disabled={unavailable || !!choices.length || current.question === '所选资料不可读'}
+                  onClick={e => send(e.currentTarget.form!, undefined, 'regenerate')}>
+                  {busy ? '停止并重新生成' : '按当前条件重新生成'}
+                </Button>}
+              </div>
             </fieldset>
           </form>
         )}
@@ -307,8 +393,9 @@ function ReadSource(props: Props & { path: string }) {
   )
 }
 
-// Fetch permits the session generation header, unlike EventSource. A periodic check also covers lost updates.
-async function waitForChange(props: Props, path: string, version: string, signal: AbortSignal) {
+// The stream is a hint only. Read progress and answers from the session-protected conversation.
+async function watchProgress(props: Props, path: string, version: string, signal: AbortSignal, refresh: () => Promise<boolean>) {
+  const seen = new Set([version])
   const response = await request(props, path, signal)
   const reader = response.body?.getReader()
   if (!reader) return
@@ -323,7 +410,10 @@ async function waitForChange(props: Props, path: string, version: string, signal
       buffer = events.pop()!
       for (const event of events) {
         const id = event.match(/^id: *([^\r\n]+)/m)?.[1]
-        if (id && id !== version && /^event: *progress$/m.test(event)) return
+        if (id && !seen.has(id) && /^event: *progress$/m.test(event)) {
+          seen.add(id)
+          if (!await refresh()) return
+        }
       }
     }
   } finally {
