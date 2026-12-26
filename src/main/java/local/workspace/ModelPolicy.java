@@ -176,7 +176,7 @@ public final class ModelPolicy {
             String group=switch(kind) {case "brief" -> "background";case "document" -> "documents";default -> "interactive";};
             lane="delivery:model:slots:"+group;
             int ceiling=switch(group) { case "background" -> background; case "documents" -> documents; default -> concurrency; };
-            if(!group.equals("interactive")) ceiling=Math.min(ceiling,Math.max(1,concurrency-1));
+            int global=group.equals("interactive")?concurrency:concurrency-1;
             var keys=new ArrayList<>(List.of(bucket+":budget","delivery:model:inflight",lane,
                 "delivery:model:user:"+digest(account)));
             for(String project:projects) keys.add("delivery:model:project:"+digest(project));
@@ -185,7 +185,7 @@ public final class ModelPolicy {
             long result;
             try(var client=new Jedis(redis,400,400)) {
                 result=(Long)client.eval(RESERVE,keys,
-                    List.of(""+limit,""+window,""+concurrency,""+reserve,""+spend,""+(timeout+5000),slot,""+ceiling,""+userLimit,""+projectSpend));
+                    List.of(""+limit,""+window,""+global,""+reserve,""+spend,""+(timeout+5000),slot,""+ceiling,""+userLimit,""+projectSpend));
             } catch(RuntimeException failure) {throw deny("quota-unavailable");}
             if(result==-2) throw deny("busy");
             if(result!=0) throw new Denied("quota-wait",result);

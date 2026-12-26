@@ -33,6 +33,7 @@ class BriefRunner {
     private final ObjectMapper json;
     private final String key;
     private final ScheduledExecutorService worker=Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService renewals=Executors.newSingleThreadScheduledExecutor();
     private final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
     private final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
         .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -52,6 +53,7 @@ class BriefRunner {
     }
     @PreDestroy void stop() {
         worker.shutdownNow();
+        renewals.shutdownNow();
         timer.shutdownNow();
     }
 
@@ -86,7 +88,7 @@ class BriefRunner {
         String state="failed",outcome="failed",text=null;
         long retryAt=0;
         boolean sent=false;
-        var renewal=timer.scheduleWithFixedDelay(()->{
+        var renewal=renewals.scheduleWithFixedDelay(()->{
             try { jobs.renew(claim); }
             catch(RuntimeException e) { log.warn("Brief renewal failed job={}",claim.id()); }
         },15,15,TimeUnit.SECONDS);

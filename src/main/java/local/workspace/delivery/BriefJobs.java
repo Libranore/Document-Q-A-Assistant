@@ -71,11 +71,15 @@ class BriefJobs {
     }
 
     void renew(BriefRunner.Claim claim) {
+        var facts=current(claim);
+        if(facts==null) return;
         long now=System.currentTimeMillis();
         data.db.update("""
             update brief_job set lease_until=? where job_id=? and execution_id=?
             and state in ('claimed','running') and not cancelled and lease_until>? and expires_at>?
-            """,now+60000,claim.id(),claim.execution(),now,now);
+            and facts_revision=? and access_revision=? and policy_revision=?
+            and exists (select 1 from brief_target t where t.job_id=brief_job.job_id and t.generation=brief_job.generation)
+            """,now+60000,claim.id(),claim.execution(),now,now,facts.factsRevision(),facts.accessRevision(),policyRevision);
     }
 
     boolean startCall(BriefRunner.Claim claim) {
