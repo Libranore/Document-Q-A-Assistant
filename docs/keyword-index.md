@@ -21,10 +21,9 @@ V1.1 的项目问答和项目搜索使用相同的授权候选。只将项目上
 
 ## 本地验证
 
-默认 Playwright 套件覆盖离线查找、确认版本、身份和旧引用。专项测试额外启动隔离的 Elasticsearch 8.17.0、RocketMQ 5.5.0 单节点和本地 Redis。设置 `KEYWORD_ES_HOME`、`BRIEF_ROCKETMQ_HOME` 为已校验的发行版解压目录。只在单独运行本票时设置 `KEYWORD_ES_HOME`，不要和简报测试并发。需要端口 19330–19335、18530 和 18534。仅使用合成资料。专项会在本次新建测试集群内删除索引项并验证恢复。
+默认 Playwright 套件覆盖离线查找、确认版本、身份和旧引用。专项测试额外启动隔离的 Elasticsearch 8.17.0、RocketMQ 5.5.0 单节点和本地 Redis。设置 `KEYWORD_ES_HOME`、`BRIEF_ROCKETMQ_HOME` 为已校验的发行版解压目录。只在单独运行本票时设置 `KEYWORD_ES_HOME`，不要和简报测试并发。以下命令复用项目 Playwright 配置启动 GitLab 等本地替身，并读取 CHROME_PATH。除默认测试端口外，还需要端口 19330–19335、18530 和 18534。仅使用合成资料。专项会在本次新建测试集群内删除索引项并验证恢复。
 
 ```powershell
 mvn -o -q package
-Set-Content target/keyword.config.mjs "export default {testDir:'../tests',testMatch:'30-keyword.spec.mjs',outputDir:'./keyword-test',timeout:95000,workers:1,reporter:'line'}"
-node node_modules/@playwright/test/cli.js test -c target/keyword.config.mjs
+node node_modules/@playwright/test/cli.js test tests/30-keyword.spec.mjs --workers=1 --timeout=160000 --output=target/keyword-test --reporter=line
 ```
