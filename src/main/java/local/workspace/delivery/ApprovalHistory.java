@@ -110,6 +110,8 @@ class ApprovalHistory {
                     String source=mr+(event.action().startsWith("rules_")?"/approval_state":"/approvals");
                     var visible=ruleAccess.computeIfAbsent(source,k->sync.git.optional(access.token(),k));
                     if(visible.isNull()) continue;
+                    // Webhook delivery can lag behind a withdrawal. Never override live denial with an old event.
+                    if(currentReview && event.action().equals("approved") && !visible.path("approved").asBoolean()) continue;
                     if(currentReview && event.action().startsWith("rules_")) {
                         // A past observation is not proof that today's mandatory rules still approve this SHA.
                         var live=GitLabTimeline.ruleReview(v.mr(),merge.path("sha").asText(),visible);

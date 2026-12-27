@@ -152,7 +152,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
+  if((userId===924 || (userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -242,6 +242,8 @@ createServer(async(req,res)=>{
     }
     if(path.endsWith('/notes')) return send([notes[0]]);
     if(path.endsWith('/notes/31')) return send(notes[0]);
+    if(userId===924 && id===21 && path.endsWith('/approvals') && updates.has(userId+'/withdraw-pay'))
+      return send({approved:false,approved_by:[]});
     if(path.endsWith('/approvals')) return send({approved:true});
     if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:url.searchParams.get('ref'),
       content:Buffer.from('正式环境支付失败后最多重试 '+id+' 次。').toString('base64')});

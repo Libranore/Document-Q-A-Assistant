@@ -11,11 +11,11 @@ async function register(api) {
   await post(api, '/api/accounts', { account, password: 'example-only' });
   return account;
 }
-async function approve(api, root, secret, repo, id, iid, digit, day) {
+async function approve(api, root, secret, repo, id, iid, digit, day, action = 'approved') {
   const response = await api.post(root + '/gitlab-events', {
     headers: { 'X-Gitlab-Token': secret },
     data: { object_kind: 'merge_request', project: { id, path_with_namespace: repo }, user: { username: 'lead' },
-      object_attributes: { iid, action: 'approved', actioned_at: day + 'T08:00:00Z', last_commit: { id: digit.repeat(40) } } },
+      object_attributes: { iid, action, actioned_at: day.includes('T') ? day : day + 'T08:00:00Z', last_commit: { id: digit.repeat(40) } } },
   });
   expect(response.ok()).toBe(true);
 }
@@ -137,4 +137,38 @@ test('当前规则撤销不继承旧批准，慢核权期间撤销前仓只保�
   const failed = await read();
   expect(failed.entries.some(e => e.ref.repository === 'team/frontend')).toBe(true);
   expect(failed.partial).toBe(true);
+});
+
+test('上海日界前批准、午夜撤回，实时否决先于撤批事件且只影响对应仓库',async({request:api})=>{
+  test.setTimeout(90000);
+  await register(api);
+  const root='/api/projects/'+(await post(api,'/api/projects',{name:'日界审批'})).id;
+  await post(api,'/api/gitlab/token',{token:'pat-924'});
+  const {hookSecrets}=await post(api,root+'/repositories',{repositoryIds:[21,31]});
+  await post(api,root+'/sync');
+  const entries=async asOf=>{
+    const response=await api.get(root+'/decision-review',{params:asOf?{asOf}:{}});
+    expect(response.status()).toBe(200);
+    return (await response.json()).entries.filter(e=>e.category==='approved').sort((a,b)=>a.ref.repository.localeCompare(b.ref.repository));
+  };
+  const before='2026-04-03T23:59:59+08:00';
+  await approve(api,root,hookSecrets[21],'team/pay',21,12,'b',before);
+  await approve(api,root,hookSecrets[31],'team/frontend',31,12,'a',before);
+  const atDate=await entries('2026-04-03');
+  expect(atDate).toMatchObject(['team/frontend','team/pay'].map((repository,i)=>({
+    ref:{repository,mr:12,sha:(i?'b':'a').repeat(40)},actor:'lead',rules:'',observed:'2026-04-03T15:59:59Z',
+  })));
+  expect(await entries('2026-04-03T15:59:59Z')).toEqual(atDate);
+  expect(await entries('2026-04-03T15:59:58Z')).toEqual([]);
+  expect(await entries()).toEqual(atDate);
+  const url='http://127.0.0.1:18173/source-state?user=924&repo=withdraw-pay&mode=update';
+  await api.post(url);
+  try {
+    expect.soft(await entries()).toEqual([atDate[0]]);
+    expect(await entries('2026-04-03')).toEqual(atDate);
+    await approve(api,root,hookSecrets[21],'team/pay',21,12,'b','2026-04-04T00:00:00+08:00','unapproved');
+    expect(await entries('2026-04-03T16:00:00Z')).toEqual([atDate[0]]);
+    expect(await entries('2026-04-04')).toEqual([atDate[0]]);
+    expect(await entries('2026-04-03')).toEqual(atDate);
+  } finally {await api.delete(url);}
 });
