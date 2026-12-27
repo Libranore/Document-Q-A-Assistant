@@ -3,6 +3,7 @@ import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Landscape } from '@/ui/Landscape'
 import { Badge } from '@/ui/Brand'
+import { Decisions } from '@/features/decisions/Decisions'
 import { type Space, useWorkspace } from './session'
 
 function Projects({ joined, invitations }: Space) {
@@ -65,6 +66,7 @@ export function Overview(space: Space) {
           <div className="columns">
             <section>
               <div className="section-head"><Settings2 size={18} /><h2>项目工作区</h2></div>
+              <div className="mt-5"><Decisions identity={identity} project={current} /></div>
               <Button asChild variant="outline" className="mt-5">
                 <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}>
                   打开项目资料与交付任务 <ArrowUpRight size={16} />

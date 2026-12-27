@@ -19,19 +19,21 @@ export default defineConfig({
   }, {
     command: 'node tests/model-server.mjs',
     url: 'http://127.0.0.1:18082/health',
-  }, {
+  },
+  // “问全部文档”会引用其他用例的手册，须与版本删除等操作隔离。
+  ...[port, 18259].map(workspacePort => ({
     command: `java -jar "${jar}"`,
-    url: 'http://127.0.0.1:' + port + '/api/manuals',
+    url: 'http://127.0.0.1:' + workspacePort + '/api/manuals',
     timeout: 30000,
     env: {
-      SERVER_PORT: String(port),
-      SPRING_DATASOURCE_URL: 'jdbc:h2:mem:manual-test',
+      SERVER_PORT: String(workspacePort),
+      SPRING_DATASOURCE_URL: 'jdbc:h2:mem:manual-test-' + workspacePort,
       SPRING_SQL_INIT_ENCODING: 'UTF-8',
       SPRING_SQL_INIT_SCHEMA_LOCATIONS: 'file:./tests/legacy-workspace.sql,classpath:schema.sql',
       SPRING_SQL_INIT_DATA_LOCATIONS: 'file:./tests/fail-first-passage.sql',
       MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions', MANUAL_MODEL_KEY:'test-only', MANUAL_MODEL_NAME:'test-model',
     }
-  }, {
+  })), {
     command: 'java -jar "'+jar+'"',url:'http://127.0.0.1:'+teamPort+'/projects.html',timeout:30000,
     env: {
       SERVER_PORT:String(teamPort),

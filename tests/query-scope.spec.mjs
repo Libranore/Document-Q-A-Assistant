@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+test.use({ baseURL: 'http://127.0.0.1:18259' });
+
 test('勾选三份限定证据，问全部可引用第四份', async ({ page }) => {
   const manuals = [
     ['范围支付说明.md', '支付回调失败后最多重试 3 次。'],
