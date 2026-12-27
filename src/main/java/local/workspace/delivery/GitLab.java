@@ -31,6 +31,9 @@ class GitLab {
             throw new IllegalArgumentException("GitLab requires HTTPS");
     }
     JsonNode exchange(String form) {
+        // Both due credentials and a mid-read 401 can start a one-use rotation. Leave
+        // the whole exchange and identity check to the next unbudgeted sync.
+        if(todoReads.get()!=null) throw new BudgetExceeded();
         var request=HttpRequest.newBuilder(URI.create(host+"/oauth/token")).timeout(timeout)
             .header("Content-Type","application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(form)).build();

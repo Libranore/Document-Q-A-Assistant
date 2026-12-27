@@ -265,3 +265,16 @@ test('其他项目慢核权不覆盖已核实的高优先级职责',async({reque
     expect(page.items).toMatchObject([{project:fast.id,cycle:1,priority:'P0'},{project:slow.id,cycle:0,priority:'P2'}]);
   } finally {await hold('DELETE')}
 });
+
+test('待办不消耗一次性续期资格，限制不同来源的总请求数',async({},info)=>{
+  test.setTimeout(60000);
+  const {resolve,delimiter}=await import('node:path');
+  const jar=resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar');
+  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:info.outputDir,encoding:'utf8',windowsHide:true});
+  info.outputPath('BOOT-INF');
+  run('jar','xf',jar,'BOOT-INF/classes','BOOT-INF/lib');
+  const cp=['.','BOOT-INF/classes','BOOT-INF/lib/*'].join(delimiter);
+  run('javac','-proc:none','-encoding','UTF-8','-cp',cp,'-d','.',resolve('tests/TodoReadExamples.java'));
+  const result=run('java','-cp',cp,'local.workspace.delivery.TodoReadExamples');
+  expect(result).toContain('rotations=1 boundedReads=');
+});
