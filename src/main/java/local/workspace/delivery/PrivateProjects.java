@@ -52,9 +52,14 @@ class PrivateProjects {
         owner(id, Accounts.current(request));
         if (data.db.queryForList("select account from delivery_account where account=?",String.class,member.account()).isEmpty())
             throw new ResponseStatusException(NOT_FOUND);
-        try { data.db.update("insert into delivery_member values(?,?,false)", id,member.account()); }
-        catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
-        return new Member(member.account(),false);
+        return data.tx.execute(tx -> {
+            try { data.db.update("insert into delivery_member values(?,?,false)", id,member.account()); }
+            catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
+            String revision=UUID.randomUUID().toString();
+            data.db.update("insert into delivery_membership_revision(project,account,revision) values(?,?,?)",
+                id,member.account(),revision);
+            return new Member(member.account(),false);
+        });
     }
     @PostMapping(value="/{id}/accept", consumes="application/json") Project accept(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);

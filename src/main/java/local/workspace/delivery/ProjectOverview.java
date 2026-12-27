@@ -39,16 +39,22 @@ class ProjectOverview {
 
     private Access access(String account) {
         var joined=new TreeMap<String,String>();
+        var memberships=new TreeMap<String,String>();
         data.db.query("""
-            select p.id,p.name from delivery_project p join delivery_member m on m.project=p.id
+            select p.id,p.name,coalesce(v.revision,'initial') from delivery_project p
+            join delivery_member m on m.project=p.id
+            left join delivery_membership_revision v on v.project=m.project and v.account=m.account
             where m.account=? and m.accepted=true
-            """,r->{joined.put(r.getString(1),r.getString(2));},account);
+            """,r->{
+                joined.put(r.getString(1),r.getString(2));
+                memberships.put(r.getString(1),r.getString(3));
+            },account);
         var connections=data.db.query("""
             select c.project,c.generation,c.paused from delivery_connection c
             join delivery_member m on m.project=c.project and m.account=c.account and m.accepted=true
             where c.account=? order by c.project
             """,(r,i)->Arrays.asList(r.getString(1),r.getString(2),r.getBoolean(3)),account);
-        return new Access(joined,EvidenceSearch.digest(sync.encode(List.of(account,joined,connections,
+        return new Access(joined,EvidenceSearch.digest(sync.encode(List.of(account,joined,memberships,connections,
             sync.personal.readVersion(account)))));
     }
 
@@ -77,6 +83,11 @@ class ProjectOverview {
             assignments(groups.get(Section.changes),account,since,now);
         }
         collectEvents(project,account,since,now,groups);
+        // A temporary membership can appear and disappear between the two access reads.
+        // Check every collected row before deriving counts, highlights, cursors or receipts.
+        if(scope!=null && groups.values().stream().flatMap(List::stream)
+                .anyMatch(entry->!scope.joined.containsKey(entry.project)))
+            throw new ResponseStatusException(CONFLICT);
         var result=paginate(request,account,space,window,section,cursor,previous,now,groups,scope);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);
         if(scope==null) projects.require(project,account);

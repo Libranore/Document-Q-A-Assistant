@@ -245,3 +245,65 @@ test('自然日边界、分页与同刻变化，每页只确认已展示的变�
     expect((await query({})).items).toEqual([]);
   } finally {if(app) await stop(app)}
 })
+
+test('撤权重邀后即使项目集合完全一致也不能确认旧简报',async({page,request})=>{
+  const api=page.request;
+  await register(api);
+  const {id}=await post(api,'/api/projects',{name:'重新加入'});
+  const root='/api/projects/'+id;
+  const {account}=await register(request);
+  const join=async()=>{
+    await post(api,root+'/members',{account});
+    await post(request,root+'/accept');
+  };
+  await join();
+  const before=await read(request);
+  expect(before.joined).toEqual({[id]:'重新加入'});
+  expect((await api.delete(root+'/members/'+account)).ok()).toBe(true);
+  await join();
+  expect((await request.post(path+'/seen',{data:before.receipt})).status()).toBe(409);
+  const after=await read(request);
+  expect(after.previous).toBeNull();
+  expect(after.joined).toEqual(before.joined);
+  expect(after.accessRevision).not.toBe(before.accessRevision);
+  await post(request,path+'/seen',after.receipt);
+  expect((await read(request)).previous).toBe(after.asOf);
+});
+
+test('个人简报收集变化时短暂可见的项目不得进入统计和回执',async({request},info)=>{
+  test.setTimeout(120000);
+  const port=18265,base='http://127.0.0.1:'+port;
+  const jar=resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar');
+  const url='jdbc:h2:file:'+info.outputPath('transient')+';MODE=PostgreSQL;WRITE_DELAY=0';
+  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:info.outputDir,encoding:'utf8',windowsHide:true});
+  const h2=run('jar','tf',jar).split(/\r?\n/).find(f=>/^BOOT-INF\/lib\/h2-.*\.jar$/.test(f));
+  run('jar','xf',jar,h2);
+  let app;
+  async function boot(){
+    app=startApp(port,18174,{DELIVERY_JDBC_URL:url,DELIVERY_DB_USER:'',DELIVERY_DB_PASSWORD:''});
+    await expect.poll(async()=> (await request.get(base+'/projects.html').catch(()=>null))?.status(),
+      {timeout:30000}).toBe(200);
+  }
+  const user={account:'window-'+randomUUID(),password:'test-member'};
+  try {
+    await boot();
+    await post(request,base+'/api/accounts',user);
+    const {id}=await post(request,base+'/api/projects',{name:'短时可见'});
+    const root=base+'/api/projects/'+id;
+    await post(request,root+'/repository',{repository:'team/pay'});
+    await post(request,root+'/connection',{token:'task-'+randomUUID()});
+    await post(request,root+'/tasks',{issue:51,mr:1,environment:'production'});
+    await stop(app);
+    // In this isolated H2 fixture the membership exists only during the event query.
+    const sql="alter table delivery_member rename to fixture_members;"+
+      "create view delivery_member as select * from fixture_members where exists("+
+      "select 1 from information_schema.sessions where session_id=session_id()"+
+      " and lower(executing_statement) like '%join delivery_task_event%')";
+    expect(run('java','-cp',h2,'org.h2.tools.Shell','-url',url,'-user','','-password','','-sql',sql)).not.toContain('Error:');
+    await boot();
+    await post(request,base+'/api/account-session',user);
+    const response=await request.get(base+path);
+    expect(response.status(),await response.text()).toBe(409);
+    expect(await response.text()).not.toContain('短时可见');
+  } finally {if(app) await stop(app)}
+});
