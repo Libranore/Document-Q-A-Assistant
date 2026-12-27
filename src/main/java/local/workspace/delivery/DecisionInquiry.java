@@ -97,7 +97,7 @@ class DecisionInquiry {
                 }
             }
             charge.run();
-            if(trace!=null) trace.call(lease,instruction);
+            if(trace!=null) trace.call(lease,instruction,attempt>0);
             activeCall=watchdog.schedule(process::destroyForcibly,policy.timeout+500L,TimeUnit.MILLISECONDS);
             send(writer,Map.of("accepted",true,"content",lease.content,"output",policy.output,"timeout",policy.timeout));
         }
@@ -123,7 +123,7 @@ class DecisionInquiry {
         }
     }
     record Judgement(Map<String,TaskInvestigation.Finding> findings,Map<String,List<String>> acceptance) {}
-    Judgement investigateDelivery(String project,String account,List<String> requirements,List<TaskInvestigation.Change> changes,
+    Judgement investigateDelivery(ModelTrace.Run trace,String project,String account,List<String> requirements,List<TaskInvestigation.Change> changes,
                                   List<String> scenarios,List<Map<String,String>> tests,Map<String,String> target,Map<String,TaskInvestigation.Finding> prior) {
         try(var worker=new Worker()) {
             var process=worker.process;
@@ -136,16 +136,25 @@ class DecisionInquiry {
                     if(!run.equals(message.path("runId").asText())) throw new IOException("Run mismatch");
                     String event=message.path("event").asText();
                     if("model-call".equals(event)) {
-                        worker.grant(writer,message,project,account,"code",null,
+                        worker.grant(writer,message,project,account,"code",trace,
                             ()->DeliveryRuns.event("model","start",0,message.path("attempt").asInt()+1,-1));
                     }
                     if("step".equals(event)) {
-                        if("model".equals(message.path("step").asText())) worker.release();
                         String step=message.path("step").asText(), outcome=message.path("outcome").asText();
+                        if("model".equals(step)) {
+                            worker.release();
+                            trace.usage(message.path("tokens"));
+                            trace.stage(switch(outcome) {
+                                case "ok" -> "model-complete";
+                                case "retry" -> "retry";
+                                default -> "model-error";
+                            });
+                        }
                         if(Set.of("model","impact","implementation","acceptance").contains(step) &&
                             Set.of("start","ok","retry","failed").contains(outcome))
                             DeliveryRuns.event(step,outcome,message.path("ms").asLong(),message.path("attempt").asInt(1),message.path("tokens").asLong(-1));
                     }
+                    if("model-timeout".equals(message.path("failure").asText())) trace.stage("timeout");
                     if(message.path("findings").isObject()) {
                         var results=new HashMap<String,TaskInvestigation.Finding>();
                         for(String scenario:requirements) {
@@ -235,7 +244,7 @@ class DecisionInquiry {
                         }
                         if("step".equals(call.path("event").asText())) {
                             worker.release();
-                            trace.usage(call.path("tokens").asLong(-1));
+                            trace.usage(call.path("tokens"));
                             trace.stage(switch(call.path("outcome").asText()) {
                                 case "ok" -> "model-complete";
                                 case "retry" -> "retry";

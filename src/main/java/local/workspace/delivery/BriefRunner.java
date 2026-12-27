@@ -149,7 +149,7 @@ class BriefRunner {
                 if(System.nanoTime()>=deadline) throw new HttpTimeoutException("brief");
                 if(reply.length>65536) throw new IOException();
                 var payload=json.readTree(reply);
-                trace.usage(payload.at("/usage/total_tokens").asLong(-1));
+                trace.usage(payload.at("/usage/total_tokens"));
                 var content=payload.at("/choices/0/message/content");
                 if(!content.isTextual() || content.asText().isBlank() || content.asText().length()>2048
                     || !"stop".equals(payload.at("/choices/0/finish_reason").asText("stop"))) throw new IOException();

@@ -110,7 +110,7 @@ public final class ModelPolicy {
         if(bytes>context) throw deny("context");
         long reserve=(bytes+output+256)*rate;
         if(reserve>spend) throw deny("spend");
-        return new Lease(raw,reserve,kind,account,projects);
+        return new Lease(raw,reserve,rate,kind,account,projects);
     }
     private void collect(JsonNode node,StringBuilder text) {
         if(node.isObject()) node.fields().forEachRemaining(e->{
@@ -169,10 +169,12 @@ public final class ModelPolicy {
     public final class Lease implements AutoCloseable {
         public final String content;
         public final long reserved;
+        final int rate;
+        final String owner;
         private final String slot=UUID.randomUUID().toString();
         private boolean released;
         private final String lane;
-        private Lease(String content,long reserve,String kind,String account,Set<String> projects) {
+        private Lease(String content,long reserve,int rate,String kind,String account,Set<String> projects) {
             String group=switch(kind) {case "brief" -> "background";case "document" -> "documents";default -> "interactive";};
             lane="delivery:model:slots:"+group;
             int ceiling=switch(group) { case "background" -> background; case "documents" -> documents; default -> concurrency; };
@@ -181,6 +183,7 @@ public final class ModelPolicy {
                 "delivery:model:user:"+digest(account)));
             for(String project:projects) keys.add("delivery:model:project:"+digest(project));
             this.content=content;this.reserved=reserve;
+            this.rate=rate;this.owner=digest(account);
             if(redis==null) throw deny("quota-unavailable");
             long result;
             try(var client=new Jedis(redis,400,400)) {

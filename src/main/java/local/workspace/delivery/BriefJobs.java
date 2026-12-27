@@ -3,6 +3,7 @@ package local.workspace.delivery;
 import java.time.*;
 import java.util.*;
 import local.workspace.ModelPolicy;
+import local.workspace.ModelTrace;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -17,13 +18,15 @@ class BriefJobs {
     private final BriefMapper events;
     private final ProjectOverview overview;
     private final String policyRevision;
+    private final ModelTrace traces;
     final boolean configured;
 
-    BriefJobs(DeliveryDatabase data,BriefMapper events,ProjectOverview overview,ModelPolicy policy,
+    BriefJobs(DeliveryDatabase data,BriefMapper events,ProjectOverview overview,ModelPolicy policy,ModelTrace traces,
               @Value("${manual.model.grants:}") String grants,@Value("${brief.namesrv:}") String namesrv) {
         this.data=data;
         this.events=events;
         this.overview=overview;
+        this.traces=traces;
         this.configured=!namesrv.isBlank();
         this.policyRevision=ModelPolicy.digest(List.of("brief-1",BriefRunner.PROMPT,"outbound-1",grants,policy.url,
             policy.model,policy.output,policy.timeout).toString());
@@ -52,6 +55,12 @@ class BriefJobs {
             if(!scope.matches(facts)) throw new ResponseStatusException(CONFLICT);
             if(target.jobId!=null) {
                 var existing=status(account,target.jobId,facts);
+                if("complete".equals(existing.state)) {
+                    // A refresh that returned a finished result is a reuse, not another job attempt.
+                    var reuse=traces.begin("brief",id(),existing.jobId).owner(account);
+                    reuse.stage("brief-cache-hit");
+                    reuse.finish("complete",false,List.of());
+                }
                 if(!REPLACE.contains(existing.state)) return existing;
             }
             String job=id();

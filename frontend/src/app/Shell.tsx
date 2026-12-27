@@ -8,6 +8,7 @@ import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
 import { IdentityDialog, useBindingChanges } from './GitLabIdentity'
+import { UsageDialog } from './UsageDialog'
 import { Overview } from './Overview'
 import { Link } from 'react-router'
 import { History, useHistoryView } from '@/features/history/History'
@@ -80,6 +81,7 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
           </Button>
         ))}
       </nav>
+      <UsageDialog identity={identity} />
       <IdentityDialog identity={identity} current={current} />
       <div className="mt-3 flex items-center gap-3 border-t px-2 py-4">
         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-tint text-link">{identity.account[0]}</span>

@@ -255,7 +255,7 @@ class InquiryRuns {
         volatile String phase;
         int remaining=budget;
         Attempt(String project,String account,String key,String token) {
-            trace=traces.begin("project",key,key);
+            trace=traces.begin("project",key,key).owner(account);
             this.project=project;this.account=account;this.key=key;this.token=token;
         }
         Map<String,Object> claim() {

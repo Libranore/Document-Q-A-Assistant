@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import local.workspace.ManualMarkdown;
+import local.workspace.ModelTrace;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import local.workspace.delivery.DeliveryTasks.MergeRequestId;
 import local.workspace.delivery.DeliveryTasks.SelectedMerge;
 import java.util.*;
@@ -63,7 +66,13 @@ class TaskInvestigation {
     private final ApprovalHistory approvals;
     private final DecisionInquiry worker;
     private final ObjectMapper json;
-    TaskInvestigation(GitLab git,ApprovalHistory approvals,DecisionInquiry worker,ObjectMapper json) {
+    private final ModelTrace traces;
+    private final TransactionTemplate accounting;
+    TaskInvestigation(GitLab git,ApprovalHistory approvals,DecisionInquiry worker,ObjectMapper json,
+                      ModelTrace traces,DeliveryDatabase data) {
+        this.traces=traces;
+        accounting=new TransactionTemplate(data.tx.getTransactionManager());
+        accounting.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.git=git;this.approvals=approvals;this.worker=worker;this.json=json;
     }
     static String issuePath(Target t) {return GitLab.project(t.repository)+"/issues/"+t.issue;}
@@ -134,14 +143,14 @@ class TaskInvestigation {
         seen.remove(name);
         return true;
     }
-    Report investigate(String project,String account,Target t,RepositorySync.Access access,JsonNode issue,JsonNode merge,
+    Report investigate(String task,String project,String account,Target t,RepositorySync.Access access,JsonNode issue,JsonNode merge,
                        String selected,Report previous) {
         var docs=DeliveryRuns.measure("retrieve-approvals",()->readableApprovals(project,account,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
         var requirements=requirements(issue,List.of(new SelectedMerge(access.id(),access.repository(),t.mr)),previous==null);
-        return investigate(project,account,t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs,requirements),null);
+        return investigate(task,project,account,t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs,requirements),null);
     }
-    Report investigate(String project,String account,Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
+    Report investigate(String task,String project,String account,Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
         var docs=ticket.documents;
         var token=access.token(); String mr=GitLab.mr(t.repository,t.mr);
         String sha=selected==null?merge.path("sha").asText():selected;
@@ -217,11 +226,16 @@ class TaskInvestigation {
                 acceptance.put(item.scenario,previous.acceptance.get(item.scenario));
             else affected.add(item.scenario);
         }
+        boolean reuse=!cached.isEmpty() || !acceptance.isEmpty();
         if(!pending.isEmpty() || !affected.isEmpty()) {
-            var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(project,account,pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
+            var decision=analyze(task,account,reuse,trace->worker.investigateDelivery(trace,project,account,pending,diffs,affected,readable.stream().filter(r->affected.contains(r.scenario))
                 .map(TestResult::identity).toList(),Map.of("sha",sha,"environment",t.environment,"configuration",t.configuration),prior));
             cached.putAll(decision.findings());
             acceptance.putAll(decision.acceptance());
+        } else if(reuse) {
+            var cache=trace(task,account);
+            cache.stage("delivery-cache-hit");
+            cache.finish("complete",false,List.of());
         }
         items.replaceAll(i->{
             Finding f=cached.get(i.scenario);
@@ -248,9 +262,28 @@ class TaskInvestigation {
         }
     }
 
+    private ModelTrace.Run trace(String task,String account) {
+        return traces.begin("delivery",task,Objects.toString(DeliveryRuns.id(),task)).owner(account);
+    }
+    private DecisionInquiry.Judgement analyze(String task,String account,boolean reuse,
+            java.util.function.Function<ModelTrace.Run,DecisionInquiry.Judgement> work) {
+        var trace=trace(task,account);
+        if(reuse) trace.stage("delivery-cache-hit");
+        boolean complete=false;
+        try {
+            var result=DeliveryRuns.measure("python-worker",()->work.apply(trace));
+            complete=true;
+            return result;
+        } finally {
+            // A report rollback cannot undo model traffic already sent.
+            boolean ok=complete;
+            accounting.executeWithoutResult(tx->trace.finish(ok?"complete":"failed",!ok,List.of()));
+        }
+    }
+
     // A reader can contribute new evidence for this revision without replacing the owner's
     // approval history, implementation findings or reports that the reader cannot see.
-    Report refreshTests(String project,String account,Target t,GitLab.Token token,JsonNode issue,Report previous) {
+    Report refreshTests(String task,String project,String account,Target t,GitLab.Token token,JsonNode issue,Report previous) {
         var tests=new LinkedHashSet<>(previous.tests);
         collectTests(new Ticket(t,token,issue,List.of(),List.of()),previous.sha,Instant.MIN,Instant.MAX,tests,new ArrayList<>());
         readJobs(t,token,previous.sha,tests);
@@ -258,7 +291,7 @@ class TaskInvestigation {
             .filter(r->previous.acceptance.containsKey(r.scenario)).filter(r->readableTest(token,r)).toList();
         if(additions.isEmpty()) return previous;
         var scenarios=additions.stream().map(TestResult::scenario).distinct().toList();
-        var decision=DeliveryRuns.measure("python-worker",()->worker.investigateDelivery(project,account,List.of(),List.of(),scenarios,
+        var decision=analyze(task,account,false,trace->worker.investigateDelivery(trace,project,account,List.of(),List.of(),scenarios,
             additions.stream().map(TestResult::identity).toList(),Map.of("sha",previous.sha,"environment",t.environment,
                 "configuration",t.configuration),Map.of()));
         var accepted=new HashMap<>(previous.acceptance);

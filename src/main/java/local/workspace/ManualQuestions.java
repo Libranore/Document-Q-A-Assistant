@@ -187,7 +187,7 @@ class ManualQuestions {
                 var payload = json.valueToTree(Map.of("question",question,"passages",passages,"history",context));
                 try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload,account,java.util.Set.of())) {
                     events.checkRunning();
-                    trace.call(lease,INSTRUCTIONS);
+                    trace.call(lease,INSTRUCTIONS,input.retryOf()!=null);
                     askModel(lease.content,stream,trace);
                 }
                 if (!stream.done || stream.names.isEmpty()) throw new IOException("Incomplete model answer");
@@ -393,7 +393,7 @@ class ManualQuestions {
                             return;
                         }
                         var packet = json.readTree(event);
-                        trace.usage(packet.at("/usage/total_tokens").asLong(-1));
+                        trace.usage(packet.at("/usage/total_tokens"));
                         JsonNode choice = packet.at("/choices/0");
                         JsonNode content = choice.at("/delta/content");
                         if (content.isTextual()) items.append(content.textValue());

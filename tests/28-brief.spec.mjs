@@ -162,6 +162,10 @@ test('真实 RocketMQ 离线不执行，恢复补投，按组去重并复用本�
     expect(JSON.parse(calls[0].messages[1].content)).toEqual({ window: 'today', open: 0, changes: 0 })
     const diagnostics = await api.get('/api/diagnostics/turns/' + jobId, { headers: { 'X-Diagnostic-Key': secret } })
     expect((await diagnostics.json())[0]).toMatchObject({ scene: 'brief', calls: 1, tokens: 33, outcome: 'complete' })
+    const usage = await (await api.get('/api/workbench/usage?group=task')).json()
+    expect(usage.groups).toMatchObject([{ key: jobId, totals: {
+      calls: 1, cacheHits: 1, retries: 0, tokens: 33, costMicros: 33,
+    } }])
     const owner = await playwright.request.newContext({ baseURL })
     try {
       await register(owner, login())
@@ -262,6 +266,10 @@ test('隔离队列恢复：已确认后崩溃，超期领取可恢复，已外�
     await expect.poll(async () => (await status(unknown)).state, { timeout: 10000 }).toBe('uncertain')
     await expect.poll(async () => (await status(safe)).state, { timeout: 14000 }).toBe('complete')
     expect((await status(safe)).result).toBe('已恢复')
+    const usage = await (await api.get('/api/workbench/usage?group=task')).json()
+    expect(usage.totals).toMatchObject({ calls: 1, unconfirmed: 1, possiblyBilled: 1, retries: 0, tokens: 9 })
+    expect(usage.groups.find(g => g.key === unknown.jobId).totals)
+      .toMatchObject({ calls: 0, unconfirmed: 1, costMicros: null, tokens: null })
     expect(calls).toBe(1)
   } finally {
     await stop(app)

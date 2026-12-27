@@ -81,8 +81,12 @@ def model_plan(instruction, task, state, retries=0):
                 if len(raw) > bound:
                     raise ValueError("response limit")
                 data = json.loads(raw)
-            usage = (data.get("usage") or {}).get("total_tokens")
-            if isinstance(usage, int) and usage >= 0:
+            usage = data.get("usage")
+            if isinstance(usage, dict):
+                usage = usage.get("total_tokens")
+            else:
+                usage = None
+            if type(usage) is int and 0 <= usage < 2**63:
                 tokens = usage
             message = data["choices"][0]["message"]["content"].strip()
             if message.startswith("```") and message.endswith("```"):

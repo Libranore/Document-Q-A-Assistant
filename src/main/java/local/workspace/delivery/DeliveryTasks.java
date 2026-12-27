@@ -767,10 +767,10 @@ class DeliveryTasks {
             if(selected==null && head.equals(observed) && prev!=null) selected=prev.sha();
             Report current;
             if(task.owner.equals(account)) {
-                current=investigation.investigate(project,account,t,access,issue,merge,selected,prev);
+                current=investigation.investigate(task.id,project,account,t,access,issue,merge,selected,prev);
                 data.db.update("update delivery_task set observed_head=?,target_sha=? where id=?",head,current.sha(),task.id);
             } else {
-                current=investigation.refreshTests(project,account,t,access.token(),issue,prev);
+                current=investigation.refreshTests(task.id,project,account,t,access.token(),issue,prev);
             }
             if(!current.equals(prev)) {
                 var entry=new Stored(stored.size()+1,Instant.now().toString(),current);
