@@ -91,6 +91,15 @@ test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、�
     const scope = { mode: 'strict', references: [...pages, merge] }
     await reads()
     const before = await calls()
+    for (const question of ['CI/CD 结果如何？', 'I/O 失败怎么处理？']) {
+      const answer = await post(api,root+'/questions/selected',{question,scope})
+      expect(answer.selection.merges).toEqual([merge])
+      expect(answer.question).toBe(question)
+      expect(answer.answer).not.toContain('99 次')
+    }
+    for (const question of ['team/frontend 的结果', '改查 V4', '改查 CI/CD']) {
+      expect((await api.post(root+'/questions/selected',{data:{question,scope}})).status()).toBe(400)
+    }
     const first = await post(api, root + '/questions', { question: '限定范围验收，已经上线了吗？', scope })
     expect(first.answer).toContain('部署状态未知')
     expect(first.scope).toContain('!128')
@@ -213,4 +222,22 @@ test('明确优先后只补查所选仓库、MR 与提交相符的部署，追�
   const follow = await post(api, root + '/questions', { question, conversationId: next.id })
   expect(follow.previousId).toBe(next.id)
   expect(follow.selection.merges).toEqual([merge])
+})
+
+test('选材提交与普通问答校验相同来源和会话，拒绝时不新增轮次',async({request:api,baseURL})=>{
+  const {root,pages}=await setup(api)
+  const calls=async()=> (await api.get('http://127.0.0.1:18082/selection-count')).json()
+  const before=await calls()
+  const data={question:'限定范围验收，正式环境支付失败后最多重试几次？',scope:{mode:'strict',references:pages}}
+  const ask=headers=>api.post(root+'/questions/selected',{data,headers})
+  for(const headers of [{Origin:'https://other.invalid'},{Origin:'null'},{'Sec-Fetch-Site':'cross-site'}]) {
+    expect((await ask(headers)).status()).toBe(403)
+  }
+  expect((await ask({'X-Session-Generation':'expired'})).status()).toBe(409)
+  expect(await (await api.get(root+'/conversations?history=true')).json()).toEqual([])
+  expect(await calls()).toBe(before)
+  const ok=await ask({Origin:new URL(baseURL).origin})
+  expect(ok.status()).toBe(200)
+  expect(ok.headers()['cache-control']).toContain('no-store')
+  expect((await ok.json()).answer).toContain('3 次')
 })

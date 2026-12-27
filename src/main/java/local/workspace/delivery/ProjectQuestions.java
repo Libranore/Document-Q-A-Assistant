@@ -106,6 +106,15 @@ class ProjectQuestions {
     private static final Pattern VERSION=Pattern.compile("(?i)(?:\\bv|版本\\s*|第\\s*(?=\\d+版))(\\d+)(?!\\d)");
     private static final Pattern NUMBER=Pattern.compile("(?i)(?:MR|需求|票据|合并请求)?\\s*([#!])([1-9][0-9]{0,8})(?![0-9])");
     private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:markdown|md)(?![A-Za-z0-9_])");
+    private static boolean mentionsRepository(String question) {
+        return REPOSITORY.matcher(question).results().anyMatch(match -> !ordinaryTerm(question,match.group()));
+    }
+    private static boolean ordinaryTerm(String question,String path) {
+        return ("CI/CD".equalsIgnoreCase(path) || "I/O".equalsIgnoreCase(path))
+            && !question.matches("(?s).*(改查|换成|我问的是|我指的是|仓库|切换到).*")
+            && !question.contains(path+"!") && !question.contains(path+"#");
+    }
+
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
     @GetMapping("/materials")
     List<ProjectEvidence.Merge> materials(@PathVariable String id,HttpServletRequest request) {
@@ -126,7 +135,7 @@ class ProjectQuestions {
             if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
                     (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
                 throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
-            if(base.strict() && REPOSITORY.matcher(input.question).find())
+            if(base.strict() && mentionsRepository(input.question))
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {
                 var version=VERSION.matcher(input.question);
@@ -161,7 +170,7 @@ class ProjectQuestions {
             // Never match a displayed version by filename or fall back to a different project.
             if(base.repositoryId()!=null && base.repositoryId()!=0 || base.mr()!=null || base.issue()!=null
                     || base.path()!=null || branch!=null && !branch.isBlank()
-                    || NUMBER.matcher(input.question).find() || REPOSITORY.matcher(input.question).find())
+                    || NUMBER.matcher(input.question).find() || mentionsRepository(input.question))
                 throw new ResponseStatusException(BAD_REQUEST);
             var scope=new ProjectEvidence.Scope("",null,null,business,0L,null,pages);
             evidence.questionSources(id,account,at,scope);
@@ -185,8 +194,8 @@ class ProjectQuestions {
             path=file.group();
             query=query.replace(path,"").strip();
         }
-        var named=REPOSITORY.matcher(query);
-        String name=named.find()?named.group():null;
+        String name=REPOSITORY.matcher(query).results().map(match->match.group())
+            .filter(candidate->!ordinaryTerm(input.question,candidate)).findFirst().orElse(null);
         var scope=new ProjectEvidence.Scope(branch,mr,issue,business,selected,path);
         var choices=new ArrayList<Candidate>();
         boolean partial=false;
@@ -301,7 +310,7 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if (REPOSITORY.matcher(original.question).find() && !visibleNames(original.question,readableRepositories(id,account)))
+        if (mentionsRepository(original.question) && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
             if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
@@ -369,13 +378,13 @@ class ProjectQuestions {
 
     private static boolean visibleNames(String question,Map<Long,String> readable) {
         var names=REPOSITORY.matcher(FILE.matcher(question).replaceAll(" "));
-        while(names.find()) if(!readable.containsValue(names.group())) return false;
+        while(names.find()) if(!ordinaryTerm(question,names.group()) && !readable.containsValue(names.group())) return false;
         return true;
     }
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(question).find() && !payload.has("deliveryTasks")) return question;
+        if(!mentionsRepository(question) && !payload.has("deliveryTasks")) return question;
         return title(question,payload,readableRepositories(id,account));
     }
 
