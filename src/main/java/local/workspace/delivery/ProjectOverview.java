@@ -163,7 +163,7 @@ class ProjectOverview {
             data.db.query("""
                 select d.id,v.number,v.filename,v.published from delivery_document d
                 join delivery_document_version v on v.document=d.id
-                where d.project=? and v.published>=? and v.published<=?
+                where d.project=? and not v.withdrawn and v.published>=? and v.published<=?
                 """,r->{
                     var entry=new Entry(r.getString(1)+"/"+r.getInt(2),project,r.getString(3),
                         r.getTimestamp(4).toInstant(),"共享版本 V"+r.getInt(2));

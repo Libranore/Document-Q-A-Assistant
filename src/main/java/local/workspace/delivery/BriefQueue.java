@@ -22,15 +22,17 @@ class BriefQueue {
     private final Logger log=LoggerFactory.getLogger(BriefQueue.class);
     private final DeliveryDatabase data;
     private final ObjectMapper json;
+    private final KeywordEvents keywords;
     private final String namesrv,topic,group;
     private final ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor();
     private DefaultMQProducer producer;
     private DefaultMQPushConsumer consumer;
 
-    BriefQueue(DeliveryDatabase data,ObjectMapper json,@Value("${brief.namesrv:}") String namesrv,
+    BriefQueue(DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,@Value("${brief.namesrv:}") String namesrv,
                @Value("${brief.topic:WorkbenchBrief}") String topic,
                @Value("${brief.group:WorkbenchBriefActivation}") String group) {
         this.data=data;
+        this.keywords=keywords;
         this.json=json;
         this.namesrv=namesrv;
         this.topic=topic;
@@ -72,10 +74,13 @@ class BriefQueue {
             consumer.setConsumeThreadMin(1);
             consumer.setConsumeThreadMax(2);
             consumer.setMaxReconsumeTimes(5);
-            consumer.subscribe(topic,"BriefRequested");
+            consumer.subscribe(topic,"BriefRequested || "+KeywordEvents.TAG);
             consumer.registerMessageListener((MessageListenerConcurrently)(messages,context)->{
                 try {
-                    for(var message:messages) receive(message.getBody());
+                    for(var message:messages) {
+                        if(KeywordEvents.TAG.equals(message.getTags())) keywords.receive(json.readTree(message.getBody()));
+                        else receive(message.getBody());
+                    }
                     return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
                 } catch(Exception failure) {
                     for(var message:messages)
@@ -115,6 +120,7 @@ class BriefQueue {
                 order by occurred_at limit 4
                 """,String.class,now,now);
             for(String id:pending) send(id);
+            keywords.dispatch(producer,topic);
         } catch(Exception failure) {
             log.warn("Brief dispatcher unavailable ({})",failure.getClass().getSimpleName());
         }
