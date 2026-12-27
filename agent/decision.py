@@ -1,15 +1,13 @@
 """One bounded decision inquiry. Evidence is accessible only through Java's run-bound pipe."""
-import hashlib
 import json
 import time
 import threading
 
-import redis
 import os
 import sys
 from urllib.error import HTTPError, URLError
 from typing import TypedDict
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
@@ -50,78 +48,39 @@ class Inquiry(TypedDict, total=False):
     remaining: int
 
 
-class QuotaWait(Exception):
-    def __init__(self, delay_ms):
-        self.delay_ms = delay_ms
-        self.retries = 0
-
-
-class QuotaUnavailable(Exception):
-    pass
-
-
-# Grant and expiry are one Redis operation, including the first call in a window.
-RESERVE = """
-local used = tonumber(redis.call('GET', KEYS[1]) or '0')
-if used >= tonumber(ARGV[1]) then return redis.call('PTTL', KEYS[1]) end
-if redis.call('INCR', KEYS[1]) == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
-return -1
-"""
-
-
-def reserve():
-    limit = int(os.environ.get("DELIVERY_MODEL_LIMIT", "60"))
-    window = int(os.environ.get("DELIVERY_MODEL_WINDOW_MS", "60000"))
-    if limit < 1 or window < 1:
-        raise QuotaUnavailable()
-    provider = os.environ["MANUAL_MODEL_URL"] + "\0" + os.environ["MANUAL_MODEL_KEY"]
-    key = "delivery:model:" + hashlib.sha256(provider.encode()).hexdigest()
-    url = os.environ.get("DELIVERY_REDIS_URL", "redis://127.0.0.1:6379/0")
-    for attempt in range(3):
-        try:
-            with redis.Redis.from_url(url, socket_connect_timeout=.3, socket_timeout=.3) as client:
-                delay = client.eval(RESERVE, 1, key, limit, window)
-            if delay >= 0:
-                raise QuotaWait(max(1, delay))
-            if delay != -1:
-                raise QuotaUnavailable()
-            return
-        except redis.RedisError:
-            if attempt == 2:
-                raise QuotaUnavailable()
-            time.sleep(.1 * (attempt + 1))
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 def model_plan(instruction, task, state, retries=0):
-    payload = dict(model=os.environ["MANUAL_MODEL_NAME"], messages=[
-        dict(role="system", content=instruction),
-        dict(role="user", content=json.dumps(dict(task=task, **state), ensure_ascii=False)),
-    ])
-    request = Request(os.environ["MANUAL_MODEL_URL"], json.dumps(payload).encode(), headers={
-        "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["MANUAL_MODEL_KEY"]
-    })
-    if delivery_run:
-        request.add_header("X-Delivery-Run", delivery_run)
     for attempt in range(retries, 2):
-        while True:
-            try:
-                reserve()
-                break
-            except QuotaWait as wait:
-                if task == "project-history":
-                    wait.retries = attempt
-                    raise
-                send({"event": "quota-wait", "delay": wait.delay_ms})
-                time.sleep(wait.delay_ms / 1000)
-        send({"event": "model-call", "attempt": attempt})
-        if receive() != {"accepted": True}:
+        # Only use the exact content returned by the Java policy, including on retry.
+        send(dict(event="model-call", attempt=attempt, instruction=instruction,
+                  input=dict(task=task, **state)))
+        grant = receive()
+        if not grant.get("accepted"):
             raise ValueError("expired inquiry")
+        payload = dict(model=os.environ["MANUAL_MODEL_NAME"], max_tokens=grant["output"], messages=[
+            dict(role="system", content=instruction),
+            dict(role="user", content=grant["content"]),
+        ])
+        request = Request(os.environ["MANUAL_MODEL_URL"], json.dumps(payload).encode(), headers={
+            "Content-Type": "application/json", "Authorization": "Bearer " + os.environ["MANUAL_MODEL_KEY"]
+        })
+        if delivery_run:
+            request.add_header("X-Delivery-Run", delivery_run)
+        opener = build_opener(NoRedirect(), ProxyHandler({}))
         start = time.monotonic()
         outcome = "failed"
         tokens = -1
         try:
-            with urlopen(request, timeout=20) as response:
-                data = json.load(response)
+            with opener.open(request, timeout=grant["timeout"] / 1000) as response:
+                bound = grant["output"] * 16 + 4096
+                raw = response.read(bound + 1)
+                if len(raw) > bound:
+                    raise ValueError("response limit")
+                data = json.loads(raw)
             usage = (data.get("usage") or {}).get("total_tokens")
             if isinstance(usage, int) and usage >= 0:
                 tokens = usage
@@ -136,9 +95,8 @@ def model_plan(instruction, task, state, retries=0):
                 raise
             outcome = "retry"
         finally:
-            if delivery_run:
-                send(dict(event="step", step="model", outcome=outcome, attempt=attempt+1,
-                          ms=int((time.monotonic()-start)*1000), tokens=tokens))
+            send(dict(event="step", step="model", outcome=outcome, attempt=attempt+1,
+                      ms=int((time.monotonic()-start)*1000), tokens=tokens))
 
 
 def plan(state: Inquiry):
@@ -253,10 +211,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except QuotaWait as wait:
-        send({"failure": "quota-wait", "retryAfterMs": wait.delay_ms, "retries": wait.retries})
-    except QuotaUnavailable:
-        send({"failure": "quota-unavailable"})
     except TimeoutError:
         send({"failure": "model-timeout"})
     except HTTPError:
