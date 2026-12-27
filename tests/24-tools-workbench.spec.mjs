@@ -70,6 +70,8 @@ test('只读目录逐项限权，明确授权本人历史，版本对照只返�
   const root = await project(api)
   const url = root + '/questions/tools'
   expect((await other.get(url)).status()).toBe(401)
+  expect((await api.get(url, { headers: { 'X-Session-Generation': 'stale' } })).status()).toBe(409)
+  expect((await api.post(url + '/activity', { data: {}, headers: { Origin: 'https://other.invalid' } })).status()).toBe(403)
   const catalog = await api.get(url)
   expect(catalog.status()).toBe(200)
   expect(catalog.headers()['cache-control']).toContain('no-store')
@@ -155,6 +157,22 @@ test('按提交和修订查证不写报告、已读、项目事件或 GitLab，�
     expect((await api.post(root + '/questions/tools/mr', { data: merge })).status()).toBe(404)
     expect((await api.post(root + '/questions/tools/delivery', { data: version })).status()).toBe(404)
   } finally { await api.delete(state) }
+})
+
+test('无选材上线查证能识别新增矛盾但不创建修订', async ({ request: api }) => {
+  const root = await project(api)
+  const repo = 'delivery/readonly-' + randomUUID().replaceAll('-', '')
+  await post(api, root + '/repository', { repository: repo })
+  await post(api, root + '/connection', { token: 'full-' + repo })
+  const git = process.env.TOOL_TEST_GITLAB ?? 'http://127.0.0.1:18173'
+  const set = async stage => expect((await api.post(git + '/delivery-stage', { params: { repo, stage } })).ok()).toBe(true)
+  await set('passed')
+  const task = await post(api, root + '/tasks', { issue: 17, mr: 8, environment: 'production' })
+  await set('failed')
+  const answer = await post(api, root + '/questions', { question: '是否已经部署到生产环境？', scope: { mr: 8 } })
+  expect(answer.answer).toContain('结果矛盾')
+  const probe = await api.post(root + '/questions/tools/delivery', { data: { task: task.id, revision: 2 } })
+  expect(probe.status()).toBe(404)
 })
 
 test('Java 拒绝模型超长检索参数，保留检查点而不写入不可信指令', async ({ request: api }) => {

@@ -72,6 +72,7 @@ class QuestionTools {
         if (!input.isObject() || input.size() != tool.input.size() || !tool.input.stream().allMatch(input::hasNonNull))
             throw invalid();
 
+        request.setAttribute(QuestionTools.class.getName(), start + TimeUnit.MILLISECONDS.toNanos(tool.timeoutMs));
         Object result = switch (name) {
             case "manual", "compare" -> {
                 UUID document = uuid(input, "document");
@@ -110,6 +111,15 @@ class QuestionTools {
         if (elapsed >= tool.timeoutMs) throw new ResponseStatusException(GATEWAY_TIMEOUT);
         response.setHeader("Server-Timing", name + ";dur=" + elapsed);
         return result;
+    }
+
+    static java.time.Duration remaining(java.time.Duration maximum) {
+        var context = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        if (context == null || !(context.getAttribute(QuestionTools.class.getName(), 0) instanceof Long deadline))
+            return maximum;
+        long left = deadline - System.nanoTime();
+        if (left <= 0) throw new ResponseStatusException(GATEWAY_TIMEOUT);
+        return java.time.Duration.ofNanos(Math.min(left, maximum.toNanos()));
     }
 
     private List<ApprovalHistory.Document> selected(String project, String account, List<Page> pages, List<Merge> merges) {
