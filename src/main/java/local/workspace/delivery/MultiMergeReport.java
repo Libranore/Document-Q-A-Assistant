@@ -153,7 +153,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             .map(i->new Item(i.scenario(),"待核实",List.of(),i.code(),i.fingerprint(),i.implementation())).toList();
         var tests=report.tests().stream().filter(t->t.source().belongsTo(m.repository()) &&
             t.source().endpoint().endsWith("/artifacts/delivery-tests.json")).toList();
-        return new Report(report.sha(),items,tests,List.of(),List.of(),report.acceptance());
+        return new Report(report.sha(),items,tests,List.of(),
+            report.deployments().stream().filter(reader::owns).toList(),report.acceptance());
     }
     private Snapshot project(Target target,Revision revision,Map<MergeRequestId,Reader> readers,boolean historical) {
         var byScenario=new LinkedHashMap<String,List<MergeCheck>>();
@@ -210,7 +211,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 if(reviewed) evidence.add(reader.citation(review.proof));
                 var check=new MergeCheck(m.repositoryId(),m.repository(),m.mr(),part.report.sha(),status,
                     row.implementation(),row.test(),evidence,reader.citations(review.discussions),reader.citations(review.suggestions.stream()
-                        .filter(s->row.approval().equals("已获批") && s.quote().contains(row.scenario())).toList()));
+                        .filter(s->row.approval().equals("已获批") && s.quote().contains(row.scenario())).toList()),
+                    projected.deployment());
                 byScenario.computeIfAbsent(row.scenario(),k->new ArrayList<>()).add(check);
                 decisions.computeIfAbsent(row.scenario(),k->new ArrayList<>()).add(row);
             }
