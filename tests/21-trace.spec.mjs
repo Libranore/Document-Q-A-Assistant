@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 async function post(api, path, data) {
   const response = await api.post(path, { data })
@@ -49,7 +49,9 @@ test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断�
   const url = 'http://127.0.0.1:' + provider.address().port + '/model'
   const redis = startRedis(18322)
   const secret = randomUUID()
+  const approved = '2026-01-01T12:30:00Z 192.168.4.8 user@sample.test {"account":"ops-private"} 支付回调最多重试 3 次。'
   const app = startApp(18321, 18322, {
+    MANUAL_MODEL_REVIEWED_TEXT: createHash('sha256').update('会话支付说明.md\0'+approved).digest('hex'),
     MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|manual,log|1;' +
       url + '|test-model|projects|question|1;https://other.invalid|test-model|personal|code|1',
     MANUAL_MODEL_OPS_KEY: secret, MANUAL_MODEL_OUTPUT: '1024', MANUAL_MODEL_TIMEOUT: '1500',
@@ -60,7 +62,7 @@ test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断�
   try {
     await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(), { timeout: 25000 }).toBe(200)
     await register(api)
-    const id = await upload(api, null, '2026-01-01T12:30:00Z 192.168.4.8 user@sample.test {"account":"ops-private"} 支付回调最多重试 3 次。')
+    const id = await upload(api, null, approved)
     const ask = async question => {
       const result = await api.post('/api/questions', { data: { question, manualIds: [id], draft: '草稿不可发送' } })
       expect(result.status()).toBe(200)
@@ -176,4 +178,49 @@ test('精确项目许可、上下文与支出上限各自生效，直接上线�
     await stop(app)
     await stop(redis)
   }
+})
+
+test('手册按经审核的原文分级，未分级片段须同时许可代码，拒发仍可读本地原文',async({playwright})=>{
+  test.setTimeout(120000)
+  const normal='支付回调最多重试 3 次。'
+  const unknown='支付回调最多重试 3 次。\nif retry_count < 3:\n    retry_count += 1'
+  const hash=createHash('sha256').update('会话支付说明.md\0'+normal).digest('hex')
+  const calls=[]
+  const provider=createServer(async(req,res)=>{
+    let body=''
+    for await(const part of req) body+=part
+    calls.push(JSON.parse(JSON.parse(body).messages[1].content))
+    res.end('data: [DONE]\n\n')
+  })
+  provider.listen(0,'127.0.0.1')
+  await once(provider,'listening')
+  const url='http://127.0.0.1:'+provider.address().port+'/model'
+  const redis=startRedis(21322)
+  try {
+    for (const grants of ['manual','manual,code']) {
+      const app=startApp(21321,21322,{MANUAL_MODEL_URL:url,MANUAL_MODEL_GRANTS:url+'|test-model|personal|'+grants+'|1',
+        MANUAL_MODEL_REVIEWED_TEXT:hash})
+      const api=await playwright.request.newContext({baseURL:'http://127.0.0.1:21321'})
+      try {
+        await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:40000}).toBe(200)
+        await register(api)
+        const ask=async id=>{
+          const response=await api.post('/api/questions',{data:{question:'支付回调重试几次？',manualIds:[id],classification:'text'}})
+          expect(response.status()).toBe(200)
+          return response.text()
+        }
+        const id=await upload(api,null,normal)
+        const before=calls.length
+        await ask(id)
+        expect(calls).toHaveLength(before+1)
+        await upload(api,id,unknown)
+        const result=await ask(id)
+        expect(calls).toHaveLength(before+(grants==='manual'?1:2))
+        if(grants==='manual') expect(result).toContain('外发许可')
+        else expect(JSON.stringify(calls.at(-1))).toContain('retry_count')
+        const source=await api.get('/api/manuals/'+id+'/versions/2/source')
+        expect((await source.json()).text).toBe(unknown)
+      } finally {await api.dispose();await stop(app)}
+    }
+  } finally {provider.close();await stop(redis)}
 })

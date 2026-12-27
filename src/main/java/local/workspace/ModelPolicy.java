@@ -87,7 +87,12 @@ public final class ModelPolicy {
     }
 
     public Lease authorize(String space,String kind,String system,JsonNode input) {
+        return authorize(space,kind,system,input,false);
+    }
+
+    Lease authorize(String space,String kind,String system,JsonNode input,boolean classifiedText) {
         var kinds=new HashSet<>(Set.of(kind));
+        if(kind.equals("manual") && !classifiedText) kinds.add("code");
         String raw=input.toString();
         if(raw.length()>context) throw deny("context");
         StringBuilder text=new StringBuilder();

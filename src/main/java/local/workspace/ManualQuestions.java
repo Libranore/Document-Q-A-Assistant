@@ -60,12 +60,15 @@ class ManualQuestions {
     private final ObjectMapper json;
     private final ModelPolicy policy;
     private final ModelTrace traces;
+    private final java.util.Set<String> reviewedText;
     private final String key;
     private final HttpClient model = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
     ManualQuestions(Manuals manuals, Conversations conversations, ObjectMapper json, ModelPolicy policy,
-                    ModelTrace traces, @Value("${manual.model.key:}") String key) {
+                    ModelTrace traces, @Value("${manual.model.key:}") String key,
+                    @Value("${manual.model.reviewed-text:}") String reviewedText) {
+        this.reviewedText=reviewedText.isBlank()?java.util.Set.of():java.util.Set.copyOf(List.of(reviewedText.split(",")));
         this.manuals = manuals;
         this.conversations = conversations;
         this.json = json;
@@ -135,6 +138,10 @@ class ManualQuestions {
                         excerpt.offset(), excerpt.heading(), excerpt.text()));
             }
         }
+        // A client cannot classify material. Prior generated text also has no approval.
+        boolean classifiedText=!reviewedText.isEmpty() && context.isEmpty() && !scope.isEmpty() && scope.stream()
+            .allMatch(manual -> reviewedText.contains(ModelPolicy.digest(manual.filename()+"\0"+
+                manuals.sourceText(manual.latestAvailableVersion().id()))));
         var scopeEvent = Map.of("type", "scope", "scope", answerScope, "conversationId", conversation);
         UUID turn = conversations.begin(conversation, question, json.writeValueAsString(List.of(scopeEvent)));
         return output -> {
@@ -145,7 +152,7 @@ class ManualQuestions {
                 events.write(scopeEvent);
                 var stream = new ModelItems(events, passages);
                 var payload = json.valueToTree(Map.of("question",question,"passages",passages,"history",context));
-                try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload)) {
+                try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload,classifiedText)) {
                     trace.call(lease,INSTRUCTIONS);
                     askModel(lease.content,stream,trace);
                 }
