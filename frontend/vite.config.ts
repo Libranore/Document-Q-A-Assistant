@@ -30,7 +30,7 @@ const libraryRoutes = [
   { path: '/api/workbench/projects/[a-f0-9-]{36}/responsibility', methods: ['GET'] },
   { path: '/api/projects/[a-f0-9-]{36}/tasks/[a-f0-9-]{36}/(transfer|cancel)', methods: ['POST'] },
   { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
-  { path: library + '/(?:repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },
+  { path: library + '/(?:repositories|conversations(?:[?]history=true(?:&offset=[1-9][0-9]{0,9})?)?)', methods: ['GET'] },
   { path: conversation + '(?:/events|/evidence/[a-f0-9]{64}(?:[?]expand=true)?)?', methods: ['GET'] },
   { path: '/api/questions|' + library + '/questions[?]background=true|' + conversation + '/(?:resume|stop|retry)', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '/turns/' + objectId + '/stop', methods: ['POST'] },
