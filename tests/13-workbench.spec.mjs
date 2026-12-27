@@ -52,3 +52,45 @@ test('离任保留历史，过期转交拒绝，取消只审计一次',async({pa
   expect(closed.history.map(e=>e.action)).toEqual(['创建','转交','转交','取消']);
   expect(closed.history.at(-1).reason).toBe('本轮暂停');
 });
+
+test('旧页双标签与工作台转交交错，旧任期不能再次转交或取消',async({page,request,playwright,baseURL})=>{
+  test.setTimeout(90000);
+  const api=page.request;
+  const {owner,id,root,task,url}=await fixture(api);
+  const third=await playwright.request.newContext({baseURL});
+  const guest=await register(request),next=await register(third);
+  for(const [ctx,member] of [[request,guest],[third,next]]) {
+    await post(api,root+'/members',{account:member.account});
+    await post(ctx,root+'/accept');
+  }
+  await third.dispose();
+  const tab=await page.context().newPage();
+  async function open(view,account) {
+    await view.goto('/projects.html?project='+id);
+    await view.getByRole('button',{name:'查看交付任务'}).click();
+    await view.getByLabel('接手成员').selectOption(account);
+  }
+  async function act(view,action,name) {
+    const result=view.waitForResponse(r=>r.url().endsWith(url+'/'+action));
+    await view.getByRole('button',{name,exact:true}).click();
+    return (await result).status();
+  }
+  await open(page,guest.account);
+  await open(tab,next.account);
+  expect(await act(page,'transfer','转交任务')).toBe(200);
+  expect(await act(tab,'transfer','转交任务')).toBe(409);
+  await expect(tab.locator('#error')).toContainText('已更新');
+  const current=async()=> (await (await api.get(url)).json());
+  expect((await current()).history.map(e=>e.action)).toEqual(['创建','转交']);
+  await open(tab,next.account);
+  await tab.getByLabel('取消原因').fill('过期取消');
+  await page.goto('/workbench/p/'+id);
+  await page.getByText('待分配 · 0').click();
+  await page.getByLabel('接手成员').selectOption(owner.account);
+  await page.getByRole('button',{name:'确认转交'}).click();
+  await expect(page.getByText('已转交，接手人须重新阅读报告')).toBeVisible();
+  expect(await act(tab,'cancel','取消交付任务')).toBe(409);
+  const latest=await current();
+  expect(latest).toMatchObject({owner:owner.account,read:false,status:'IN_PROGRESS'});
+  expect(latest.history.map(e=>e.action)).toEqual(['创建','转交','转交']);
+});
