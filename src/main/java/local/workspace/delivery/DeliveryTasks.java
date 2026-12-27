@@ -98,7 +98,10 @@ class DeliveryTasks {
         }
     }
     private static Status state(boolean completed,Integer version,String cancellationReason) {
-        if(cancellationReason!=null) return Status.CANCELLED;
+        return state(completed,version,cancellationReason!=null);
+    }
+    static Status state(boolean completed,Integer version,boolean cancelled) {
+        if(cancelled) return Status.CANCELLED;
         return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
     }
     record Summary(String id,String creator,String owner,boolean completed,Status status) {}
@@ -281,7 +284,10 @@ class DeliveryTasks {
     }
     // Starting a draft and detaching a repository must see one another's committed scope.
     private void lockProject(String project) {
-        data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
+        // A concurrent start holds the project until its first report commits.
+        // Use the same bounded H2 wait as the task lock below.
+        String lock=data.postgres?"for update":"for update wait 15";
+        data.db.queryForObject("select id from delivery_project where id=? "+lock,String.class,project);
     }
     List<String> dependingOn(String project,long repositoryId,Long original) {
         var ids=data.db.queryForList("""

@@ -13,7 +13,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 // A report, cached answer or expanded citation may span many GitLab requests.
 // Discard the entire response if the viewer changed bindings during that time.
-@RestControllerAdvice(assignableTypes={ProjectQuestions.class,ProjectSearch.class,DeliveryTasks.class,ProjectRepositories.class})
+@RestControllerAdvice(assignableTypes={ProjectQuestions.class,ProjectSearch.class,DeliveryTasks.class,ProjectRepositories.class,WorkbenchSummary.class})
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class GitLabReadGuard implements ResponseBodyAdvice<Object> {
     private static final String KEY=GitLabReadGuard.class.getName();
@@ -28,7 +28,11 @@ class GitLabReadGuard implements ResponseBodyAdvice<Object> {
 
     @ModelAttribute
     void capture(HttpServletRequest request) {
-        request.setAttribute(KEY,personal.revision(Accounts.current(request)));
+        String account=Accounts.current(request);
+        String expected=request.getHeader("X-Session-Generation");
+        if(expected!=null && !expected.equals(request.getSession(false).getAttribute("generation")))
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        request.setAttribute(KEY,personal.revision(account));
     }
     @Override public boolean supports(MethodParameter method,Class<? extends HttpMessageConverter<?>> converter) {
         return true;
