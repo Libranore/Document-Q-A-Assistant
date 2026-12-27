@@ -56,7 +56,6 @@ class ProjectRepositories {
         for(long number:ids) {
             try {
                 var source=sync.verified(id,account,number);
-                if(source!=null && source.lastSuccess()==null) source=sync.access(id,account,number);
                 if(source!=null) visible.add(new Source(number,source.repository(),git.host+"/"+source.repository(),source.healthy(),source.lastSuccess()));
             } catch(GitLab.InvalidCredential revoked) {
                 return new Listing(List.of(),true);
@@ -97,6 +96,20 @@ class ProjectRepositories {
     }
     @PostMapping(value="/repositories",consumes="application/json")
     Map<String,Object> associate(@PathVariable String id,@RequestBody Selection input,HttpServletRequest request) {
+        var result=associateOnly(id,input,request);
+        // The legacy command expects an initial sync. Never run it in a polling GET or under the association lock.
+        String account=Accounts.current(request);
+        for(long number:new LinkedHashSet<>(input.repositoryIds)) {
+            try {
+                sync.access(id,account,number);
+            } catch(ResponseStatusException unavailable) {
+                if(!unavailable.getStatusCode().is5xxServerError()) throw unavailable;
+            }
+        }
+        projects.owner(id,account);
+        return result;
+    }
+    private Map<String,Object> associateOnly(String id,Selection input,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
         if(input.repositoryIds==null || input.repositoryIds.isEmpty() || input.repositoryIds.stream().anyMatch(n->n==null || n<=0))
