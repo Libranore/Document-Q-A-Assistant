@@ -132,10 +132,20 @@ test('相同发布时间按稳定标识跨页，迟到的旧游标在版本改�
     const query=cursor=>request.get(base+'/api/workbench/activity',{params:{
       project:id,window:'week',section:'documents',cursor
     }});
+    const summary=async()=> (await request.get(base+'/api/workbench/activity',{params:{project:id,window:'week'}})).json();
+    const seen=receipt=>post(request,base+'/api/workbench/activity/seen',receipt);
+    const preview=await summary();
+    await seen(preview.receipt);
+    await summary();
     const first=await (await query()).json();
     const next=await (await query(first.nextCursor)).json();
     const items=[...first.items,...next.items];
     expect(items).toHaveLength(12);
+    expect(items.filter(row=>row.fresh).map(row=>row.key)).toEqual(items.slice(3).map(row=>row.key));
+    await seen(next.receipt);
+    expect((await (await query()).json()).items.filter(row=>row.fresh)).toHaveLength(7);
+    await seen(first.receipt);
+    expect((await (await query()).json()).items.filter(row=>row.fresh)).toHaveLength(0);
     expect(new Set(items.map(i=>i.at)).size).toBe(1);
     const keys=items.map(i=>i.key);
     expect(keys).toEqual([...new Set(keys)].sort());

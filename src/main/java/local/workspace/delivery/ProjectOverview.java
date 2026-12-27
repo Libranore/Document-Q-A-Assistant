@@ -27,9 +27,11 @@ class ProjectOverview {
     }
     enum Window { today, week }
     enum Section { open, risks, changes, documents }
-    record Entry(String key,String project,String title,Instant at,String reason) {}
+    record Entry(String key,String project,String title,Instant at,String reason,Boolean fresh) {
+        Entry(String key,String project,String title,Instant at,String reason) {this(key,project,title,at,reason,null);}
+    }
     record Receipt(String token) {}
-    record Display(String account,String space,Window window,Instant asOf) {}
+    record Display(String account,String space,Window window,Instant asOf,List<Entry> shown) {}
     record Result(Instant asOf,String zone,Instant previous,String factsRevision,Map<Section,Integer> counts,
                   Map<Section,List<Entry>> highlights,List<Entry> items,String nextCursor,Receipt receipt) {}
 
@@ -113,9 +115,36 @@ class ProjectOverview {
             if(start>=rows.size() || !cursor.equals(page(binding,start))) throw new ResponseStatusException(CONFLICT);
         }
         int end=Math.min(start+SIZE,rows.size());
-        Receipt receipt=section==null?issue(request,new Display(account,space,window,now)):null;
-        return new Result(now,ZONE.getId(),previous,revision,counts,highlights,rows.subList(start,end),
+        var displayed=rows.subList(start,end);
+        boolean events=section==Section.changes || section==Section.documents;
+        if(project!=null) {
+            var seen=new HashSet<>(data.db.queryForList("""
+                select event_key from workbench_project_seen where account=? and space_id=? and period=?
+                """,String.class,account,space,window.name()));
+            for(var group:List.of(Section.changes,Section.documents))
+                highlights.put(group,mark(highlights.get(group),seen));
+            if(events) displayed=mark(displayed,seen);
+        }
+        var shown=section==null?highlights.get(Section.changes):displayed;
+        Receipt receipt=section==null || project!=null && events
+            ?issue(request,new Display(account,space,window,now,List.copyOf(shown))):null;
+        return new Result(now,ZONE.getId(),previous,revision,counts,highlights,displayed,
             end<rows.size()?page(binding,end):null,receipt);
+    }
+
+    private List<Entry> mark(List<Entry> rows,Set<String> seen) {
+        return rows.stream().map(e->new Entry(e.key,e.project,e.title,e.at,e.reason,!seen.contains(e.key))).toList();
+    }
+
+    private void recordProject(Display display) {
+        var cutoff=display.asOf.atZone(ZONE).toLocalDate().minusDays(display.window==Window.today?0:6)
+            .atStartOfDay(ZONE).toInstant();
+        data.db.update("delete from workbench_project_seen where account=? and space_id=? and period=? and occurred<?",
+            display.account,display.space,display.window.name(),Timestamp.from(cutoff));
+        for(var item:display.shown) data.db.update("""
+            insert into workbench_project_seen(account,space_id,period,event_key,occurred)
+            values(?,?,?,?,?) on conflict do nothing
+            """,display.account,display.space,display.window.name(),item.key,Timestamp.from(item.at));
     }
 
     private String page(String binding,int start) {
@@ -150,7 +179,10 @@ class ProjectOverview {
         synchronized(pending) {display=pending.remove(receipt.token);}
         if(display==null || !account.equals(display.account)) throw new ResponseStatusException(CONFLICT);
         data.tx.executeWithoutResult(tx->{
-            if(!display.space.equals("personal")) projects.require(display.space,account);
+            if(!display.space.equals("personal")) {
+                projects.require(display.space,account);
+                recordProject(display);
+            }
             var at=Timestamp.from(display.asOf);
             data.db.update("""
                 insert into workbench_visit(account,space_id,period,seen_at) values(?,?,?,?) on conflict do nothing

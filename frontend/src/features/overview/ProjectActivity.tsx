@@ -6,7 +6,7 @@ import { Button } from '@/ui/button'
 
 const labels = { open: '当前未结', risks: '需要关注', changes: '最近变化', documents: '近期资料' }
 type Section = keyof typeof labels
-type Entry = { key: string; title: string; at?: string; reason: string }
+type Entry = { key: string; title: string; at?: string; fresh?: boolean; reason: string }
 type Snapshot = {
   counts: Record<Section, number>; highlights: Record<Section, Entry[]>; zone: string
   items: Entry[]; receipt?: { token: string }; previous?: string; asOf: string; nextCursor?: string
@@ -23,7 +23,7 @@ function Rows({ entries, label, previous }: { entries: Entry[]; label: string; p
     <li className="grid gap-1 border-b py-3 text-sm break-all" key={entry.key}>
       <span>{entry.title} · {entry.reason}</span>
       <small className="text-muted">
-        {previous && entry.at && Date.parse(entry.at) > Date.parse(previous) && <b className="mr-2 text-link">新增</b>}
+        {previous && (entry.fresh ?? (entry.at && Date.parse(entry.at) > Date.parse(previous))) && <b className="mr-2 text-link">新增</b>}
         {time(entry.at)}
       </small>
     </li>)}</ol>
@@ -79,7 +79,8 @@ export function ProjectActivity({ generation, project }: Scope) {
     },
   })
   const data = summary.isSuccess && summary.data.counts ? summary.data : undefined
-  const receipt = data?.receipt
+  const receipt = section ? (data && detail.isSuccess && !detail.isFetching ? detail.data.receipt : undefined)
+    : !summary.isFetching ? data?.receipt : undefined
   useEffect(() => {
     if (!receipt || !panel.current) return
     const controller = new AbortController()
