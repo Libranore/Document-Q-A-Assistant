@@ -1,3 +1,4 @@
+import { AssistantFrame } from '@/features/history/Assistant'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
@@ -23,14 +24,16 @@ function Source({ api, generation, project, path, version }: Scope & {
   )
 }
 
-export function Reader(props: Parameters<typeof Source>[0]) {
+export function Reader(props: Parameters<typeof Source>[0] & { manual?: string }) {
   return (
     <Dialog>
       <DialogTrigger asChild>
         <Button size="sm" variant="link">查看 V{props.version.number} 原文</Button>
       </DialogTrigger>
-      <DialogContent className="inset-y-0 right-0 w-full max-w-[700px] max-h-dvh p-6">
-        <Source {...props} />
+      <DialogContent className="inset-0 h-dvh max-h-dvh w-full">
+        <AssistantFrame detail manual={props.manual ? { id: props.manual, version: props.version.number } : undefined}>
+          <div className="mx-auto max-w-3xl p-6"><Source {...props} /></div>
+        </AssistantFrame>
       </DialogContent>
     </Dialog>
   )

@@ -53,7 +53,7 @@ class InquiryUpdates {
             String version=state.status()+"-"+state.completed().size()+"-"+state.calls();
             if(version.equals(watch.version.getAndSet(version))) return;
             stream.send(SseEmitter.event().name("progress").id(version).data(state));
-            if(state.status().equals("complete") || state.status().equals("paused")) {
+            if(!state.status().equals("running") && !state.status().equals("waiting")) {
                 streams.remove(stream);
                 stream.complete();
             }

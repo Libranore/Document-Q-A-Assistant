@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.*;
+import local.workspace.ModelTrace;
 import static local.workspace.delivery.ProjectEvidence.slice;
 import local.workspace.delivery.ProjectEvidence.Evidence;
 import java.util.*;
@@ -48,7 +49,9 @@ class ProjectQuestions {
     private static final DecisionInquiry.Plan DEFAULT_PLAN=new DecisionInquiry.Plan("","","decision");
     private final DeliveryTasks tasks;
     private final DeliveryRuns deliveryRuns;
-    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns) {
+    private final ModelTrace traces;
+    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns,ModelTrace traces) {
+        this.traces=traces;
         this.deliveryRuns=deliveryRuns;
         this.tasks=tasks;
         this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.runs=runs; this.evidence=evidence; this.search=search;
@@ -184,7 +187,12 @@ class ProjectQuestions {
                 String key=UUID.randomUUID().toString();
                 data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
                     sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
-                return conversation(id,key,request,response);
+                var trace=traces.begin("release",key,key);
+                trace.stage("delivery-lookup");
+                var chat=conversation(id,key,request,response);
+                trace.finish("complete",resolution.partial || chat.deliverySources().isEmpty(),
+                    chat.deliverySources().stream().map(DeliveryTasks.Citation::digest).toList());
+                return chat;
             });
             if(release!=null) return release;
         }
@@ -192,6 +200,32 @@ class ProjectQuestions {
         if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId());
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
+    }
+    record Control(String id, InquiryRuns.Progress run) {}
+
+    @PostMapping("/conversations/{key}/stop")
+    Control stop(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        runs.stop(id,Accounts.current(request),key);
+        return new Control(key,runs.progress(key));
+    }
+
+    @PostMapping("/conversations/{key}/retry")
+    Control retry(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var original=saved(id,key,account);
+        if (!"stopped".equals(runs.progress(key).status())) throw new ResponseStatusException(CONFLICT);
+        var scope=original.result.scope();
+        var sources=evidence.questionSources(id,account,original.cutoff,scope);
+        Long repo=scope==null?null:scope.repositoryId();
+        if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
+            throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
+        if (REPOSITORY.matcher(original.question).find() && !visibleNames(original.question,readableRepositories(id,account)))
+            throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
+        for (var ref:original.result.answer().citations())
+            if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
+                throw new ResponseStatusException(CONFLICT,"原依据已不可读，请重新核对范围");
+        String next=runs.retry(id,account,key);
+        return new Control(next,runs.progress(next));
     }
     @PostMapping("/conversations/{key}/resume")
     Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
