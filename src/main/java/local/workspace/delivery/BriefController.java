@@ -27,6 +27,14 @@ class BriefController {
         return jobs.cancel(Accounts.current(request),jobId);
     }
 
+    @GetMapping("/current")
+    ResponseEntity<BriefJobs.Status> current(@RequestParam ProjectOverview.Window window,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var status=jobs.latest(account,window);
+        if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);
+        return status.map(ResponseEntity::ok).orElseGet(()->ResponseEntity.noContent().build());
+    }
+
     @GetMapping("/{jobId}")
     BriefJobs.Status status(@PathVariable String jobId,HttpServletRequest request) {
         String account=Accounts.current(request);

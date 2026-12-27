@@ -21,9 +21,11 @@ type Job = Scope & { jobId: string; state: keyof typeof messages; billingUncerta
 
 export function BriefAnalysis({ generation, scope }: { generation: string; scope: Scope }) {
   const headers = { 'X-Session-Generation': generation, 'Content-Type': 'application/json' }
-  async function read(path: string, init: RequestInit): Promise<Job> {
+  const current = '/current?window=' + scope.window
+  async function read(path: string, init: RequestInit): Promise<Job | null> {
     const response = await fetch(endpoint + path, { ...init, headers, cache: 'no-store', redirect: 'error' })
     if (!response.ok) throw new Error(String(response.status))
+    if (path === current && response.status === 204) return null
     const job: Job = await response.json()
     if (job.window !== scope.window || job.factsRevision !== scope.factsRevision || job.accessRevision !== scope.accessRevision) {
       throw new Error('409')
@@ -34,13 +36,14 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     mutationFn: () => read('/refresh', { method: 'POST', body: JSON.stringify(scope) }),
     gcTime: 0, retry: false,
   })
-  const id = request.data?.jobId
+  const path = request.data ? '/' + request.data.jobId : current
   const status = useQuery({
-    queryKey: [generation, 'brief-job', id], enabled: !!id, gcTime: 0, retry: false,
-    queryFn: ({ signal }) => read('/' + id, { signal }),
+    queryKey: [generation, 'brief-job', scope, path], gcTime: 0, retry: false,
+    queryFn: ({ signal }) => read(path, { signal }),
     refetchOnWindowFocus: 'always',
     refetchInterval: query => {
-      const state = query.state.data?.state
+      if (!query.state.data) return false
+      const state = query.state.data.state
       if (state === 'dead' || state === 'uncertain' || state === 'failed' || state === 'stale' || state === 'cancelled') return false
       return state === 'delayed' || state === 'complete' ? 5000 : 1500
     },
@@ -52,8 +55,9 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
   })
   const error = request.error ?? status.error
   const job = error || request.isPending ? undefined : status.data ?? request.data
-  const waiting = job && ['pending', 'ready', 'waiting', 'running', 'delayed'].includes(job.state)
-  const hint = request.isPending ? '正在提交…' : error?.message === '409' ? messages.stale
+  const id = job?.jobId
+  const waiting = !!job && ['pending', 'ready', 'waiting', 'running', 'delayed'].includes(job.state)
+  const hint = request.isPending ? '正在提交…' : status.isPending ? '正在核对解读状态…' : error?.message === '409' ? messages.stale
     : error ? '解读暂不可用，请稍后重试。' : job ? messages[job.state] : '仅解读本人的未结数量和窗口内变化总数。'
   return <div className="mt-4 rounded-xl border px-3 py-2 text-sm">
     <div className="flex flex-wrap items-center gap-2">
@@ -61,7 +65,9 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
       <h3 className="mr-auto font-semibold">AI 解读</h3>
       {waiting && id && <Button size="sm" variant="ghost" disabled={cancel.isPending}
         onClick={() => cancel.mutate(id)}>取消解读</Button>}
-      <Button size="sm" variant="outline" disabled={request.isPending || waiting}
+      {status.isError && <Button size="sm" variant="ghost" disabled={status.isFetching}
+        onClick={() => void status.refetch()}>重新核对</Button>}
+      <Button size="sm" variant="outline" disabled={request.isPending || status.isPending || status.isError || waiting}
         onClick={() => request.mutate()}>刷新解读</Button>
     </div>
     {cancel.isError && waiting && cancel.variables === id && <p role="alert">未确认取消，请核对任务状态。</p>}

@@ -59,6 +59,8 @@ test('只读概览不派发，离线并发申请只建一个作业，按本人�
     await register(api, login())
     const data = await scope(api)
     await scope(api, 'week')
+    const current = root + '/current?window=today'
+    expect((await api.get(current)).status()).toBe(204)
     const refresh = () => api.post(root + '/refresh', { data })
     const results = await Promise.all(Array.from({ length: 5 }, refresh))
     for (const res of results) expect(res.status()).toBe(202)
@@ -70,6 +72,11 @@ test('只读概览不派发，离线并发申请只建一个作业，按本人�
     expect(await status.json()).toMatchObject({ ...data, state: 'delayed', result: null })
     await register(other, login())
     expect((await other.get(path)).status()).toBe(404)
+    expect((await other.get(current)).status()).toBe(204)
+    expect((await api.get(root + '/current?window=week')).status()).toBe(204)
+    expect(await (await api.get(current)).json()).toEqual(await status.json())
+    expect((await api.post('/api/projects', { data: { name: '范围已变化' } })).status()).toBe(200)
+    expect((await api.get(current)).status()).toBe(204)
     expect((await api.get(activity)).status()).toBe(200)
   } finally {
     await stop(app)
@@ -204,9 +211,10 @@ test('恢复边界：仅本人可取消，已取消的消息不能再次执行',
   const db = database(info)
   const api = await playwright.request.newContext({ baseURL })
   const other = await playwright.request.newContext({ baseURL })
-  const app = db.start()
+  const user = login()
+  let app = db.start()
   try {
-    await register(api, login())
+    await register(api, user)
     await register(other, login())
     const data = await scope(api)
     const refresh = async () => (await api.post(root + '/refresh', { data })).json()
@@ -215,7 +223,17 @@ test('恢复边界：仅本人可取消，已取消的消息不能再次执行',
     expect((await other.post(path + '/cancel')).status()).toBe(404)
     expect((await api.post(path + '/cancel')).status()).toBe(200)
     expect(await (await api.get(path)).json()).toMatchObject({ state: 'cancelled', result: null })
-    expect((await refresh()).jobId).not.toBe(jobId)
+    const replacement = await refresh()
+    expect(replacement.jobId).not.toBe(jobId)
+    const current = root + '/current?window=today'
+    expect((await (await api.get(current)).json()).jobId).toBe(replacement.jobId)
+    await stop(app)
+    db.sql("update brief_job set state='complete',result_text='旧解读',analyzed_at=1,expires_at=2 where not cancelled")
+    app = db.start()
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+      { timeout: 35000 }).toBe(200)
+    expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+    expect((await api.get(current)).status()).toBe(204)
   } finally {
     await stop(app)
     await api.dispose()
@@ -504,7 +522,7 @@ test('真实消费断点：事务已提交丢失偏移，重投确认后进程�
   expect(db.sql("select count(*) from brief_job where state='complete' and attempts=1")).toMatch(/\n1\r?\n/)
 })
 
-test('模型已接收时取消并重启，保留结果不明和费用提示且不重发',async({playwright},info)=>{
+test('模型已接收时取消并重启，保留结果不明和费用提示且不重发',async({playwright,browser},info)=>{
   test.skip(!process.env.BRIEF_ROCKETMQ_HOME,'需要本地 RocketMQ')
   test.setTimeout(180000)
   const db=database(info), user=login(), api=await playwright.request.newContext({baseURL})
@@ -541,6 +559,23 @@ test('模型已接收时取消并重启，保留结果不明和费用提示且�
     await expect.poll(()=>readFileSync(info.outputPath('broker.log'),'utf8'),{timeout:18000}).toContain('Duplicate acknowledged')
     const status=await (await api.get(path)).json()
     expect(status).toMatchObject({jobId,state:'cancelled',billingUncertain:true,result:null})
+    const restored=await api.get(root+'/current?window=today')
+    expect(restored.status()).toBe(200)
+    expect(await restored.json()).toEqual(status)
+    const page=await browser.newPage({storageState:await api.storageState()})
+    const writes=[]
+    page.on('request',req=>{
+      if(req.url().includes(root) && req.method()!=='GET') writes.push(req.url())
+    })
+    try {
+      await page.goto(baseURL+'/workbench/')
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      await page.reload()
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      await expect(page.getByText(/本次解读已取消/)).toBeVisible()
+      await expect(page.getByRole('button',{name:'刷新解读'})).toBeEnabled()
+      expect(writes).toEqual([])
+    } finally {await page.close()}
     expect(calls).toBe(1)
   } finally {
     finish()

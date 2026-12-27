@@ -130,6 +130,15 @@ class BriefJobs {
         });
     }
 
+    Optional<Status> latest(String account,Window window) {
+        // A read must never create a target or enqueue a replacement for a cancelled call.
+        return data.db.queryForList("""
+            select job_id from brief_target where account=? and period=? and job_id is not null
+            """,String.class,account,window.name()).stream().findFirst()
+            .map(job->status(account,job,overview.personalFacts(account,window)))
+            .filter(job->job.window==window && !"stale".equals(job.state));
+    }
+
     Status get(String account,String job) {
         var period=data.db.queryForList("select period from brief_job where account=? and job_id=?",
             String.class,account,job).stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
