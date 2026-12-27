@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 const retryDelivery=new Set();
 const historyOutages = new Set();
 const heldQuestions = new Map();
+const trackedQuestions = new Map();
 let releaseVersionAnswer;
 createServer(async (request, response) => {
   if (request.url === '/health') return response.end('OK');
@@ -17,6 +18,12 @@ createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
+  if (request.url === '/manual-call-count') {
+    if (request.method === 'PUT') trackedQuestions.set(payload.question, 0);
+    const calls = trackedQuestions.get(payload.question);
+    if (request.method === 'DELETE') trackedQuestions.delete(payload.question);
+    return response.end(JSON.stringify({calls}));
+  }
   if (request.url === '/hold-history') {
     if(request.method==='PUT') heldQuestions.set(payload.question,[]);
     else {
@@ -31,6 +38,7 @@ createServer(async (request, response) => {
     return response.end();
   }
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
+  if (trackedQuestions.has(input.question)) trackedQuestions.set(input.question, trackedQuestions.get(input.question) + 1);
   if(input.task==='delivery-impact') {
     const affected=Object.fromEntries(Object.keys(input.previous).map(s=>[s,'affected']));
     return response.end(JSON.stringify({choices:[{message:{content:JSON.stringify(affected)}}]}));
@@ -109,6 +117,8 @@ createServer(async (request, response) => {
   for (let i=0; i<items.length; i++) {
     const line = JSON.stringify(items[i]) + '\n';
     delta(line.slice(0,7)); delta(line.slice(7));
+    if (i === 0 && heldQuestions.has(input.question))
+      await new Promise(resolve => heldQuestions.get(input.question).push(resolve))
     if (i === 0 && input.question.includes('等待版本整理')) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 30000);
