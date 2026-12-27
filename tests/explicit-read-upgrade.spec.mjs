@@ -57,8 +57,11 @@ test('旧库升级清除在办任务自动已读，保留已完成和取消历�
     // A pre-Flyway schema is also available in the current package for offline CI.
     sql(legacySchema);
   }
-  sql(legacyTasks);
+  sql(legacyTasks+"insert into delivery_member values('p','owner',true);");
   await boot(request,{WORKBENCH_ENABLED:'true'});
+  expect(sql(`select count(*) from delivery_member m left join delivery_membership_revision v
+    on v.project=m.project and v.account=m.account
+    where m.project='p' and m.account='owner' and m.accepted and v.revision is null`)).toMatch(/\n1\r?\n/);
   expect(sql("select viewed_revision from delivery_task where id='open'")).toContain('null');
   expect(sql(`select viewed_revision from delivery_task where id='done' and completed
     and exists(select 1 from delivery_task_snapshot where task='done' and report='frozen')`)).toMatch(/\n8\r?\n/);
@@ -67,6 +70,7 @@ test('旧库升级清除在办任务自动已读，保留已完成和取消历�
   sql(`insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account,viewed_revision,viewed_by,viewed_at)
     values ('new','p','repo',4,3,'prod','owner','owner',10,'owner','2026-10-01T12:00:00Z')`);
   await boot(request,{WORKBENCH_ENABLED:'false'});
+  expect(sql(`select count(*) from "delivery_flyway_history" where "version"='2' and "success"`)).toMatch(/\n1\r?\n/);
   expect(sql("select viewed_revision from delivery_task where id='open'")).toContain('null');
   expect(sql(`select viewed_revision from delivery_task where id='new' and viewed_by='owner'
     and viewed_at='2026-10-01T12:00:00Z' and responsibility_version=0`)).toMatch(/\n10\r?\n/);

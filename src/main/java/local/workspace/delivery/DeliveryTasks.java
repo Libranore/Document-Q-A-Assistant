@@ -74,8 +74,19 @@ class DeliveryTasks {
             return sha==null && TestedVersion.sameSet(versions,new HashSet<>(latest.versions));
         }
     }
-    record Transfer(String account) {}
-    record Cancellation(String reason) {}
+    record Transfer(String account,JsonNode responsibilityVersion) {}
+    record Cancellation(String reason,JsonNode responsibilityVersion) {}
+
+    private void requireTerm(Task task,JsonNode version) {
+        if(version!=null && Confirmation.integer(version)!=task.responsibilityVersion)
+            throw new ResponseStatusException(CONFLICT);
+    }
+
+    private View responsibilityOnly(Task task,String creator,String account) {
+        return new View(task.id,task.creator,task.owner,task.completed,task.unread(),
+            task.status()==Status.IN_PROGRESS && creator.equals(account),task.canCancel(account,creator),
+            "",events(task),List.of(),task.status(),null,null,null,null,List.of());
+    }
     enum Status { DRAFT, IN_PROGRESS, COMPLETED, CANCELLED }
     record Start(int version) {}
     record Task(String id,Target target,String creator,String owner,boolean completed,Integer draftVersion,String sha,String cancellationReason,
@@ -98,7 +109,10 @@ class DeliveryTasks {
         }
     }
     private static Status state(boolean completed,Integer version,String cancellationReason) {
-        if(cancellationReason!=null) return Status.CANCELLED;
+        return state(completed,version,cancellationReason!=null);
+    }
+    static Status state(boolean completed,Integer version,boolean cancelled) {
+        if(cancelled) return Status.CANCELLED;
         return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
     }
     record Summary(String id,String creator,String owner,boolean completed,Status status) {}
@@ -281,7 +295,10 @@ class DeliveryTasks {
     }
     // Starting a draft and detaching a repository must see one another's committed scope.
     private void lockProject(String project) {
-        data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
+        // A concurrent start holds the project until its first report commits.
+        // Use the same bounded H2 wait as the task lock below.
+        String lock=data.postgres?"for update":"for update wait 15";
+        data.db.queryForObject("select id from delivery_project where id=? "+lock,String.class,project);
     }
     List<String> dependingOn(String project,long repositoryId,Long original) {
         var ids=data.db.queryForList("""
@@ -519,12 +536,17 @@ class DeliveryTasks {
         String account=Accounts.current(request);
         var membership=projects.require(project,account);
         return runs.execute("cancel",response,()->data.tx.execute(tx->{
+            lockProject(project);
             var task=task(project,id);
+            projects.require(project,account);
+            requireTerm(task,input.responsibilityVersion);
             if(task.status()!=Status.IN_PROGRESS) throw new ResponseStatusException(CONFLICT);
             if(!task.canCancel(account,membership.creator())) throw new ResponseStatusException(FORBIDDEN);
-            if(input.reason==null || input.reason.matches("(?U)[\\s\\uFEFF]*")) throw new ResponseStatusException(BAD_REQUEST);
-            data.db.update("update delivery_task set cancellation_reason=? where id=?",input.reason.strip(),id);
+            String reason=input.reason==null?"":input.reason.replaceAll("(?U)^[\\s\\p{Cf}\\p{Cc}]+|[\\s\\p{Cf}\\p{Cc}]+$","");
+            if(reason.isEmpty()) throw new ResponseStatusException(BAD_REQUEST);
+            data.db.update("update delivery_task set cancellation_reason=? where id=?",reason,id);
             event(id,"取消",account,task.owner);
+            if(input.responsibilityVersion!=null) return responsibilityOnly(task(project,id),membership.creator(),account);
             return report(project,task(project,id),account,false,null);
         }));
     }
@@ -542,10 +564,12 @@ class DeliveryTasks {
         return runs.execute("transfer",response,()->data.tx.execute(tx->{
             lockProject(project);
             var task=task(project,id);
+            requireTerm(task,input.responsibilityVersion);
             if(task.status()!=Status.IN_PROGRESS || task.owner.equals(input.account)) throw new ResponseStatusException(CONFLICT);
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=?,"+RESET_READING+" where id=?",input.account,id);
             event(id,"转交",account,input.account);
+            if(input.responsibilityVersion!=null) return responsibilityOnly(task(project,id),account,account);
             return report(project,task(project,id),account,false,null);
         }));
     }

@@ -3,6 +3,8 @@ import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
+const responsibilityRead = new RegExp('^/api/workbench/projects/[a-f0-9-]{36}/responsibility$')
+const responsibilityWrite = new RegExp('^/api/projects/[a-f0-9-]{36}/tasks/[a-f0-9-]{36}/(transfer|cancel)$')
 const port = Number(process.env.WORKBENCH_BACKEND_PORT ?? 8088)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('WORKBENCH_BACKEND_PORT 无效')
 const backend = 'http://127.0.0.1:' + port
@@ -22,7 +24,8 @@ export default defineConfig(({ command }) => ({
         }
         if (path.startsWith('/api/')) {
           const origin = 'http://127.0.0.1:' + req.socket.localPort
-          const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE'] : ['GET']
+          const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE']
+            : responsibilityWrite.test(path) ? ['POST'] : ['GET']
           if (req.headers.host !== origin.slice(7) || !allowed.includes(req.method ?? '') ||
               (req.method !== 'GET' || req.headers.origin) && req.headers.origin !== origin) {
             res.writeHead(403).end()
@@ -37,7 +40,11 @@ export default defineConfig(({ command }) => ({
   server: {
     host: '127.0.0.1',
     cors: false,
-    proxy: { '^/api/(account-session|projects)$': { target: backend, changeOrigin: true } },
+    proxy: {
+      '^/api/(account-session|projects)$': { target: backend, changeOrigin: true },
+      [responsibilityRead.source]: { target: backend, changeOrigin: true },
+      [responsibilityWrite.source]: { target: backend, changeOrigin: true },
+    },
   },
   test: { environment: 'jsdom', passWithNoTests: false },
 }))
