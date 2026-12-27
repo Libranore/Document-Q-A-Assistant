@@ -110,11 +110,13 @@ class BriefJobs {
                 """,Long.class,claim.account(),claim.window().name());
             boolean valid=current(claim)!=null;
             boolean success=valid && state.equals("complete");
+            // A stale execution cannot publish content. Losing its external response still leaves a charge at risk.
+            String recorded=valid || state.equals("uncertain") ? state : "stale";
             long now=System.currentTimeMillis();
             int changed=data.db.update("""
                 update brief_job set state=?,result_text=?,analyzed_at=?,retry_at=?,lease_until=0,execution_id=null
                 where job_id=? and execution_id=? and state in ('claimed','running') and lease_until>? and not cancelled
-                """,valid?state:"stale",success?text:null,success?now:null,retryAt,claim.id(),claim.execution(),now);
+                """,recorded,success?text:null,success?now:null,retryAt,claim.id(),claim.execution(),now);
             return valid && changed==1;
         }));
     }
@@ -158,7 +160,7 @@ class BriefJobs {
         var row=data.db.query("""
             select j.*,o.attempts send_attempts,t.job_id current_job,t.generation target_generation,
               exists(select 1 from brief_job older where older.account=j.account and older.period=j.period
-                  and older.generation<j.generation and older.state='uncertain') previous_uncertain
+                  and older.generation<j.generation and older.state in ('running','uncertain')) previous_uncertain
             from brief_job j join brief_outbox o on o.job_id=j.job_id
             join brief_target t on t.account=j.account and t.period=j.period
             where j.job_id=? and j.account=?
@@ -177,7 +179,9 @@ class BriefJobs {
                 boolean success=state.equals("complete");
                 return new Status(job,window,scope.factsRevision,scope.accessRevision,state,
                     success?r.getString("result_text"):null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null,
-                    "uncertain".equals(r.getString("state")),r.getBoolean("previous_uncertain"));
+                    "uncertain".equals(r.getString("state")) ||
+                        ("stale".equals(state) && "running".equals(r.getString("state"))),
+                    r.getBoolean("previous_uncertain"));
             },job,account);
         return row.stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }

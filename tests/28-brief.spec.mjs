@@ -629,3 +629,86 @@ test('模型已接收时取消并重启，保留结果不明和费用提示且�
     await api.dispose()
   }
 })
+
+test('外发中改变事实再断线，旧代次保留费用提示且不覆盖新结果，未外发的领取不误报', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要本地 RocketMQ')
+  test.setTimeout(180000)
+  const db = database(info), user = login(), api = await playwright.request.newContext({ baseURL })
+  const redis = startRedis(redisPort)
+  let calls = 0, release
+  const held = new Promise(resolve => { release = resolve })
+  const provider = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk
+    if (++calls === 1) {
+      await held
+      res.destroy()
+    } else res.end(JSON.stringify({ choices: [{ message: { content: '新代次结果' } }] }))
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const url = 'http://127.0.0.1:' + provider.address().port + '/brief'
+  const settings = { MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|brief|1',
+    BRIEF_GROUP: 'BriefTestConsumer', BRIEF_TOPIC: 'BriefTest', MANUAL_MODEL_TIMEOUT: '35000' }
+  const refresh = async data => (await api.post(root + '/refresh', { data })).json()
+  const current = root + '/current?window=today'
+  let app = db.start(settings), queue
+  async function resume() {
+    app = db.start({ ...settings, BRIEF_NAMESRV: namesrv })
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+      { timeout: 35000 }).toBe(200)
+    expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+  }
+  try {
+    await register(api, user)
+    const { id } = await (await api.post('/api/projects', { data: { name: '职责变更' } })).json()
+    const task = randomUUID()
+    await refresh(await scope(api, 'week'))
+    await stop(app)
+    // Isolate a claimed but unsent job, separate from the outbound job in the daily window.
+    db.sql(`insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account)
+      values('${task}','${id}','sample',1,1,'test','${user.account}','${user.account}');
+      update brief_outbox set sent_at=1;
+      update brief_job set state='claimed',execution_id='claimed-only',lease_until=${Date.now()+200000}`)
+    queue = broker(info)
+    await expect.poll(() => readFileSync(info.outputPath('broker.log'), 'utf8'), { timeout: 30000 }).toContain('RocketMQ ready')
+    await resume()
+    expect((await api.get(root + '/current?window=week')).status()).toBe(204)
+    const original = await scope(api)
+    const old = await refresh(original)
+    await expect.poll(() => calls, { timeout: 40000 }).toBe(1)
+    expect((await api.post('/api/workbench/todos/' + id + '/' + task, {
+      data: { version: 0, term: 0, assignee: user.account, due: '2020-01-01' },
+    })).status()).toBe(200)
+    const changed = await scope(api)
+    expect(changed.factsRevision).not.toBe(original.factsRevision)
+    expect(changed.accessRevision).toBe(original.accessRevision)
+    const pending = await api.get(current)
+    expect(pending.status()).toBe(200)
+    expect(await pending.json()).toEqual({ previousBillingUncertain: true })
+    const replacement = await refresh(changed)
+    expect(replacement.jobId).not.toBe(old.jobId)
+    expect(replacement.previousBillingUncertain).toBe(true)
+    release()
+    const result = async () => (await api.get(current)).json()
+    await expect.poll(async () => (await result()).state, { timeout: 25000 }).toBe('complete')
+    expect(await (await api.get(root + '/' + old.jobId)).json()).toMatchObject({
+      state: 'stale', result: null, billingUncertain: true,
+    })
+    const expected = { jobId: replacement.jobId, state: 'complete', result: '新代次结果',
+      previousBillingUncertain: true, billingUncertain: false }
+    expect(await result()).toMatchObject(expected)
+    await stop(app)
+    await resume()
+    expect(await result()).toMatchObject(expected)
+    expect(await refresh(changed)).toMatchObject(expected)
+    expect(calls).toBe(2)
+  } finally {
+    release()
+    await stop(app)
+    if (queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+  }
+})
