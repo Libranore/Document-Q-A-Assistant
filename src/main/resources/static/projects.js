@@ -4,12 +4,14 @@ const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
 let account, migrating=false, owner=false;
-async function api(url, method='GET', data) {
-  const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
+async function api(url, method='GET', data, headers={}) {
+  const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
   const result=text && JSON.parse(text);
+  if(result && response.headers.has('X-GitLab-Revision'))
+    result.bindingRevision=response.headers.get('X-GitLab-Revision');
   if(runId && result) result.runId=runId;
   return result;
 }
@@ -192,11 +194,25 @@ function renderDoc(doc) {
   if(!doc.reviews.length) block.append(node('p','未查到该版本在查询时点的可读审批记录。'));
   return block;
 }
+let bindingRevision;
+async function changeBinding(url,method,data) {
+  try {
+    return await api(url,method,data,{'X-GitLab-Revision':bindingRevision});
+  } catch(error) {
+    if(error.status===409) {
+      bindingRevision=undefined;
+      $('oauthState').textContent='';
+      $('unbind').hidden=true;
+      await connection();
+    }
+    throw error;
+  }
+}
 const bindingChanges=new BroadcastChannel('gitlab-binding');
 bindingChanges.onmessage=reloadSession;
 handle($('unbind'),'click',async()=>{
   if(!confirm('解绑后，所有使用个人授权的项目都将停止同步。项目关联和历史记录会保留。确认解绑？')) return;
-  await api((id?path:'/api')+'/gitlab','DELETE');
+  await changeBinding((id?path:'/api')+'/gitlab','DELETE');
   bindingChanges.postMessage('unbound');
   location.replace(id?'/projects.html?project='+encodeURIComponent(id):'/projects.html?account');
 });
@@ -204,7 +220,7 @@ function grantUrl(action) {
   return (id?path:'/api')+'/gitlab/'+action+(migrating?'?migrate=true':'');
 }
 handle($('authorize'),'click',async()=>{
-  const {url}=await api(grantUrl('authorize'),'POST',{});
+  const {url}=await changeBinding(grantUrl('authorize'),'POST',{});
   sessionStorage.setItem('gitlab-return','pending');
   location.assign(url);
 });
@@ -214,6 +230,7 @@ if(sessionStorage.getItem('gitlab-return')) {
 }
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');
+  bindingRevision=state.bindingRevision;
   $('unbind').hidden=!state.gitlab;
   $('authorize').hidden=!state.oauthConfigured;
   const manual=state.method==='TOKEN';
@@ -307,7 +324,7 @@ form('connect',async(data,submitter)=>{
   $('connect').reset();
   submitter.disabled=true;
   try {
-    await api(grantUrl('token'),'POST',data);
+    await changeBinding(grantUrl('token'),'POST',data);
     bindingChanges.postMessage('authorized');
     params.delete('oauth');
     location.replace('/projects.html?'+params);

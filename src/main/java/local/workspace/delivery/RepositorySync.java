@@ -65,7 +65,17 @@ class RepositorySync {
     <T> T decode(String value,TypeReference<T> type) {
         try {return json.readValue(value,type);} catch(JsonProcessingException e){throw new IllegalStateException(e);}
     }
-    @GetMapping("/connection") Connection status(@PathVariable String id,HttpServletRequest request) {
+    @GetMapping("/connection") Connection status(@PathVariable String id,HttpServletRequest request,
+            jakarta.servlet.http.HttpServletResponse response) {
+        String account=Accounts.current(request);
+        long revision=personal.revision(account);
+        var result=connectionStatus(id,request);
+        if(!account.equals(Accounts.current(request)) || revision!=personal.revision(account))
+            throw new ResponseStatusException(CONFLICT);
+        response.setHeader("X-GitLab-Revision",Long.toString(revision));
+        return result;
+    }
+    private Connection connectionStatus(String id,HttpServletRequest request) {
         String account=Accounts.current(request); projects.require(id,account);
         var state=initialize(id,account);
         if(state.gitlab()!=null && !state.expired() && (state.paused() || state.legacyConnection() || !state.associated())) {

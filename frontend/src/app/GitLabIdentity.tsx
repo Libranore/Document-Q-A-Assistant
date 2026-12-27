@@ -71,7 +71,7 @@ export function GitLabSettings({ identity, current, onChange }: Props) {
   useEffect(() => {
     if (status?.expired) channel?.postMessage('invalidate')
   }, [status?.expired])
-  if (binding.isPending) return <p role="status">正在核对授权…</p>
+  if (binding.isPending || (pending && binding.isFetching)) return <p role="status">正在核对授权…</p>
   if (!status || binding.isError) return <p role="alert">无法核对授权。<Button onClick={onChange}>重新核对账号</Button></p>
 
   async function save(grant: GrantAction) {
@@ -88,6 +88,10 @@ export function GitLabSettings({ identity, current, onChange }: Props) {
     } catch (cause) {
       const code = cause instanceof RequestError ? cause.status : 0
       if (code === 401) return onChange()
+      if (code === 409) {
+        setConfirm(false)
+        await binding.refetch()
+      }
       setError(code === 409 ? '绑定已变化或账号冲突。请重新核对，换号前先解绑原身份。'
         : code === 403 ? '无法核实身份或只读权限，请检查令牌。' : '授权操作失败，请检查连接后重试。')
       setPending(false)

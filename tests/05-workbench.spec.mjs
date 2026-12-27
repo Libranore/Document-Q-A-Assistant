@@ -90,3 +90,31 @@ test('工作台从项目回跳，换授权方式、解绑并清理其他标签�
   await action(page, '账号设置').click();
   await expect(modal).toContainText('尚未绑定');
 });
+
+for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(entry+' 换绑后旧确认不得解绑新身份',async({page,request})=>{
+  const user={account:'switch-'+randomUUID(),password:'synthetic-password'};
+  await request.post('/api/accounts',{data:user});
+  await page.request.post('/api/account-session',{data:user});
+  const bind=n=>request.post('/api/gitlab/token',{data:{token:'pat-'+n}});
+  const prev=8260+i*2;
+  expect((await bind(prev)).ok()).toBe(true);
+  const {id}=await (await request.post('/api/projects',{data:{name:'换绑'}})).json();
+  page.on('dialog',dialog=>dialog.accept());
+  await page.goto(['/projects.html?account','/projects.html?project='+id,'/workbench/'][i]);
+  if(i===2) await action(page,'账号设置').click();
+  const panel=i===2?page.getByRole('dialog'):page.locator('#oauthState');
+  await expect(panel).toContainText('@reader'+prev);
+  if(i===2) await action(page,'解绑账号').click();
+  await request.delete('/api/gitlab');
+  expect((await bind(prev+1)).ok()).toBe(true);
+  const unbind=()=>i===2?action(page,'确认解绑').click():page.locator('#unbind').click();
+  const stale=page.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
+  await unbind();
+  expect((await stale).status()).toBe(409);
+  await expect(panel).not.toContainText('@reader'+prev);
+  await expect(panel).toContainText('@reader'+(prev+1));
+  expect((await (await request.get('/api/gitlab')).json()).gitlab.id).toBe(prev+1);
+  if(i===2) await action(page,'解绑账号').click();
+  await unbind();
+  await expect(panel).toContainText('尚未绑定');
+});
