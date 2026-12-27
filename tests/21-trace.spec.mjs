@@ -2,6 +2,9 @@ import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 
+const reviewedQuestions = (...questions) =>
+  questions.map(question => createHash('sha256').update(question).digest('hex')).join(',')
+
 async function post(api, path, data) {
   const response = await api.post(path, { data })
   expect(response.status(), await response.text()).toBe(200)
@@ -26,6 +29,14 @@ import { once } from 'node:events'
 import { startApp, stop } from './runtime-app.mjs'
 import { startRedis } from './redis-server.mjs'
 
+function sendManualAnswer(res, input) {
+  const item = input.passages[0]
+  const lines = [{ items: ['重试'] },
+    { item: '重试', manualId: item.manualId, position: item.position, offset: item.offset, quote: '重试 3 次' },
+    { done: true }].map(line => JSON.stringify(line)).join('\n')
+  res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: lines }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+}
+
 test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断隔离', async ({ playwright }) => {
   test.setTimeout(100000)
   const received = []
@@ -39,11 +50,7 @@ test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断�
     if (input.task) return res.end(JSON.stringify({ choices: [{ message: {
       content: JSON.stringify({ topic: '值班', scope: '', intent: 'decision' }),
     } }], usage: { total_tokens: 42 } }))
-    const item = input.passages[0]
-    const lines = [{ items: ['重试'] },
-      { item: '重试', manualId: item.manualId, position: item.position, offset: item.offset, quote: '重试 3 次' },
-      { done: true }].map(line => JSON.stringify(line)).join('\n')
-    res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: lines }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    sendManualAnswer(res, input)
   })
   provider.listen(0, '127.0.0.1')
   await once(provider, 'listening')
@@ -52,6 +59,7 @@ test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断�
   const secret = randomUUID()
   const approved = '2026-01-01T12:30:00Z 192.168.4.8 user@sample.test {"account":"ops-private"} 支付回调最多重试 3 次。'
   const app = startApp(18321, 18322, {
+    MANUAL_MODEL_REVIEWED_QUESTIONS: reviewedQuestions('支付回调重试几次？','超时','并发','限额','额度未知'),
     MANUAL_MODEL_REVIEWED_TEXT: createHash('sha256').update('会话支付说明.md\0'+approved).digest('hex'),
     MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|manual,log|1;' +
       url + '|test-model|projects|question|1;https://other.invalid|test-model|personal|code|1',
@@ -181,12 +189,12 @@ test('精确项目许可、上下文与支出上限各自生效，直接上线�
   }
 })
 
-test('Compose 将服务端的许可和手册审核清单传入应用，两项默认均为空', () => {
+test('Compose 将服务端的许可、手册和问题审核清单传入应用，默认均为空', () => {
   const compose=readFileSync('compose.yaml','utf8').replaceAll('\r','')
   const app=compose.match(/^  app:\n((?:    .*\n)+)/m)?.[1]
   const env=app?.match(/^    environment:\n((?:      .*\n)+)/m)?.[1]
   expect(env).toBeDefined()
-  for(const key of ['MANUAL_MODEL_GRANTS','MANUAL_MODEL_REVIEWED_TEXT']) {
+  for(const key of ['MANUAL_MODEL_GRANTS','MANUAL_MODEL_REVIEWED_TEXT','MANUAL_MODEL_REVIEWED_QUESTIONS']) {
     const entries=env.split('\n').filter(line=>line.startsWith('      '+key+':'))
     expect(entries).toEqual(['      '+key+': ${'+key+':-}'])
   }
@@ -211,7 +219,7 @@ test('手册按经审核的原文分级，未分级片段须同时许可代码�
   try {
     for (const [grants,reviewed] of [['manual',''],['manual',hash],['manual,code',hash]]) {
       const app=startApp(21321,21322,{MANUAL_MODEL_URL:url,MANUAL_MODEL_GRANTS:url+'|test-model|personal|'+grants+'|1',
-        MANUAL_MODEL_REVIEWED_TEXT:reviewed})
+        MANUAL_MODEL_REVIEWED_QUESTIONS:reviewedQuestions('支付回调重试几次？'),MANUAL_MODEL_REVIEWED_TEXT:reviewed})
       const api=await playwright.request.newContext({baseURL:'http://127.0.0.1:21321'})
       try {
         await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:40000}).toBe(200)
@@ -240,4 +248,84 @@ test('手册按经审核的原文分级，未分级片段须同时许可代码�
       } finally {await api.dispose();await stop(app)}
     }
   } finally {provider.close();await stop(redis)}
+})
+
+test('首轮问题须独立审核，普通手册许可不外发无围栏代码或未审核历史', async ({ playwright }) => {
+  test.setTimeout(120000)
+  const manual = '支付回调最多重试 3 次。'
+  const question = '支付回调重试几次？'
+  const english = 'How many retries for 支付回调?'
+  const snippets = [
+    'if retry_count < 3:\n    retry_count += 1',
+    'for retries < 3 { retries++ }',
+    'echo retry',
+    'puts "retry"',
+    '重试次数++',
+  ].map(source => question + '\n' + source)
+  const received = []
+  const provider = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const input = JSON.parse(JSON.parse(body).messages[1].content)
+    received.push(input)
+    sendManualAnswer(res, input)
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const url = 'http://127.0.0.1:' + provider.address().port + '/model'
+  const redis = startRedis(21324)
+  try {
+    for (const [grants, approved] of [
+      ['manual', ''], ['manual', reviewedQuestions(question, english)], ['manual,code', ''],
+    ]) {
+      const code = grants.includes('code')
+      const app = startApp(21323, 21324, {
+        MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|' + grants + '|1',
+        MANUAL_MODEL_REVIEWED_TEXT: createHash('sha256').update('会话支付说明.md\0' + manual).digest('hex'),
+        MANUAL_MODEL_REVIEWED_QUESTIONS: approved,
+        DELIVERY_MODEL_LIMIT: '100',
+      })
+      const api = await playwright.request.newContext({ baseURL: 'http://127.0.0.1:21323' })
+      try {
+        await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+          { timeout: 40000 }).toBe(200)
+        await register(api)
+        const id = await upload(api, null, manual)
+        const ask = async (text, conversationId) => {
+          const response = await api.post('/api/questions', { data: {
+            question: text, manualIds: [id], conversationId, classification: 'text', reviewed: true,
+          } })
+          expect(response.status()).toBe(200)
+          return (await response.text()).trim().split('\n').map(line => JSON.parse(line))
+        }
+        const initialCount = received.length
+        const first = await ask(question)
+        if (!approved && !code) {
+          expect(first.at(-1).message).toContain('外发许可')
+          expect(received).toHaveLength(initialCount)
+          continue
+        }
+        expect(first.at(-1).type).toBe('complete')
+        expect(received.at(-1)).toMatchObject({ question, history: [] })
+        expect((await ask(english)).at(-1).type).toBe('complete')
+        expect(received.at(-1).question).toBe(english)
+        const before = received.length
+        const follow = await ask(question, first[0].conversationId)
+        expect(follow.at(-1).type).toBe(code ? 'complete' : 'error')
+        if (code) expect(received.at(-1).history[0].question).toBe(question)
+        else expect(received).toHaveLength(before)
+        const inputs = [...snippets, question + ' ', '支付回调重试次数是多少？']
+        const start = received.length
+        const outcomes = []
+        for (const text of inputs) outcomes.push((await ask(text)).at(-1).type)
+        const sent = received.slice(start).map(payload => payload.question)
+        expect(sent).toEqual(code ? inputs : [])
+        expect(outcomes).toEqual(inputs.map(() => code ? 'complete' : 'error'))
+        const count = received.length
+        expect((await ask('支付回调密码：DEMO')).at(-1).message).toContain('外发许可')
+        expect(received).toHaveLength(count)
+        console.log({ grants, approvedQuestions: approved ? 2 : 0, unreviewedSent: sent.length, historySent: before < start })
+      } finally { await api.dispose(); await stop(app) }
+    }
+  } finally { provider.close(); await stop(redis) }
 })

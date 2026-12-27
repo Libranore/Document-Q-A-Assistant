@@ -129,6 +129,7 @@ Python 需 3.11 或以上版本。在其他系统上设置 `DELIVERY_PYTHON` 为
 | `MANUAL_MODEL_KEY` | 该服务的 API 密钥 |
 | `MANUAL_MODEL_GRANTS` | [逐个提供方、模型、空间、类别设置费率及许可](docs/model-policy.md)，留空不外发 |
 | `MANUAL_MODEL_REVIEWED_TEXT` | 可选，[已审核普通文字版本的摘要清单](docs/model-policy.md#手册资料分级)。留空时单独的 `manual` 许可不足以外发手册 |
+| `MANUAL_MODEL_REVIEWED_QUESTIONS` | 可选，单独审核的首轮问题完整原文摘要。仅授 `manual` 时，问题和全部手册版本均须命中各自清单，默认留空 |
 | `DELIVERY_REDIS_URL` | 所有调用方共享的模型额度库，单人模式调用模型也需配置 |
 | `MANUAL_MODEL_OPS_KEY` | 可选，独立的诊断读取密钥，未配置时关闭 |
 
