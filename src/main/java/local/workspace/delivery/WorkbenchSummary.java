@@ -64,6 +64,14 @@ class WorkbenchSummary {
         return read(project,task,null,request);
     }
 
+    private List<List<String>> memberships(String account) {
+        return data.db.query("""
+            select m.project,coalesce(v.revision,'initial') from delivery_member m
+            left join delivery_membership_revision v on v.project=m.project and v.account=m.account
+            where m.account=? and m.accepted=true order by m.project
+            """,(r,i)->List.of(r.getString(1),r.getString(2)),account);
+    }
+
     // Reuse delivery state, never the report engine, row locks or another reader's snapshot.
     private Result read(String project,String task,String cursor,HttpServletRequest request) {
         String account=Accounts.current(request);
@@ -76,7 +84,8 @@ class WorkbenchSummary {
             scope+=" and t.id=?";
             args.add(task);
         }
-        String partition=EvidenceSearch.digest(sync.encode(List.of(account,scope,args,request.getSession(false).getAttribute("generation"))));
+        var joined=project==null?memberships(account):List.of();
+        String partition=EvidenceSearch.digest(sync.encode(List.of(account,scope,args,joined,request.getSession(false).getAttribute("generation"))));
         String after="";
         if(cursor!=null) {
             if(!cursor.matches("[a-f0-9-]{36}\\.[a-f0-9]{64}") ||
@@ -131,10 +140,7 @@ class WorkbenchSummary {
         }
         var sections=new Sections(tasks,evidence);
         if(project!=null) projects.require(project,account);
-        else if(!tasks.items.isEmpty()) {
-            var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
-            if(tasks.items.stream().anyMatch(item->!joined.contains(item.projectId))) throw new ResponseStatusException(CONFLICT);
-        }
+        else if(!joined.equals(memberships(account))) throw new ResponseStatusException(CONFLICT);
         return new Result(asOf,EvidenceSearch.digest(sync.encode(List.of(account,scope,args,sections))),sections,access);
     }
 }

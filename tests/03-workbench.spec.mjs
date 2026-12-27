@@ -159,3 +159,35 @@ test('分页游标不能跨项目或跨会话复用',async({page})=>{
   await login(api);
   expect((await api.get(overview+'?cursor=other-session')).status()).toBe(400);
 });
+
+test('个人概览跨页撤权及同账号重邀使旧范围和游标失效',async({page,request})=>{
+  test.setTimeout(90000);
+  const api=page.request;
+  const {root,identity}=await fixture(api,9901);
+  await login(request);
+  const b='/api/projects/'+(await post(request,'/api/projects',{name:'额外项目'})).id;
+  const join=async()=>{
+    await post(request,b+'/members',{account:identity.account});
+    await post(api,b+'/accept');
+  };
+  await join();
+  const leave=async()=>expect((await request.delete(b+'/members/'+identity.account)).ok()).toBe(true);
+  await post(request,'/api/gitlab/token',{token:'pat-9902'});
+  await post(request,b+'/repositories',{repositoryIds:[32]});
+  await post(api,b+'/sync');
+  for(let i=0;i<50;i++) await post(api,(i===0?b:root)+'/tasks/drafts',{issueRepositoryId:32,issue:12,environment:'test'});
+  const first=async()=> (await (await api.get(overview)).json()).sections.tasks;
+  const more=cursor=>api.get(overview+'?cursor='+cursor);
+  const before=await first();
+  expect(before.count).toBe(51);
+  expect(before.items).toHaveLength(50);
+  expect((await (await more(before.nextCursor)).json()).sections.tasks.items).toHaveLength(1);
+  await leave();
+  expect([400,409]).toContain((await more(before.nextCursor)).status());
+  expect(await first()).toMatchObject({count:50,nextCursor:null});
+  await join();
+  expect([400,409]).toContain((await more(before.nextCursor)).status());
+  const current=await first();
+  expect(current.count).toBe(51);
+  expect((await more(current.nextCursor)).status()).toBe(200);
+});
