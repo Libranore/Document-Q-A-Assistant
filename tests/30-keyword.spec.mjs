@@ -29,7 +29,7 @@ function server(info, config = {}) {
     DELIVERY_DB_USER: '', DELIVERY_DB_PASSWORD: '', DELIVERY_GITLAB_URL: 'http://127.0.0.1:19333',
     MANUAL_MODEL_URL: 'http://127.0.0.1:19334/v1/chat/completions', KEYWORD_URL: endpoint,
     JAVA_TOOL_OPTIONS: '"-Duser.home=' + info.outputDir + '"', LOGGING_FILE_NAME: info.outputPath('app.log'),
-    BRIEF_NAMESRV: '', ...config })
+    WORKBENCH_ENABLED: 'true', BRIEF_NAMESRV: '', ...config })
 }
 
 test('关键词服务离线明确告知缺口，限定路径与标识符边界，原文仍可核对', async ({ playwright }, info) => {
@@ -48,6 +48,9 @@ test('关键词服务离线明确告知缺口，限定路径与标识符边界�
       const history = await (await api.get(root + '/conversations/' + chat.id)).json()
       expect(history.answer).toEqual(chat.answer)
     }
+    const release = await post(api, root + '/questions/selected', { question: '已经上线了吗？', scope })
+    expect(release.answer).toContain('部署状态未知')
+    expect(release.answer).toContain('覆盖不足')
     for (const q of ['/v1/pay', 'PAY_404', 'PaymentRouter', '渠道冻结',
       'Which API handles GET /v1/pay?', '查 https://billing.invalid/v1/pay?x=1', '错误码 PAY_404 如何处理？',
       'what is PaymentRouter for?']) {
@@ -137,7 +140,7 @@ if (process.env.KEYWORD_ES_HOME) test('真实索引按可见版本投递关键�
     await expect.poll(() => readFileSync(info.outputPath('broker.log'), 'utf8'), { timeout: 18000 }).toContain('Duplicate acknowledged')
     const envelope = JSON.parse(readFileSync(info.outputPath('envelope.json'), 'utf8'))
     expect(envelope).toEqual({ eventId: expect.any(String), type: 'KeywordChanged', contract: 1,
-      document: doc.id, version: 1, generation: 1 })
+      document: doc.id, version: 1, generation: 1, occurredAt: expect.any(Number), traceId: expect.any(String) })
     expect(await active()).toBe(0)
   } finally {
     if (app) await stop(app)
@@ -150,15 +153,17 @@ if (process.env.KEYWORD_ES_HOME) test('真实索引按可见版本投递关键�
   }
 })
 
-test('确认版本后删除或撤回，重复操作、跨账号和跨项目均拒绝，旧原文与会话停止返回', async ({ playwright }, info) => {
+test('确认版本后删除或撤回，重复操作、跨账号和跨项目均拒绝，旧原文与会话停止返回', async ({ playwright, browser }, info) => {
   const app = server(info)
   const redis = startRedis(19332)
   const api = await playwright.request.newContext({ baseURL })
   const viewer = await playwright.request.newContext({ baseURL })
+  const session = await browser.newContext({ baseURL })
   const confirm = number => ({ headers: { 'X-Confirm-Version': String(number) } })
   try {
     const root = await open(api)
     const other = await open(viewer)
+    await session.addCookies((await viewer.storageState()).cookies)
     const { account } = await (await viewer.get('/api/account-session')).json()
     await post(api, root + '/members', { account })
     await post(viewer, root + '/accept', {})
@@ -175,7 +180,16 @@ test('确认版本后删除或撤回，重复操作、跨账号和跨项目均�
     expect((await api.delete(root + path)).status()).toBe(400)
     await post(api, root + path + '/versions', upload('修改为 4 次。'))
     expect((await api.delete(root + path, confirm(1))).status()).toBe(409)
+    const page = await session.newPage()
+    await page.goto('/workbench/p/' + root.split('/').at(-1) + '?view=library')
+    await page.getByRole('button', { name: '版本记录' }).click()
+    await page.getByRole('button', { name: '查看 V1 原文' }).click()
+    await expect(page.getByRole('dialog')).toContainText(text)
     expect((await api.delete(root + path, confirm(2))).status()).toBe(204)
+    const titles = await (await viewer.get(root + '/conversations?history=true')).json()
+    expect(titles.find(row => row.id === chat.id).question).toBe('所选资料不可读')
+    await expect(page.getByText(text)).toHaveCount(0, { timeout: 10000 })
+    await expect(page.getByText(/支付接口.md/)).toHaveCount(0, { timeout: 10000 })
     expect((await api.delete(root + path, confirm(2))).status()).toBe(404)
     for (const url of [version, link, root + '/conversations/' + chat.id, root + '/conversations/' + chat.id + '/evidence/0'])
       expect((await viewer.get(url)).status(), url).toBe(404)
@@ -191,6 +205,7 @@ test('确认版本后删除或撤回，重复操作、跨账号和跨项目均�
     const sharedLink = (await search(viewer, root, 'SHARED_CODE')).hits[0].href
     expect((await viewer.delete(root + sharedPath, confirm(1))).status()).toBe(404)
     expect((await viewer.delete(other + sharedPath, confirm(1))).status()).toBe(404)
+    expect((await api.delete(root + sharedPath, { headers: { ...confirm(1).headers, 'X-Session-Generation': 'old' } })).status()).toBe(409)
     expect((await api.delete(root + sharedPath, confirm(1))).status()).toBe(204)
     expect((await api.delete(root + sharedPath, confirm(1))).status()).toBe(404)
     expect((await viewer.get(sharedLink)).status()).toBe(404)
@@ -198,6 +213,7 @@ test('确认版本后删除或撤回，重复操作、跨账号和跨项目均�
     expect(await (await viewer.get(root + '/documents')).json()).toEqual([])
     expect((await api.get('/api/manuals/' + manual)).status()).toBe(200)
   } finally {
+    await session.close()
     await stop(app)
     await stop(redis)
     await api.dispose()

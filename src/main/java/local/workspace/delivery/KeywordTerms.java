@@ -8,16 +8,16 @@ import static local.workspace.delivery.EvidenceSearch.*;
 
 /** Keep the same identifier boundaries for indexed candidates and local verification. */
 final class KeywordTerms {
-    private static final int MAX_TERMS=32768;
+
 
     // Analyze Chinese as overlapping bigrams and identifiers as whole, case-sensitive terms.
     static Set<String> tokens(String text) {
         var values=QuickLookup.identifiers(text);
         var phrases=Pattern.compile("[\\p{IsHan}]{2,}").matcher(text);
-        while(phrases.find() && values.size()<=MAX_TERMS) {
-            for(int n=phrases.start();n+1<phrases.end() && values.size()<=MAX_TERMS;n++) values.add(text.substring(n,n+2));
+        while(phrases.find() && values.size()<=QuickLookup.MAX_TERMS) {
+            for(int n=phrases.start();n+1<phrases.end() && values.size()<=QuickLookup.MAX_TERMS;n++) values.add(text.substring(n,n+2));
         }
-        if(values.size()>MAX_TERMS) return Set.of();
+        if(values.size()>QuickLookup.MAX_TERMS) return Set.of();
         var hashed=new HashSet<String>();
         for(var value:values) hashed.add(digest(value));
         return hashed;

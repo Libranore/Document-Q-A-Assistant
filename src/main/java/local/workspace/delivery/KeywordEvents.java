@@ -14,14 +14,19 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 final class KeywordEvents {
     static final String TAG="KeywordChanged";
-    record Event(String eventId,String type,int contract,String document,int version,long generation) {}
+    record Event(String eventId,String type,int contract,String document,int version,long generation,long occurredAt,String traceId) {}
     private record Pending(Event event,String project) {}
     private static final Logger log=LoggerFactory.getLogger(KeywordEvents.class);
     private final DeliveryDatabase data;
     private final KeywordIndex index;
     private final ObjectMapper json;
 
-    KeywordEvents(DeliveryDatabase data,KeywordIndex index,ObjectMapper json) {
+    private final KeywordMapper mapper;
+
+    boolean enabled() {return index.enabled();}
+
+    KeywordEvents(DeliveryDatabase data,KeywordIndex index,ObjectMapper json,KeywordMapper mapper) {
+        this.mapper=mapper;
         this.data=data;this.index=index;this.json=json;
     }
 
@@ -32,16 +37,14 @@ final class KeywordEvents {
             """,Long.class,document,version);
         data.db.update("update keyword_outbox set obsolete=true where document=? and version_number=? and not obsolete",
             document,version);
-        data.db.update("""
-            insert into keyword_outbox(event_id,project,document,version_number,generation,occurred_at) values(?,?,?,?,?,?)
-            """,UUID.randomUUID().toString(),project,document,version,generation,System.currentTimeMillis());
+        mapper.enqueue(UUID.randomUUID().toString(),project,document,version,generation,System.currentTimeMillis());
     }
 
     private Optional<Pending> pending(String id) {
         return data.db.query("""
-            select document,version_number,generation,project from keyword_outbox
-            where event_id=? and not obsolete and received_at is null
-            """,(r,i)->new Pending(new Event(id,TAG,1,r.getString(1),r.getInt(2),r.getLong(3)),r.getString(4)),id)
+            select document,version_number,generation,project,occurred_at from keyword_outbox
+            where event_id=? and not obsolete and indexed_at is null
+            """,(r,i)->new Pending(new Event(id,TAG,1,r.getString(1),r.getInt(2),r.getLong(3),r.getLong(5),id),r.getString(4)),id)
             .stream().findFirst();
     }
 
@@ -78,21 +81,63 @@ final class KeywordEvents {
         }
     }
 
-    void receive(JsonNode packet) throws Exception {
+    void receive(String group,JsonNode packet) {
         String id=packet.path("eventId").asText();
-        var current=pending(id);
-        if(current.isEmpty()) return; // Replayed or superseded.
-        var row=current.get();
-        if(!packet.equals(json.readTree(json.writeValueAsBytes(row.event)))) throw new IllegalArgumentException();
-        var event=row.event;
-        var source=data.db.queryForList("""
-            select v.body from delivery_document d join delivery_document_version v on d.id=v.document
-            where d.project=? and d.id=? and v.number=? and not v.withdrawn
-            """,String.class,row.project,event.document,event.version);
-        if(pending(id).isEmpty()) return;
-        index.replace(row.project,event,source.isEmpty()?null:source.get(0));
-        data.db.update("""
-            update keyword_outbox set received_at=? where event_id=? and not obsolete and received_at is null
-            """,System.currentTimeMillis(),id);
+        data.tx.executeWithoutResult(tx->{
+            var current=pending(id);
+            if(current.isEmpty()) return;
+            try {
+                if(!packet.equals(json.readTree(json.writeValueAsBytes(current.get().event)))) throw new IllegalArgumentException();
+            } catch(java.io.IOException bad) {throw new IllegalArgumentException(bad);}
+            long now=System.currentTimeMillis();
+            if(mapper.accept(group,id,now)==0) return;
+            data.db.update("""
+                update keyword_outbox set received_at=? where event_id=? and not obsolete and received_at is null
+                """,now,id);
+        });
+    }
+
+    // Only an acknowledged durable activation can be claimed. Never hold a transaction over HTTP.
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=400)
+    void indexReady() {
+        if(!enabled()) return;
+        var ready=data.db.queryForList("""
+            select event_id from keyword_outbox where received_at is not null and indexed_at is null
+                and not obsolete and work_attempts<8 and work_after<=? order by occurred_at limit 4
+            """,String.class,System.currentTimeMillis());
+        for(String id:ready) {
+            long now=System.currentTimeMillis();
+            String worker=UUID.randomUUID().toString();
+            if(data.db.update("""
+                update keyword_outbox set worker=?,work_attempts=work_attempts+1,work_after=?
+                where event_id=? and not obsolete and received_at is not null and indexed_at is null
+                    and work_attempts<8 and work_after<=?
+                """,worker,now+15000,id,now)!=1) continue;
+            try {
+                var current=pending(id);
+                if(current.isEmpty()) continue;
+                var row=current.get();
+                var event=row.event;
+                var source=data.db.queryForList("""
+                    select v.body from delivery_document d join delivery_document_version v on d.id=v.document
+                    where d.project=? and d.id=? and v.number=? and not v.withdrawn
+                    """,String.class,row.project,event.document,event.version);
+                if(pending(id).isEmpty()) continue;
+                index.replace(row.project,event,source.isEmpty()?null:source.get(0));
+                long end=System.currentTimeMillis();
+                data.db.update("""
+                    update keyword_outbox set indexed_at=?,worker=null
+                    where event_id=? and worker=? and work_after>? and not obsolete
+                    """,end,id,worker,end);
+            } catch(Exception failure) {
+                log.warn("Keyword write deferred event={} ({})",id,failure.getClass().getSimpleName());
+                long end=System.currentTimeMillis();
+                data.db.update("""
+                    update keyword_outbox set worker=null,work_after=cast(? as bigint)+
+                        case when work_attempts<=2 then 1000 when work_attempts<=5 then 5000 else 30000 end
+                    where event_id=? and worker=? and work_after>? and not obsolete
+                    """,end,id,worker,end);
+            }
+        }
     }
 }

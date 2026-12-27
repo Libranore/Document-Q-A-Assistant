@@ -26,7 +26,7 @@ class BriefQueue {
     private final String namesrv,topic,group;
     private final ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor();
     private DefaultMQProducer producer;
-    private DefaultMQPushConsumer consumer;
+    private DefaultMQPushConsumer consumer,keywordConsumer;
 
     BriefQueue(DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,@Value("${brief.namesrv:}") String namesrv,
                @Value("${brief.topic:WorkbenchBrief}") String topic,
@@ -49,6 +49,8 @@ class BriefQueue {
     }
 
     private void disconnect() {
+        if(keywordConsumer!=null) keywordConsumer.shutdown();
+        keywordConsumer=null;
         if(consumer!=null) consumer.shutdown();
         if(producer!=null) producer.shutdown();
         consumer=null;
@@ -67,33 +69,42 @@ class BriefQueue {
             producer.setPollNameServerInterval(3000);
             producer.start();
             consumer=new DefaultMQPushConsumer(group);
-            consumer.setNamesrvAddr(namesrv);
-            consumer.setInstanceName(instance);
-            consumer.setPollNameServerInterval(3000);
-            consumer.setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
-            consumer.setConsumeThreadMin(1);
-            consumer.setConsumeThreadMax(2);
-            consumer.setMaxReconsumeTimes(5);
-            consumer.subscribe(topic,"BriefRequested || "+KeywordEvents.TAG);
-            consumer.registerMessageListener((MessageListenerConcurrently)(messages,context)->{
-                try {
-                    for(var message:messages) {
-                        if(KeywordEvents.TAG.equals(message.getTags())) keywords.receive(json.readTree(message.getBody()));
-                        else receive(message.getBody());
-                    }
-                    return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
-                } catch(Exception failure) {
-                    for(var message:messages)
-                        log.warn("Brief redelivery group={} key={} msg={} attempt={} reason={}",group,
-                            message.getKeys(),message.getMsgId(),message.getReconsumeTimes(),failure.getClass().getSimpleName());
-                    return ConsumeConcurrentlyStatus.RECONSUME_LATER;
-                }
-            });
-            consumer.start();
+            subscribe(consumer,group,instance,"BriefRequested");
+            if(keywords.enabled()) {
+                String keywordGroup=group+"Keyword";
+                keywordConsumer=new DefaultMQPushConsumer(keywordGroup);
+                subscribe(keywordConsumer,keywordGroup,instance,KeywordEvents.TAG);
+            }
         } catch(Exception failure) {
             disconnect();
             throw failure;
         }
+    }
+
+    private void subscribe(DefaultMQPushConsumer consumer,String group,String instance,String tag) throws Exception {
+        consumer.setNamesrvAddr(namesrv);
+        consumer.setInstanceName(instance);
+        consumer.setPollNameServerInterval(3000);
+        consumer.setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
+        consumer.setConsumeThreadMin(1);
+        consumer.setConsumeThreadMax(2);
+        consumer.setMaxReconsumeTimes(5);
+        consumer.subscribe(topic,tag);
+        consumer.registerMessageListener((MessageListenerConcurrently)(messages,context)->{
+            try {
+                for(var message:messages) {
+                    if(KeywordEvents.TAG.equals(tag)) keywords.receive(group,json.readTree(message.getBody()));
+                    else receive(message.getBody());
+                }
+                return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
+            } catch(Exception failure) {
+                for(var message:messages)
+                    log.warn("Event redelivery group={} key={} msg={} attempt={} reason={}",group,
+                        message.getKeys(),message.getMsgId(),message.getReconsumeTimes(),failure.getClass().getSimpleName());
+                return ConsumeConcurrentlyStatus.RECONSUME_LATER;
+            }
+        });
+        consumer.start();
     }
 
     record Event(String eventId,String type,int contract,String jobId,long occurredAt,String traceId) {}

@@ -335,7 +335,7 @@ class ProjectQuestions {
         if(rows.isEmpty()) return List.of();
         var readable=readableRepositories(id,account);
         return rows.stream().sorted(Comparator.comparing(Title::askedAt).reversed()).map(row->new InquiryRuns.Entry(row.key(),
-            title(row.question(),row.payload(),readable))).toList();
+            title(id,row.question(),row.payload(),readable))).toList();
     }
 
     private Map<Long,String> readableRepositories(String id,String account) {
@@ -353,7 +353,8 @@ class ProjectQuestions {
         return readable;
     }
 
-    private static String title(String question,JsonNode payload,Map<Long,String> readable) {
+    private String title(String id,String question,JsonNode payload,Map<Long,String> readable) {
+        if(!published(id,payload)) return "所选资料不可读";
         for(var selected:payload.path("scope").path("merges"))
             if(!readable.containsKey(selected.path("repositoryId").asLong())) return "所选资料不可读";
         long repo=payload.path("scope").path("repositoryId").asLong(0);
@@ -375,10 +376,27 @@ class ProjectQuestions {
         return true;
     }
 
+    private boolean published(String project,String document,int version) {
+        return Boolean.TRUE.equals(data.db.queryForObject("""
+            select exists(select 1 from delivery_document d join delivery_document_version v on v.document=d.id
+                where d.project=? and d.id=? and v.number=? and not v.withdrawn)
+            """,Boolean.class,project,document,version));
+    }
+
+    private boolean published(String project,JsonNode payload) {
+        for(var page:payload.path("scope").path("pages"))
+            if(!published(project,page.path("document").asText(),page.path("version").asInt())) return false;
+        var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
+        for(var ref:refs) if("shared".equals(ref.path("repository").asText()) &&
+                !published(project,ref.path("blob").asText(),ref.path("sourceNumber").asInt())) return false;
+        return true;
+    }
+
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks")) return question;
-        return title(question,payload,readableRepositories(id,account));
+        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+            return published(id,payload)?question:"所选资料不可读";
+        return title(id,question,payload,readableRepositories(id,account));
     }
 
     @GetMapping("/conversations")
@@ -392,6 +410,7 @@ class ProjectQuestions {
             var scope=saved(id,entry.id(),account).result.scope();
             Long repo=scope==null?null:scope.repositoryId();
             boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable)
+                && (scope==null || scope.pages().stream().allMatch(p->published(id,p.document().toString(),p.version())))
                 && (scope==null || scope.merges().stream().allMatch(m->readable.containsKey(m.repositoryId())));
             return visible?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
         }).toList();
@@ -480,7 +499,6 @@ class ProjectQuestions {
                 remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
             }
         }
-        if(!notice.isBlank()) text=notice+"\n"+text;
         if(sources.partial() || original.partial()) text="本次未覆盖全部资料，仅依据可核实的来源回答。\n"+text;
         boolean multi=readable.stream().filter(d->!ProjectEvidence.local(d.ref())).map(d->d.ref().repository()).distinct().count()>1;
         var located=remaining.stream().map(link->{
@@ -506,6 +524,7 @@ class ProjectQuestions {
             if(releaseStatus(saved.question)) text="部署状态未知，当前依据不能证明实际部署。";
             range=added.isEmpty()?"未引用补查资料":"补查来源 "+String.join("、",added);
         }
+        if(!notice.isBlank()) text=notice+"\n"+text;
         boolean unavailable=scope.repositoryId()!=null && !localOnly && !sources.online();
         if(!unavailable && follow!=null && follow.historical())
             range+=" · 查询截至 "+saved.cutoff.atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();

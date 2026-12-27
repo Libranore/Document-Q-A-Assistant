@@ -12,12 +12,13 @@ function Source({ api, generation, project, path, version }: Scope & {
   path: string; version: Pick<Version, 'number' | 'filename'>
 }) {
   const source = useQuery({
+    refetchInterval: project ? 3000 : false,
     queryKey: [generation, project ?? 'me', 'source', path],
     queryFn: ({ signal }) => api.read<{ text: string }>(path, signal),
   })
   return (
     <>
-      <DialogTitle className="pr-10">{version.filename} · V{version.number}</DialogTitle>
+      <DialogTitle className="pr-10">{source.isError ? '资料不可读' : version.filename + ' · V' + version.number}</DialogTitle>
       <p className="my-3 text-sm text-muted">{project ? '项目共享' : '仅自己可见'} · 原文</p>
       {source.isPending ? <p role="status">正在读取…</p>
         : source.isError ? <p role="alert">{message(source.error)}</p>

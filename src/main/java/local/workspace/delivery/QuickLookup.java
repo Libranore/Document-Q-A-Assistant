@@ -13,7 +13,7 @@ final class QuickLookup {
     private static final Pattern FIELD=Pattern.compile("(?:错误码|参数|字段|状态码|配置项)\\s*[：:是为]?\\s*[\u0060“‘]?([A-Za-z0-9_][A-Za-z0-9_.-]*)");
     private static final Pattern QUALIFIED=Pattern.compile(
         "[A-Za-z][A-Za-z0-9]*[_-][A-Za-z0-9_-]+|[A-Za-z]+[A-Z][a-z][A-Za-z0-9]*|[A-Z]{1,10}[0-9]{2,}|[A-Za-z]+(?:\\.[A-Za-z0-9_-]+){2,}");
-    private static final int MAX_TERMS=32768;
+    static final int MAX_TERMS=32768;
 
     static Set<String> identifiers(String content) {
         var ids=new LinkedHashSet<String>();

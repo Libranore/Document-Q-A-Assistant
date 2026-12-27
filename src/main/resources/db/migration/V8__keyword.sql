@@ -16,10 +16,21 @@ create table keyword_outbox (
     lease_until bigint not null default 0,
     sent_at bigint,
     received_at bigint,
+    indexed_at bigint,
+    work_attempts integer not null default 0,
+    work_after bigint not null default 0,
+    worker varchar(36),
     unique(document,version_number,generation)
 );
 create index keyword_pending on keyword_outbox(obsolete,received_at,retry_at,lease_until);
 
+create table keyword_received (
+    consumer_group varchar(255) not null,
+    event_id varchar(80) not null,
+    received_at bigint not null,
+    primary key(consumer_group,event_id)
+);
+
 insert into keyword_outbox(event_id,project,document,version_number,generation,occurred_at)
-select d.id || ':' || cast(v.number as varchar(12)) || ':1', d.project,d.id,v.number,1,0
+select d.id || ':' || cast(v.number as varchar(12)) || ':1', d.project,d.id,v.number,1,cast(extract(epoch from v.published)*1000 as bigint)
 from delivery_document d join delivery_document_version v on v.document=d.id;

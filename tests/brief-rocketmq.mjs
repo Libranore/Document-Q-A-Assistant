@@ -82,7 +82,8 @@ public class LocalRocketMQ {
             producer.setNamesrvAddr("${namesrv}");
             producer.start();
             producer.send(new org.apache.rocketmq.common.message.Message("BriefTest", original.getTags(), body));
-            while (broker.getConsumerOffsetManager().queryOffset("BriefTestConsumer", "BriefTest", 0) < 2) {
+            String group = "KeywordChanged".equals(original.getTags()) ? "BriefTestConsumerKeyword" : "BriefTestConsumer";
+            while (broker.getConsumerOffsetManager().queryOffset(group, "BriefTest", 0) < 2) {
                 Thread.sleep(100);
             }
             System.out.println("Duplicate acknowledged");
