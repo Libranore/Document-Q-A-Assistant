@@ -235,7 +235,8 @@ class DeliveryTasks {
                 var access=sync.verified(project,account,task.issueRepositoryId);
                 if(access==null || !includes.test(new MergeRequestId(access.id(),task.target.mr()))) return;
             }
-            var view=report(project,task,account,true,null);
+            // Explicit material selection can only supplement a matching, already recorded revision.
+            var view=report(project,task,account,scope.mode()==null,null);
             if(view.snapshots.isEmpty() || scope.issue()!=null && view.target==null) return;
             var snapshot=view.snapshots.get(view.snapshots.size()-1);
             if(!task.needsMultiReport()) {
