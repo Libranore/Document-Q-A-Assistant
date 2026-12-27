@@ -28,7 +28,8 @@ import static org.springframework.http.HttpStatus.*;
 @RestController
 @RequestMapping("/api")
 class ManualQuestions {
-    record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId) {}
+    record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId,
+                    Map<UUID, Integer> versions) {}
     record ScopeEntry(UUID id, String filename, Manuals.Status status, int version) {}
     record Evidence(UUID manualId, String filename, int version, int position, int offset, String heading, String text) {
         Citation citation(int start, int end) {
@@ -126,10 +127,17 @@ class ManualQuestions {
         if (previousTopic.length() > 2000) previousTopic = previousTopic.substring(0, 2000);
         String retrievalContext = previousTopic + " " + String.join(" ", context.stream().map(Conversations.Turn::question).toList());
         var answerScope = new ArrayList<ScopeEntry>();
-        var passages = new ArrayList<Evidence>();
+        var versions = new java.util.HashMap<UUID, Integer>();
         for (var manual : scope) {
             var version = manual.latestAvailableVersion();
             if (version == null) throw new ResponseStatusException(CONFLICT, "手册尚未就绪");
+            versions.put(manual.id(), version.number());
+        }
+        if (input.versions() != null && !versions.equals(input.versions()))
+            throw new ResponseStatusException(CONFLICT, "手册版本已变化");
+        var passages = new ArrayList<Evidence>();
+        for (var manual : scope) {
+            var version = manual.latestAvailableVersion();
             answerScope.add(new ScopeEntry(manual.id(), manual.filename(), version.status(), version.number()));
             for (var excerpt : PassageRetrieval.find(question, retrievalContext, manuals.passages(version.id()))) {
                 passages.add(new Evidence(manual.id(), manual.filename(), version.number(), excerpt.position(),

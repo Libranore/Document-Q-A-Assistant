@@ -13,7 +13,7 @@ export type AnswerEvent =
   | { type: 'error'; message: string }
 export type Turn = Entry & { status: string; events: AnswerEvent[] }
 
-type Question = { conversationId?: string; question: string; manualIds: string[]; all: boolean }
+type Question = { conversationId?: string; question: string; manualIds: string[]; all: boolean; versions?: Record<string, number> }
 
 export async function ask(generation: string, question: Question, signal: AbortSignal,
   receive: (event: AnswerEvent) => void) {

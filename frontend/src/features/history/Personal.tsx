@@ -149,6 +149,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
         }
       }
       await ask(identity.generation, { question, conversationId: id, all: !assistant && chosen === 'all',
+        versions: assistant ? versions : undefined,
         manualIds: assistant ? Object.keys(versions) : chosen === 'all' ? [] : chosen }, abort.signal, event => {
         if (abort.signal.aborted) return
         if (event.type === 'scope') {
@@ -161,8 +162,11 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
       })
       if (!finished || !conversationId) throw new Error('未收到完成事件')
     } catch (e) {
-      if (!abort.signal.aborted) fail(e instanceof RequestError && e.status === 409
-        ? '手册或会话状态已变化，请刷新后核对。' : '回答未完成，请从历史核实结果后再试。')
+      if (abort.signal.aborted) return
+      if (e instanceof RequestError && e.status === 409) {
+        fail('手册或会话状态已变化，请核对版本和会话后再发送。')
+        if (assistant) await manuals.refetch()
+      } else fail('回答未完成，请从历史核实结果后再试。')
     } finally {
       if (!abort.signal.aborted) {
         if (conversationId) {

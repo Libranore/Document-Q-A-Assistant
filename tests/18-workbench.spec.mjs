@@ -8,7 +8,7 @@ async function post(api, path, data) {
 }
 
 const register = api => post(api, '/api/accounts', { account: 'chat-' + randomUUID(), password: 'synthetic-only' })
-async function upload(api, id, text) {
+async function upload(api, id, text, expected = id ? 2 : 1) {
   const path = '/api/manuals' + (id ? '/' + id + '/versions' : '')
   const created = await api.post(path, { multipart: { file: {
     name: '会话支付说明.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
@@ -16,7 +16,7 @@ async function upload(api, id, text) {
   expect(created.status()).toBe(201)
   const manual = await created.json()
   await expect.poll(async () => (await (await api.get('/api/manuals/' + manual.id)).json())
-    .latestAvailableVersion?.number, { timeout: 12000 }).toBe(id ? 2 : 1)
+    .latestAvailableVersion?.number, { timeout: 12000 }).toBe(expected)
   return manual.id
 }
 
@@ -158,4 +158,49 @@ test('同代隐藏再核验后恢复内存草稿，版本变动阻止发送', as
   await visibility('visible')
   await expect(draft).toHaveValue('仅针对首版')
   await expect(button('发送问题')).toBeDisabled()
+})
+
+test('列表复核 V3 后发布 V4，旧请求不创建轮次、不调用模型并保留草稿', async ({ page }) => {
+  test.setTimeout(60000)
+  const api = page.request
+  await register(api)
+  const manual = await upload(api, null, '支付回调最多重试 1 次。')
+  await upload(api, manual, '支付回调最多重试 2 次。')
+  await upload(api, manual, '支付回调最多重试 3 次。', 3)
+  await page.goto('/workbench/?view=library')
+  await page.getByRole('button', { name: '打开助手' }).click()
+  const panel = page.getByRole('region', { name: '个人手册助手' })
+  await panel.getByLabel(/会话支付.*V3/).check()
+  const question = '支付回调最多重试多少次？' + randomUUID()
+  const draft = panel.getByRole('textbox')
+  await draft.fill(question)
+  const counter = 'http://127.0.0.1:18082/manual-call-count'
+  const data = { question }
+  await api.put(counter, { data })
+  let release
+  const paused = new Promise(resolve => { release = resolve })
+  let arrived
+  const captured = new Promise(resolve => { arrived = resolve })
+  await page.route('**/api/questions', async route => {
+    arrived(route.request())
+    await paused
+    await route.continue()
+  })
+  try {
+    await panel.getByRole('button', { name: '发送问题' }).click()
+    const submitted = await captured
+    await upload(api, manual, '支付回调最多重试 4 次。', 4)
+    release()
+    const response = await submitted.response()
+    expect(response.status()).toBe(409)
+    expect(submitted.postDataJSON().versions).toEqual({ [manual]: 3 })
+    await expect(panel.getByText(/请重新选择/)).toBeVisible()
+    await expect(draft).toHaveValue(question)
+    await expect(panel.getByRole('button', { name: '发送问题' })).toBeDisabled()
+    expect(await (await api.get('/api/conversations')).json()).toEqual([])
+    expect(await (await api.post(counter, { data })).json()).toEqual({ calls: 0 })
+  } finally {
+    release()
+    await api.delete(counter, { data })
+  }
 })
