@@ -181,7 +181,30 @@ test('提交未变但通过依据已不可读时，待办不能沿用待正式�
   expect(hidden.status).toContain('未知');
 })
 
-test('待办按请求复用同源核对，跳过无关职责，慢来源仅保留本地职责',async({request:api})=>{
+// Keep load fixtures and their scheduled synchronizations out of the shared team database.
+import {startApp,stop} from './runtime-app.mjs';
+import {startRedis} from './redis-server.mjs';
+const isolated=test.extend({
+  duties:async({playwright},use)=>{
+    const redis=startRedis(18771);
+    const app=startApp(18770,18771,{
+      DELIVERY_JDBC_URL:'jdbc:h2:mem:duties;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
+      DELIVERY_SYNC_PERIOD_MS:'3600000',DELIVERY_MODEL_LIMIT:'1000',
+    });
+    const api=await playwright.request.newContext({baseURL:'http://127.0.0.1:18770'});
+    try {
+      await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),
+        {timeout:25000}).toBe(200);
+      await use(api);
+    } finally {
+      await api.dispose();
+      await stop(app);
+      await stop(redis);
+    }
+  }
+});
+
+isolated('待办按请求复用同源核对，跳过无关职责，慢来源仅保留本地职责',async({duties:api})=>{
   test.setTimeout(240000);
   await register(api);
   const {id}=await post(api,'/api/projects',{name:'待办复核范围'});
@@ -241,7 +264,7 @@ test('待办按请求复用同源核对，跳过无关职责，慢来源仅保�
   expect((await list({source:'confirm'})).items[0].priority).toBe('P0');
 });
 
-test('其他项目慢核权不覆盖已核实的高优先级职责',async({request:api})=>{
+isolated('其他项目慢核权不覆盖已核实的高优先级职责',async({duties:api})=>{
   test.setTimeout(60000);
   await register(api);
   const git='http://127.0.0.1:18173';
