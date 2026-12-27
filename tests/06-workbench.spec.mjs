@@ -126,3 +126,32 @@ test('工作台指定版本共享、归档与项目目录整理，失去成员�
   await expect(page.locator('body')).not.toContainText('发布指南');
   expect((await request.get(root+'/documents')).status()).toBe(200);
 });
+
+test('先发布 V3 再补 V1 不移动目录，V2 保持私有',async({page})=>{
+  test.setTimeout(60000);
+  const api=page.request;
+  await register(api);
+  const {id}=await post(api,'/api/projects',{name:'版本窗口'});
+  const root='/api/projects/'+id;
+  const manual=await upload(api,null,'初稿.md','首版说明');
+  await upload(api,manual,'内部.md','尚未发布');
+  await upload(api,manual,'新版.md','本次发布');
+  const folder='发布窗口';
+  await post(api,root+'/folders',{name:folder});
+  const entry=await post(api,root+'/shares',{manual,version:3,folder});
+  for(let i=0;i<2;i++) expect((await post(api,root+'/shares',{manual,version:1})).id).toBe(entry.id);
+  expect(await (await api.get(root+'/documents')).json()).toMatchObject([{id:entry.id,version:3,filename:'新版.md',folder}]);
+  const versions=root+'/documents/'+entry.id+'/versions';
+  expect(await (await api.get(versions)).json()).toEqual([{number:3,filename:'新版.md'},{number:1,filename:'初稿.md'}]);
+  expect((await api.get(versions+'/2')).status()).toBe(404);
+  await page.goto('/workbench/p/'+id+'?view=library');
+  await expect(page.getByLabel('新版.md 所在目录')).toHaveValue(folder);
+  await button(page,'版本记录').click();
+  await expect(button(page,'查看 V2 原文')).toHaveCount(0);
+  for(const [number,text] of [[3,'本次发布'],[1,'首版说明']]) {
+    expect((await (await api.get(versions+'/'+number)).json()).text).toBe(text);
+    await button(page,'查看 V'+number+' 原文').click();
+    await expect(page.getByRole('dialog')).toContainText(text);
+    await page.keyboard.press('Escape');
+  }
+});
