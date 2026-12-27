@@ -89,7 +89,7 @@ class PrivateProjects {
     // The membership row must already be locked in this transaction.
     private void checkRevision(HttpServletRequest request,String project,String account) {
         String expected=request.getHeader("X-Membership-Revision");
-        if(expected==null && request.getHeader("X-Session-Generation")==null) return; // Legacy page.
+        if(expected==null && request.getHeader("X-Session-Generation")==null) return; // Compatibility for earlier clients.
         String current=data.db.queryForList(
             "select revision from delivery_membership_revision where project=? and account=?",
             String.class,project,account).stream().findFirst().orElse("initial");
@@ -115,7 +115,7 @@ class PrivateProjects {
         data.tx.executeWithoutResult(tx->{
             // Serialize with create/start/transfer and invalidate before deleting the membership.
             data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
-            // The legacy member page sends no precondition. Workbench distinguishes
+            // Both bundled clients distinguish
             // withdrawing a pending invitation from ending an accepted membership.
             boolean accepted = data.db.queryForList(
                 "select accepted from delivery_member where project=? and account=? for update",Boolean.class,id,member)

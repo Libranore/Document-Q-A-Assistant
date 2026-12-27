@@ -644,3 +644,23 @@ test('重开上线问答时隐藏已断开的仓库名',async({page})=>{
   expect(JSON.stringify(reopened)).not.toContain(f.repo);
   expect(reopened.deliverySources).toEqual([]);
 });
+
+test('旧页撤回过期邀请不会撤销成员当前任期的正式阅读',async({page,request})=>{
+  test.setTimeout(60000);
+  const f=await fixture(page,'read-invite'),api=page.request,guest=user();
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await page.goto('/projects.html?project='+f.project.id);
+  const remove=page.getByRole('button',{name:'移除 '+guest.account,exact:true});
+  await expect(remove).toBeVisible();
+  await post(request,f.root+'/accept',{});
+  await post(request,f.root+'/connection',{token:'full-'+guest.account});
+  await f.stage('passed');
+  const created=await f.create(request),url=f.root+'/tasks/'+created.id;
+  expect((await post(request,url+'/read',confirmation(created))).canComplete).toBe(true);
+  await remove.click();
+  await expect(page.locator('#error')).toContainText('冲突');
+  expect(await (await request.get(url)).json()).toMatchObject({
+    owner:guest.account,responsibilityVersion:created.responsibilityVersion,read:true,canComplete:true
+  });
+});
