@@ -13,7 +13,7 @@ import static local.workspace.delivery.ApprovalHistory.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class EvidenceSearch {
-    static final String CONFIG="hybrid-v1/char-bigram+alias-hash256/cosine";
+    static final String CONFIG="hybrid-v2/char-bigram+alias-hash256/cosine";
     private static final List<List<String>> ALIASES=List.of(
         List.of("支付","付款","扣款","收银","payment","checkout"),List.of("重试","重发","再试","retry","补试"),
         List.of("库存","存货","stock","inventory"),List.of("释放","解锁","归还","release stock"),
@@ -123,6 +123,7 @@ class EvidenceSearch {
         var terms=words(normalize(query));
         int[] queryVector=vector(query);
         var hits=new ArrayList<Hit>();
+        var target=QuickLookup.target(question);
         for(var doc:docs) {
             Hit best=null;
             var conditions=new HashMap<String,List<Document>>();
@@ -133,6 +134,8 @@ class EvidenceSearch {
                 String env=environment(line);
                 if(env.isEmpty()) env=environment(heading+" "+doc.ref().path());
                 if(!scope.isEmpty() && !scope.equals(env)) continue;
+                if(target!=null && !QuickLookup.identifiers(line).contains(target)) continue;
+                if(target==null && !QuickLookup.covers(question,heading+" "+line)) continue;
                 String content=doc.ref().path()+" "+heading+" "+line;
                 String normalized=normalize(content);
                 double overlap=terms.stream().filter(normalized::contains).count();
@@ -146,7 +149,7 @@ class EvidenceSearch {
                 boolean genericScope=subjectTerms.isEmpty() && (contextual ||
                     question.matches(".*(?:几次|多少次).*") && line.matches(".*[0-9]+\\s*次.*"));
                 boolean relevant=subjectTerms.stream().anyMatch(normalized::contains);
-                if(!genericScope && !relevant && !plan.intent().equals("code")) continue;
+                if(target==null && !genericScope && !relevant && !plan.intent().equals("code")) continue;
                 var hit=new Hit(passage,score,List.of());
                 if(best==null || score>best.score) {best=hit;bestHeading=heading;}
             }

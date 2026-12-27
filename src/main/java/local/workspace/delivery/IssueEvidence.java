@@ -16,7 +16,7 @@ class IssueEvidence {
 
     record Version(int iid,String object,String revision,Instant updated,String title,String body) {}
 
-    private Version current(RepositorySync.Access access,int iid) {
+    Version current(RepositorySync.Access access,int iid) {
         if(iid<1) return null;
         var issue=git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+iid);
         if(issue.path("iid").asInt()!=iid || !issue.hasNonNull("updated_at")) return null;

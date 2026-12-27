@@ -100,6 +100,11 @@ class ProjectOverview {
         return EvidenceSearch.digest(sync.encode(List.of(account,space,window,now.atZone(ZONE).toLocalDate(),groups)));
     }
 
+    List<Entry> weeklyChanges(String project,String account) {
+        projects.require(project,account);
+        return collect(project,account,Window.week,Instant.now(),null).get(Section.changes).stream().limit(SIZE).toList();
+    }
+
     private Map<Section,List<Entry>> collect(String project,String account,Window window,Instant now,Access scope) {
         Instant since=now.atZone(ZONE).toLocalDate().minusDays(window==Window.today?0:6).atStartOfDay(ZONE).toInstant();
         var groups=new EnumMap<Section,List<Entry>>(Section.class);

@@ -176,8 +176,10 @@ class InquiryRuns {
         var attempt=new Attempt(project,account,key,token);
         String outcome="interrupted";
         try {
-            var scope=loadCheckpoint(key,project,account).result.scope();
-            var connection=scope!=null && (scope.strict() || Objects.equals(scope.repositoryId(),0L))?null:sync.initialize(project,account);
+            var initial=loadCheckpoint(key,project,account);
+            var scope=initial.result.scope();
+            boolean quick=QuickLookup.quick(initial.result.query(initial.question));
+            var connection=quick || scope!=null && (scope.strict() || Objects.equals(scope.repositoryId(),0L))?null:sync.initialize(project,account);
             if(connection!=null && (connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
                     && connection.associated())) {
                 String stopped=worker.investigate(project,account,token,attempt.trace,attempt::claim,attempt::renew,n->{
@@ -284,9 +286,13 @@ class InquiryRuns {
             Plan plan=new Plan(proposed.topic(),explicit.isBlank()?proposed.scope():explicit,intent);
             if(!phase.equals(tool.phase()) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             var scope=checkpoint.result.scope();
-            var hits=search.rank(query,plan,evidence.scoped(project,sources,scope),
-                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true).hits();
-            boolean partial=phase.equals("sources") && sources.online();
+            var ranked=search.rank(query,plan,evidence.scoped(project,sources,scope),
+                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true);
+            if(ranked.metrics().hit()) trace.stage("candidate-cache-hit");
+            var hits=ranked.hits();
+            boolean quick=QuickLookup.quick(query);
+            if(quick) trace.stage("quick-lookup");
+            boolean partial=phase.equals("sources") && sources.online() && !quick;
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
                 history.answer(query,plan,hits,checkpoint.at);
             if(sources.partial() || checkpoint.result.answer().partial()) answer=new Answer(answer.text(),answer.citations(),true);

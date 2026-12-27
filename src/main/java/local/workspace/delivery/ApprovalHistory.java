@@ -154,6 +154,7 @@ class ApprovalHistory {
             !q.matches("(?s).*(批准|获批|审批|暂缓|生效).*");
     }
     Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
+        if(QuickLookup.quick(question)) return QuickLookup.quote(hits);
         var groups=new LinkedHashMap<String,List<EvidenceSearch.Hit>>();
         for(var hit:hits) {
             var ref=hit.document().ref();
