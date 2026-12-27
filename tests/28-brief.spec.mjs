@@ -403,6 +403,9 @@ public class Capacity {
         }
     }
     public static void main(String[] args) {
+        var impossible=policy("empty",3,100,1);
+        denied(impossible,"question","new-project","spend");
+        denied(impossible,"brief","new-project","spend");
         var first=policy("a",3,100,500);
         take(first,"question","p").close();
         denied(first,"question","p","quota-wait");
@@ -499,4 +502,53 @@ test('真实消费断点：事务已提交丢失偏移，重投确认后进程�
     await api.dispose()
   }
   expect(db.sql("select count(*) from brief_job where state='complete' and attempts=1")).toMatch(/\n1\r?\n/)
+})
+
+test('模型已接收时取消并重启，保留结果不明和费用提示且不重发',async({playwright},info)=>{
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME,'需要本地 RocketMQ')
+  test.setTimeout(180000)
+  const db=database(info), user=login(), api=await playwright.request.newContext({baseURL})
+  const redis=startRedis(redisPort)
+  let calls=0, finish
+  const held=new Promise(resolve=>{finish=resolve})
+  const provider=createServer(async(req,res)=>{
+    for await (const chunk of req) void chunk
+    calls++
+    await held
+    res.end(JSON.stringify({choices:[{message:{content:'迟到的结果'}}]}))
+  })
+  provider.listen(0,'127.0.0.1')
+  await once(provider,'listening')
+  const url='http://127.0.0.1:'+provider.address().port+'/brief'
+  const settings={MANUAL_MODEL_URL:url,MANUAL_MODEL_GRANTS:url+'|test-model|personal|brief|1',
+    BRIEF_GROUP:'BriefTestConsumer',BRIEF_TOPIC:'BriefTest',BRIEF_NAMESRV:namesrv,MANUAL_MODEL_TIMEOUT:'35000'}
+  let app,queue
+  try {
+    queue=broker(info)
+    await expect.poll(()=>readFileSync(info.outputPath('broker.log'),'utf8'),{timeout:30000}).toContain('RocketMQ ready')
+    app=db.start(settings)
+    await register(api,user)
+    const {jobId}=await (await api.post(root+'/refresh',{data:await scope(api)})).json()
+    const path=root+'/'+jobId
+    await expect.poll(()=>calls,{timeout:50000}).toBe(1)
+    expect((await api.post(path+'/cancel')).status()).toBe(200)
+    await stop(app)
+    finish()
+    app=db.start(settings)
+    await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:35000}).toBe(200)
+    expect((await api.post('/api/account-session',{data:user})).status()).toBe(200)
+    queue.stdin.write('D')
+    await expect.poll(()=>readFileSync(info.outputPath('broker.log'),'utf8'),{timeout:18000}).toContain('Duplicate acknowledged')
+    const status=await (await api.get(path)).json()
+    expect(status).toMatchObject({jobId,state:'cancelled',billingUncertain:true,result:null})
+    expect(calls).toBe(1)
+  } finally {
+    finish()
+    if(app) await stop(app)
+    if(queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+  }
 })

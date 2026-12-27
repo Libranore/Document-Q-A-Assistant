@@ -35,7 +35,7 @@ class BriefJobs {
         }
     }
     record Status(String jobId,Window window,String factsRevision,String accessRevision,String state,
-                  String result,Instant analyzedAt) {}
+                  String result,Instant analyzedAt,boolean billingUncertain) {}
     private static final Set<String> REPLACE=Set.of("failed","stale","cancelled","uncertain","dead");
     private static String id() {return UUID.randomUUID().toString();}
 
@@ -119,7 +119,9 @@ class BriefJobs {
     Status cancel(String account,String job) {
         return data.tx.execute(tx->{
             int changed=data.db.update("""
-                update brief_job set cancelled=true,state='cancelled',execution_id=null,lease_until=0
+                update brief_job set cancelled=true,
+                    state=case when state='running' then 'uncertain' else 'cancelled' end,
+                    execution_id=case when state='running' then execution_id else null end,lease_until=0
                 where account=? and job_id=? and state in ('pending','ready','claimed','running','waiting')
                 """,account,job);
             var status=get(account,job);
@@ -154,7 +156,8 @@ class BriefJobs {
                 if(state.equals("claimed")) state="running";
                 boolean success=state.equals("complete");
                 return new Status(job,window,scope.factsRevision,scope.accessRevision,state,
-                    success?r.getString("result_text"):null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null);
+                    success?r.getString("result_text"):null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null,
+                    "uncertain".equals(r.getString("state")));
             },job,account);
         return row.stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }

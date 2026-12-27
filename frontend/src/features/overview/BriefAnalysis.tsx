@@ -17,7 +17,7 @@ const messages = {
   complete: '已完成',
 }
 type Scope = { window: string; factsRevision: string; accessRevision: string }
-type Job = Scope & { jobId: string; state: keyof typeof messages; result?: string; analyzedAt?: string }
+type Job = Scope & { jobId: string; state: keyof typeof messages; billingUncertain?: boolean; result?: string; analyzedAt?: string }
 
 export function BriefAnalysis({ generation, scope }: { generation: string; scope: Scope }) {
   const headers = { 'X-Session-Generation': generation, 'Content-Type': 'application/json' }
@@ -66,6 +66,7 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     </div>
     {cancel.isError && waiting && cancel.variables === id && <p role="alert">未确认取消，请核对任务状态。</p>}
     <div role="status" className="mt-1">
+      {job?.billingUncertain && job.state !== 'uncertain' && <p>{messages.uncertain}</p>}
       {job?.state === 'complete' && job.analyzedAt && job.result ? <>
         <p className="whitespace-pre-wrap break-words">{job.result}</p>
         <small className="text-muted">分析于 {new Date(job.analyzedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} · 仅依据本地职责统计</small>
