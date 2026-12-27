@@ -3,6 +3,7 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const historyCalls=new Map();
 const failures=new Set(),revoked=new Set(),updates=new Set();
 const grants=new Map(), integrationNotes=new Map();
 const first='a'.repeat(40), second='b'.repeat(40), code='c'.repeat(40);
@@ -107,6 +108,7 @@ createServer(async(req,res)=>{
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
+  if(url.pathname==='/history-calls') return send(historyCalls.get(Number(url.searchParams.get('user'))) || {});
   if(!token && url.pathname!=='/source-state') return send({},403);
   if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)){
     readingIssues.add(token);
@@ -145,9 +147,18 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(([921,922].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
+  if(([921,922,9908,928].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
+    if(userId===9908 || userId===928) {
+      const counts=historyCalls.get(userId) || {access:0,lists:0};
+      historyCalls.set(userId,counts);
+      if(!path) counts.access++;
+      if(path==='/merge_requests') {
+        counts.lists++;
+        if(userId===9908) return send({},503);
+      }
+    }
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};

@@ -27,12 +27,15 @@ async function request({ identity, project }: Props, path: string, signal: Abort
   return response
 }
 
-function useRead<T>(props: Props, path?: string) {
+function useRead<T>(props: Props, path?: string, parse?: (response: Response) => Promise<T>) {
   const { identity, project } = props
   const query = useQuery<T>({
     queryKey: ['project-history', identity.account, identity.generation, project.id, path],
     enabled: !!path, gcTime: 0, retry: false, refetchInterval: 5000,
-    queryFn: async ({ signal }) => (await request(props, path!, signal)).json(),
+    queryFn: async ({ signal }) => {
+      const response = await request(props, path!, signal)
+      return parse ? parse(response) : response.json()
+    },
   })
   return { ...query, data: query.isError ? undefined : query.data }
 }
@@ -44,7 +47,10 @@ export function ProjectHistory(props: Props) {
 }
 
 function Workspace(props: Props) {
-  const history = useRead<Entry[]>(props, '/conversations?history=true')
+  const [offset, setOffset] = useState(0)
+  const history = useRead<{ entries: Entry[]; next: number }>(props,
+    '/conversations?history=true' + (offset ? '&offset=' + offset : ''),
+    async response => ({ entries: await response.json(), next: Number(response.headers.get('X-History-Next')) }))
   const listing = useRead<Listing>(props, '/repositories')
   const [selected, select] = useState<string>()
   const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected))
@@ -55,7 +61,7 @@ function Workspace(props: Props) {
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
 
-  const entries = history.data ?? []
+  const entries = history.data?.entries ?? []
   const sources = listing.data?.repositories ?? []
   const unavailable = !!repository && repository !== '0' && !sources.some(r => String(r.id) === repository)
   const candidates = sources.filter(repo => choices.includes(repo.id))
@@ -128,7 +134,8 @@ function Workspace(props: Props) {
         void listing.refetch()
       } else if (result.id) {
         open(result.id)
-        void history.refetch()
+        setOffset(0)
+        if (!offset) void history.refetch()
       } else setError('未获取到会话，请查看历史后重试。')
     })
   }
@@ -149,6 +156,10 @@ function Workspace(props: Props) {
             onClick={() => open(item.id)}>
             <span className="truncate">{item.question}</span>
           </Button>)}
+        </div>
+        <div className="flex gap-2">
+          {offset > 0 && <Button variant="ghost" onClick={() => setOffset(Math.max(0, offset - 20))}>较新会话</Button>}
+          {!!history.data?.next && <Button variant="ghost" onClick={() => setOffset(history.data!.next)}>较早会话</Button>}
         </div>
       </section>
       <div className="min-w-0 space-y-4">

@@ -56,7 +56,6 @@ class ProjectRepositories {
         for(long number:ids) {
             try {
                 var source=sync.verified(id,account,number);
-                if(source!=null && source.lastSuccess()==null) source=sync.access(id,account,number);
                 if(source!=null) visible.add(new Source(number,source.repository(),git.host+"/"+source.repository(),source.healthy(),source.lastSuccess()));
             } catch(GitLab.InvalidCredential revoked) {
                 return new Listing(List.of(),true);
