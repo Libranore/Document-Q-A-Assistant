@@ -1,0 +1,82 @@
+package local.workspace.delivery;
+
+import java.util.*;
+import static local.workspace.delivery.DeliveryTasks.*;
+
+// Called inside the existing report transaction, with the task locked by DeliveryTasks.
+final class DutyCycles {
+    private DutyCycles() {}
+
+    static Map<String,Map<Long,String>> authorized(DeliveryDatabase data,RepositorySync sync,String account) {
+        var identity=sync.personal.readVersion(account);
+        if(identity.expired()) return Map.of();
+        var keys=new HashMap<String,Map<Long,String>>();
+        data.db.query("""
+            select p.id,c.generation,r.repository_id,s.healthy,r.path
+            from delivery_project p join delivery_member m on m.project=p.id and m.accepted=true
+            join delivery_connection c on c.project=p.id and c.account=m.account and c.paused=false
+            join delivery_repository r on r.project=p.id and r.instance=p.gitlab_host and r.attached=true
+            join delivery_repository_sync s on s.project=p.id and s.account=m.account
+              and s.instance=r.instance and s.repository_id=r.repository_id
+            where m.account=? and p.gitlab_host=? and s.healthy=true order by p.id,r.repository_id
+            """,r->{
+                String key=r.getString(2)+"/"+identity.revision()+"/"+r.getLong(3)+"/"+r.getString(5);
+                keys.computeIfAbsent(r.getString(1),k->new TreeMap<>()).put(r.getLong(3),key);
+            },account,sync.git.host);
+
+        return keys;
+    }
+
+    static String access(Map<Long,String> links,String ids) {
+        if(links==null || ids==null) return null;
+        var active=new ArrayList<String>();
+        for(String id:ids.split(",")) {
+            var link=links.get(Long.valueOf(id));
+            if(link==null) return null;
+            active.add(link);
+        }
+        return EvidenceSearch.digest(String.join("|",active));
+    }
+
+    static void observe(DeliveryDatabase data,RepositorySync sync,String project,View view) {
+        if(view.snapshots().isEmpty() || !view.latest().fullyVisible() || view.target()==null) {
+            data.db.update("update delivery_duty_cycle set access_key='' where task=? and checked_by=?",view.id(),view.owner());
+            return;
+        }
+        Snapshot report=view.latest();
+        var sources=new TreeSet<Long>();
+        if(view.issueRepositoryId()!=null) sources.add(view.issueRepositoryId());
+        view.mergeRequests().forEach(merge->sources.add(merge.repositoryId()));
+        if(sources.isEmpty()) return;
+        String ids=String.join(",",sources.stream().map(String::valueOf).toList());
+        String access=access(authorized(data,sync,view.owner()).get(project),ids);
+        if(access==null) {
+            data.db.update("update delivery_duty_cycle set access_key='' where task=? and checked_by=?",view.id(),view.owner());
+            return;
+        }
+        String fingerprint=EvidenceSearch.digest(sync.encode(report.versions().isEmpty()
+            ? report.sha() : new TreeSet<>(report.versions().stream().map(Object::toString).toList())));
+        boolean conflict=report.items().stream().anyMatch(row->row.test().equals("结果矛盾"));
+        boolean failure=report.items().stream().anyMatch(row->row.test().equals("失败"));
+        boolean missing=report.items().isEmpty() || report.items().stream().anyMatch(row->!row.test().equals("通过"));
+        String action=conflict?"conflict":failure?"failure":report.verified()?"confirm":"blocked";
+        var db=data.db;
+        record Last(int cycle,String key,boolean needed,boolean resolved) {}
+        var last=db.query("""
+            select cycle,fingerprint,evidence_needed,resolved from delivery_duty_cycle where task=? order by cycle desc limit 1
+            """,(r,i)->new Last(r.getInt(1),r.getString(2),r.getBoolean(3),r.getBoolean(4)),view.id()).stream().findFirst().orElse(null);
+        if(last==null || !last.key.equals(fingerprint) || (last.needed && last.resolved && missing)) {
+            db.update("""
+                insert into delivery_duty_cycle(task,cycle,fingerprint,checked_by,owner_account,assignee,due_at,
+                    action,evidence_needed,resolved,checked_at,access_key,source_ids)
+                select t.id,?,?,?,t.owner_account,d.assignee,d.due_at,?,?,?,?,?,?
+                from delivery_task t left join delivery_duty d on d.task=t.id where t.id=?
+                """,last==null?1:last.cycle+1,fingerprint,view.owner(),action,missing,!missing,report.at(),access,ids,view.id());
+        } else {
+            db.update("""
+                update delivery_duty_cycle set checked_by=?,owner_account=?,action=?,evidence_needed=?,
+                  resolved=?,checked_at=?,access_key=?,source_ids=? where task=? and cycle=?
+                """,view.owner(),view.owner(),action,last.needed || missing,!missing,report.at(),access,ids,view.id(),last.cycle);
+        }
+    }
+}

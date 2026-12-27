@@ -86,6 +86,7 @@ create table if not exists delivery_repository_sync (
   foreign key(project,account) references delivery_connection(project,account) on delete cascade,
   foreign key(project,instance,repository_id) references delivery_repository(project,instance,repository_id) on delete cascade
 );
+alter table delivery_repository_sync add column if not exists sync_failed boolean default false not null;
 insert into delivery_repository_sync(project,account,instance,repository_id,generation,healthy,last_success,versions,reviews)
   select c.project,c.account,p.gitlab_host,p.repository_id,c.generation,c.healthy,c.last_success,h.versions,h.reviews
   from delivery_connection c join delivery_project p on p.id=c.project
