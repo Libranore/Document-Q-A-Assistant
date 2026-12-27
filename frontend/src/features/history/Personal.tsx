@@ -320,8 +320,18 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
       </section>}
       <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
         {assistant && <Button variant="outline" size="sm" disabled={busy || !!queued || !!text} onClick={() => open()}>新对话</Button>}
-        {assistant && <HistoryPicker entries={entries.isError ? [] : entries.data ?? []}
-          disabled={busy || !!queued || savingStop || !!text} open={open} />}
+        {assistant && <HistoryPicker<Entry & { turns: Turn[] }> key={'picker-' + focused}
+          entries={entries.isError ? [] : entries.data ?? []} current={focused} draft={!!text}
+          disabled={busy || !!queued || savingStop} open={open}
+          source={focused && turns.length && !busy ? {
+            identity, path: '/api/conversations/' + encodeURIComponent(focused) + '/reference',
+            summarize: source => personalSummary(source.turns),
+            evidence: source => source.turns.flatMap(turn => ordered(turn).flatMap((event, i) => {
+              if (event.type !== 'supported' && event.type !== 'conflict') return []
+              const quotes = 'sources' in event.item ? event.item.sources : [event.item]
+              return quotes.map((quote, j) => <Original key={turn.id + '-' + i + '-' + j} identity={identity} quote={quote} />)
+            })),
+          } : undefined} />}
         {focused && <Privacy key={focused} id={focused} identity={identity}
           summary={turns.length ? personalSummary(turns) : undefined} />}
         {page && !busy && !queued && chosen !== 'all' && !chosen.includes(page.id) && (

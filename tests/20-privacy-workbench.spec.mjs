@@ -104,3 +104,149 @@ test('已保存的部署问答可以继续并保留追问链，删除后整链�
   expect((await api.delete(root + '/conversations/' + next.id)).ok()).toBe(true)
   expect((await api.get(root + '/conversations/' + first.id)).status()).toBe(404)
 })
+
+test('项目助手在 A 中关联 B，重开与追问保留出处，删除 B 只清理关联', async ({ page, request }, info) => {
+  test.setTimeout(90000)
+  const api = page.request
+  await register(api)
+  const guest = await register(request)
+  const { id } = await post(api, '/api/projects', { name: '支付' })
+  const root = '/api/projects/' + id
+  await post(api, root + '/members', { account: guest.account })
+  await post(request, root + '/accept', {})
+  const file = await post(api, root + '/documents', { filename: '历史说明.md', text: '正式环境支付失败后最多重试 6 次。' })
+  const ask = (client, word) => post(client, root + '/questions', { question: word + '正式环境支付失败后最多重试几次？',
+    scope: { repositoryId: 0, pages: [{ document: file.id, version: 1 }] } })
+  const b = await ask(api, '历史')
+  const a = await ask(api, '当前')
+  const other = await ask(request, '成员')
+  const path = root + '/conversations/'
+  const link = path + a.id + '/reference'
+  expect((await api.post(link, { data: { source: other.id } })).status()).toBe(404)
+  expect((await request.post(link, { data: { source: b.id } })).status()).toBe(404)
+  expect((await api.post(link, { data: { source: b.id }, headers: { Origin: 'https://outside.invalid' } })).status()).toBe(403)
+  await page.goto('/workbench/p/' + id)
+  await page.getByRole('button', { name: '打开助手' }).click()
+  const draft = page.getByLabel('向助手提问')
+  await draft.fill('保留 A 的草稿')
+  await page.getByText('关联历史会话', { exact: true }).click()
+  await page.getByRole('button', { name: '关联 ' + b.question, exact: true }).click({ timeout: 5000 })
+  const linked = page.getByRole('region', { name: '关联的历史讨论' })
+  await expect(linked).toContainText(b.question)
+  await expect(linked).toContainText('6 次')
+  await expect(linked).toContainText('V1')
+  await expect(page.getByRole('heading', { name: a.question })).toBeVisible()
+  await expect(draft).toHaveValue('保留 A 的草稿')
+  await page.screenshot({ path: info.outputPath('linked-source.png') })
+  await page.reload()
+  await expect(linked).toContainText(b.question)
+  const follow = await post(api, root + '/questions', { question: '几次？', conversationId: a.id })
+  expect(follow.previousId).toBe(a.id)
+  expect((await (await api.get(path + follow.id + '/reference')).json()).id).toBe(b.id)
+  expect((await api.delete(path + b.id)).ok()).toBeTruthy()
+  await expect(linked).toHaveCount(0, { timeout: 10000 })
+  expect((await api.get(link)).status()).toBe(204)
+  expect((await api.get(path + a.id)).ok()).toBeTruthy()
+  expect((await api.get(a.citations[0].href)).ok()).toBeTruthy()
+  expect((await api.get(root + '/documents/' + file.id + '/versions/1')).ok()).toBeTruthy()
+})
+
+test('个人助手关联只读所选历史版本，来源版本失效即收起，解除不删原会话', async ({ page, request }) => {
+  test.setTimeout(80000)
+  const api = page.request
+  await register(api)
+  async function upload(name, text, number = 1, manual = '') {
+    const response = await api.post('/api/manuals' + (manual ? '/' + manual + '/versions' : ''), {
+      multipart: { file: { name, mimeType: 'text/markdown', buffer: Buffer.from(text) } },
+    })
+    expect(response.status()).toBe(201)
+    const { id } = await response.json()
+    await expect.poll(async () => (await (await api.get('/api/manuals/' + id)).json()).latestAvailableVersion?.number).toBe(number)
+    return id
+  }
+  const retries = await upload('原文.md', '支付回调最多重试 3 次。')
+  const limit = await upload('附录.md', '支付回调延迟后通知。')
+  const root = '/api/conversations/'
+  async function ask(question, manualIds) {
+    expect((await api.post('/api/questions', { data: { question, manualIds } })).ok()).toBeTruthy()
+    return (await (await api.get('/api/conversations')).json()).find(entry => entry.question === question)
+  }
+  const b = await ask('此前支付回调重试几次？', [retries, limit])
+  const a = await ask('当前支付回调重试几次？', [retries])
+  await register(request)
+  const reference = root + a.id + '/reference'
+  expect((await request.post(reference, { data: { source: b.id } })).status()).toBe(404)
+  await page.goto('/workbench/')
+  await page.getByRole('button', { name: '打开助手' }).click()
+  const picker = page.getByText('关联历史会话', { exact: true })
+  await picker.click()
+  await page.getByRole('button', { name: a.question, exact: true }).click()
+  await expect(page.getByRole('heading', { name: a.question })).toBeVisible()
+  await picker.click()
+  await page.getByRole('button', { name: '关联 ' + b.question, exact: true }).click({ timeout: 5000 })
+  const linked = page.getByRole('region', { name: '关联的历史讨论' })
+  await expect(linked).toContainText('附录.md V1')
+  await expect(linked).toContainText('最多重试 3 次')
+  expect((await request.get(reference)).status()).toBe(404)
+  expect((await request.delete(reference)).status()).toBe(404)
+  expect((await api.post('/api/questions', { data: {
+    question: '后续支付回调重试几次？', conversationId: b.id, manualIds: [retries],
+  } })).ok()).toBeTruthy()
+  expect((await (await api.get(root + b.id)).json())).toHaveLength(2)
+  expect((await (await api.get(reference)).json()).turns).toHaveLength(1)
+  await upload('附录二.md', '变更通知。', 2, limit)
+  expect((await api.delete('/api/manuals/' + limit + '/versions/1')).ok()).toBeTruthy()
+  await expect(linked).toHaveCount(0, { timeout: 10000 })
+  expect((await api.get(root + a.id + '/reference')).ok()).toBeFalsy()
+  await page.getByRole('button', { name: '解除关联' }).click()
+  await expect.poll(async () => (await api.get(root + a.id + '/reference')).status()).toBe(204)
+  expect((await api.get(root + b.id)).ok()).toBeTruthy()
+  const c = await ask('更新支付回调重试几次？', [retries])
+  const associate = async () => (await api.post(reference, { data: { source: c.id } })).status()
+  expect((await Promise.all([associate(), associate()])).sort()).toEqual([204, 409])
+  expect((await api.delete(root + c.id)).status()).toBe(204)
+  expect((await api.get(reference)).status()).toBe(204)
+  await expect(page.getByRole('heading', { name: a.question })).toBeVisible()
+})
+
+test('关联并发写入只接受一次，来源仓库失权后收起标题与引用，独立共享版本仍可读', async ({ page }) => {
+  test.setTimeout(90000)
+  const api = page.request
+  await register(api)
+  const { id } = await post(api, '/api/projects', { name: '核权' })
+  const root = '/api/projects/' + id
+  await post(api, '/api/gitlab/token', { token: 'pat-970' })
+  await post(api, root + '/repositories', { repositoryIds: [31] })
+  const b = await post(api, root + '/questions', {
+    question: 'team/frontend !12 生产环境失败后最多重试几次？', scope: { repositoryId: 31 },
+  })
+  const file = await post(api, root + '/documents', { filename: '范围.md', text: '正式环境支付失败后最多重试 6 次。' })
+  const a = await post(api, root + '/questions', {
+    question: '正式环境支付失败后最多重试几次？', scope: { repositoryId: 0, pages: [{ document: file.id, version: 1 }] },
+  })
+  const link = root + '/conversations/' + a.id + '/reference'
+  const associate = async () => (await api.post(link, { data: { source: b.id } })).status()
+  expect((await Promise.all([associate(), associate()])).sort()).toEqual([204, 409])
+  await page.goto('/workbench/p/' + id)
+  await page.getByRole('button', { name: '打开助手' }).click()
+  const panel = page.getByRole('region', { name: '项目助手' })
+  const linked = panel.getByRole('region', { name: '关联的历史讨论' })
+  await expect(linked).toContainText('5 次')
+  await linked.getByRole('button').first().click()
+  const original = page.getByRole('dialog', { name: '原文及批准记录' })
+  await expect(original).toContainText('5 次')
+  const revoke = 'http://127.0.0.1:18173/source-state?user=970&repo=31&mode=revoke'
+  expect((await api.post(revoke)).ok()).toBeTruthy()
+  try {
+    const denied = await api.get(link)
+    expect(denied.ok()).toBeFalsy()
+    expect(await denied.text()).not.toMatch(/team\/frontend|5 次/)
+    await expect(original).toHaveCount(0, { timeout: 13000 })
+    await expect(linked).toHaveCount(0)
+    await expect(panel).not.toContainText('team/frontend')
+    await expect(panel).not.toContainText('5 次')
+    await expect(panel).toContainText('6 次')
+    expect((await api.get(a.citations[0].href)).ok()).toBeTruthy()
+    expect((await api.get(root + '/documents/' + file.id + '/versions/1')).ok()).toBeTruthy()
+  } finally { await api.delete(revoke) }
+})

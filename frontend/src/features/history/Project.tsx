@@ -270,8 +270,16 @@ function Workspace(props: Props) {
     <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
       {assistant ? <>
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
-        <HistoryPicker entries={entries.filter(item => item.question !== '所选资料不可读')}
-          disabled={sending || !!queued || !!context.fields.question} open={open} />
+        <HistoryPicker<Chat> key={selected ?? 'new'} entries={entries.filter(item => item.question !== '所选资料不可读')}
+          disabled={sending || !!queued} draft={!!context.fields.question} open={open} current={selected}
+          source={current && !busy && current.question !== '所选资料不可读' ? {
+            identity, path: '/api/projects/' + encodeURIComponent(project.id) + '/conversations/' + encodeURIComponent(current.id) + '/reference',
+            summarize,
+            evidence: source => <>
+              {source.citations?.map(citation => <EvidenceLink key={citation.href} {...props} chat={source} citation={citation} />)}
+              {source.deliverySources?.map(ref => <p key={ref.digest}>{ref.quote}</p>)}
+            </>,
+          } : undefined} />
         {!sending && !queued && context.controls}
       </> : <section aria-label="项目问答历史" className="min-w-0">
         <Button variant="outline" className="mb-5 w-full" disabled={sending || !!queued || !selected} onClick={() => open()}>
