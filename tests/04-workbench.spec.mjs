@@ -123,3 +123,39 @@ test('创建项目、邀请并接受，移除后两个已打开的页面与历�
     await guest.context().close();
   }
 });
+
+test('旧项目页的撤回和接受只对所见邀请生效', async ({ page, request, browser, baseURL }) => {
+  await register(page.request);
+  const {account} = await register(request);
+  const {id} = await (await page.request.post(projects, {data:{name:'旧页邀请'}})).json();
+  const path = projects+'/'+id;
+  const invite = () => page.request.post(path+'/members',{data:{account}});
+  const remove = path+'/members/'+account;
+  await invite();
+  await page.goto('/projects.html?project='+id);
+  await expect(button(page,'移除 '+account)).toBeVisible();
+  expect((await request.post(path+'/accept',{data:{}})).status()).toBe(200);
+  const stale = page.waitForResponse(r=>r.url().endsWith(remove) && r.request().method()==='DELETE');
+  await button(page,'移除 '+account).click();
+  expect((await stale).status()).toBe(409);
+  expect((await request.get(path)).status()).toBe(200);
+  await expect(page.locator('#members')).toContainText(account+' · 已加入');
+  await button(page,'移除 '+account).click();
+  await expect(page.locator('#members')).not.toContainText(account);
+  await invite();
+  const guest = await browser.newContext({baseURL,storageState:await request.storageState()});
+  try {
+    const tab = await guest.newPage();
+    await tab.goto('/projects.html');
+    await expect(button(tab,'接受邀请')).toBeVisible();
+    await page.request.delete(remove);
+    await invite();
+    const old = tab.waitForResponse(r=>r.url().endsWith(path+'/accept'));
+    await button(tab,'接受邀请').click();
+    expect((await old).status()).toBe(409);
+    expect((await request.get(path)).status()).toBe(404);
+    await expect(tab.locator('#error')).toContainText('冲突');
+    await button(tab,'接受邀请').click();
+    await expect(tab).toHaveURL(new RegExp('project='+id));
+  } finally { await guest.close(); }
+});

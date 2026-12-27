@@ -4,8 +4,8 @@ const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
 let account, migrating=false, owner=false;
-async function api(url, method='GET', data) {
-  const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
+async function api(url, method='GET', data, headers={}) {
+  const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
@@ -41,7 +41,15 @@ async function members() {
     const li=node('li','');
     li.append(node('span',m.account+' · '+(m.accepted?'已加入':'待接受')));
     if(m.account!==account) li.append(button('移除 '+m.account,async()=>{
-      await api(path+'/members/'+encodeURIComponent(m.account),'DELETE'); await members();
+      try {
+        await api(path+'/members/'+encodeURIComponent(m.account),'DELETE',undefined,{
+          'X-Membership-Revision':m.membershipRevision,'X-Expected-Accepted':String(m.accepted)
+        });
+      } catch(error) {
+        if(error.status===409) await members();
+        throw error;
+      }
+      await members();
     }));
     return li;
   }));
@@ -52,7 +60,13 @@ async function home() {
   $('list').replaceChildren(...projects.map(p=>{
     const li=node('li',p.name+' ');
     li.append(p.accepted?button('进入项目',()=>go(p.id)):button('接受邀请',async()=>{
-      await api('/api/projects/'+p.id+'/accept','POST',{}); go(p.id);
+      try {
+        await api('/api/projects/'+p.id+'/accept','POST',{}, {'X-Membership-Revision':p.membershipRevision});
+      } catch(error) {
+        if(error.status===409) await home();
+        throw error;
+      }
+      go(p.id);
     }));
     return li;
   }));
