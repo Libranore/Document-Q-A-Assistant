@@ -576,6 +576,17 @@ test('模型已接收时取消并重启，保留结果不明和费用提示且�
       await expect(page.getByText(/本次解读已取消/)).toBeVisible()
       await expect(page.getByRole('button',{name:'刷新解读'})).toBeEnabled()
       expect(writes).toEqual([])
+      await page.route('**/briefs/refresh', route=>route.fulfill({status:503}))
+      const refresh=page.getByRole('button',{name:'刷新解读'})
+      await refresh.click()
+      const check=page.getByRole('button',{name:'重新核对',exact:true})
+      await expect(check).toBeVisible()
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      await expect(refresh).toBeDisabled()
+      await check.click()
+      await expect(refresh).toBeEnabled()
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      expect(writes).toHaveLength(1)
     } finally {await page.close()}
     expect(calls).toBe(1)
 

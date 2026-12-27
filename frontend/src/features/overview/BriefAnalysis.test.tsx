@@ -33,6 +33,33 @@ test('先只读恢复取消与费用提示，再允许本人主动刷新', async
   await waitFor(() => expect(requests.filter(r => r.startsWith('POST'))).toEqual(['POST /api/workbench/briefs/refresh']))
 })
 
+test.each([cancelled, { previousBillingUncertain: true }, { ...cancelled, state: 'uncertain' }])('刷新返回 503 仍显示可能已计费并阻止重复提交 %o', async current => {
+  let writes = 0
+  let reads = 0
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('/current?')) return ++reads === 2 ? new Response(null, { status: 503 }) : Response.json(current)
+    writes++
+    return new Response(null, { status: 503 })
+  })
+  mount()
+  expect(await screen.findByText(/可能已计费/)).toBeVisible()
+  const refresh = screen.getByRole('button', { name: '刷新解读' })
+  await act(async () => refresh.click())
+  const check = await screen.findByRole('button', { name: '重新核对' })
+  expect(refresh).toBeDisabled()
+  expect(screen.getByText(/可能已计费/)).toBeVisible()
+  await act(async () => refresh.click())
+  await act(async () => check.click())
+  await waitFor(() => expect(reads).toBe(2))
+  expect(refresh).toBeDisabled()
+  expect(screen.getByText(/可能已计费/)).toBeVisible()
+  await act(async () => check.click())
+  await waitFor(() => expect(refresh).toBeEnabled())
+  expect(screen.getByText(/可能已计费/)).toBeVisible()
+  expect(reads).toBe(3)
+  expect(writes).toBe(1)
+})
+
 test('恢复时不展示其他事实或权限版本的解读', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ ...cancelled, accessRevision: 'old', state: 'complete',
     result: '不得显示的解读', analyzedAt: '2026-01-01T00:00:00Z' }))
