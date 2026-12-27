@@ -26,12 +26,12 @@ test('按项目和版本查证，同名文档不能串入，追问保持范围�
   await post(request, a + '/documents/' + doc.id + '/versions', file(9))
   await post(request, b + '/documents', file(7))
   const scope = { repositoryId: 0, pages: [{ document: doc.id, version: 1 }] }
-  for (const text of ['CI/CD 结果如何？', 'I/O 失败怎么处理？']) {
+  for (const text of ['CI/CD 结果如何？', 'I/O 失败怎么处理？', '本仓库的 CI/CD 失败怎么处理？', 'TCP/IP 协议有何要求？', 'CI/CD.']) {
     const result = await post(request, a + '/questions', { question: text, scope })
     expect(result.question).toBe(text)
     expect(result.answer).not.toContain('9 次')
   }
-  for (const text of ['team/frontend 的结果', '改查 CI/CD']) {
+  for (const text of ['team/frontend 的结果', '改查 CI/CD', '切换到 TCP/IP']) {
     expect((await request.post(a + '/questions', { data: { question: text, scope } })).status()).toBe(400)
   }
   const first = await post(request, a + '/questions', { question, scope })
@@ -228,4 +228,29 @@ test('分页按提问时刻排序，历史截止日期不能把当前会话推�
   expect(page.headers()['x-history-next']).toBe('20')
   expect((await (await request.get(path + '&offset=20')).json()).map(e => e.id)).toEqual(ids.slice(20))
   expect((await request.get(root + '/conversations/' + ids[20])).status()).toBe(200)
+})
+
+test('先提问的部署核对较晚结束，不挤掉后来提问的文档会话', async ({ request: api }) => {
+  test.setTimeout(60000)
+  await register(api)
+  const root = await create(api, '异步排序')
+  const repo = 'delivery/order-' + randomUUID()
+  const token = 'full-' + repo
+  await post(api, root + '/repository', { repository: repo })
+  await post(api, root + '/connection', { token })
+  await post(api, root + '/tasks', { issue: 17, mr: 8, environment: 'production' })
+  const barrier = 'http://127.0.0.1:18173/hold-task-tool?token=' + token
+  await api.put(barrier)
+  const pending = api.post(root + '/questions', { data: { question: '上线了吗？' } })
+  let later
+  try {
+    await expect.poll(async () => (await (await api.get(barrier)).json()).reading).toBeTruthy()
+    later = await post(api, root + '/questions?background=true', { question, scope: { repositoryId: 0 } })
+  } finally {
+    await api.delete(barrier)
+  }
+  const earlier = await (await pending).json()
+  expect(earlier.deliverySources.length).toBeGreaterThan(0)
+  const entries = await (await api.get(root + '/conversations?history=true')).json()
+  expect(entries.map(item => item.id)).toEqual([later.id, earlier.id])
 })

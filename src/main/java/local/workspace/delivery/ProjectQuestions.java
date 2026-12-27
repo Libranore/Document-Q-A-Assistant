@@ -109,9 +109,12 @@ class ProjectQuestions {
         return REPOSITORY.matcher(question).results().anyMatch(match -> !ordinaryTerm(question,match.group()));
     }
     private static boolean ordinaryTerm(String question,String path) {
-        return ("CI/CD".equalsIgnoreCase(path) || "I/O".equalsIgnoreCase(path))
-            && !question.matches("(?s).*(改查|换成|我问的是|我指的是|仓库|切换到).*")
-            && !question.contains(path+"!") && !question.contains(path+"#");
+        String term=path.replaceFirst("[.]+$","");
+        if(!term.matches("(?i)CI/CD|I/O|TCP/IP|HTTP/HTTPS|SSL/TLS|A/B|B/S|C/S|AC/DC|UI/UX")) return false;
+        // Only an adjacent source selector changes the meaning of a technical term.
+        String literal=Pattern.quote(term);
+        return !Pattern.compile("(?:改查|换成|我问的是|我指的是|切换到|仓库)\\s*[:：]?\\s*"+literal
+            +"|"+literal+"\\s*(?:[!#]\\d+|仓库)").matcher(question).find();
     }
 
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
@@ -195,7 +198,7 @@ class ProjectQuestions {
         if(prior!=null && query.matches("(改查|换成|我问的是|我指的是|那)?[呢？?。 ]*")) query=prior.result.query(prior.question);
         if(query.isBlank()) query="写了什么？";
         return new Resolution(scope,new DecisionInquiry.FollowUp(follow.previousId(),query,follow.previousEnvironment(),
-            follow.reason(),follow.historical()),choices,partial);
+            follow.reason(),follow.historical(),follow.askedAt()),choices,partial);
     }
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
@@ -217,8 +220,12 @@ class ProjectQuestions {
                 var refs=tasks.lookup(id,account,scope);
                 if(refs.isEmpty()) return null;
                 String key=UUID.randomUUID().toString();
-                data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
-                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
+                data.tx.executeWithoutResult(tx->{
+                    data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
+                        sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
+                    data.db.update("insert into delivery_chat_order(chat,asked_at) values(?,?)",key,
+                        java.time.OffsetDateTime.parse(follow.askedAt()));
+                });
                 var trace=traces.begin("release",key,key);
                 trace.stage("delivery-lookup");
                 var chat=conversation(id,key,request,response);

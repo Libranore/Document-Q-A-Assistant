@@ -87,7 +87,7 @@ test('主动指定日期和分支时，报告不得覆盖或补加 MR', async ()
   host.remove()
 })
 
-test.each(['CI/CD 结果如何？', 'I/O 失败怎么处理？', 'team/frontend 的结果', '改查 V4', '改查 CI/CD'])(
+test.each(['CI/CD 结果如何？', 'I/O 失败怎么处理？', '本仓库的 CI/CD 失败怎么处理？', 'TCP/IP 协议有何要求？', 'CI/CD.', 'team/frontend 的结果', '改查 V4', '改查 CI/CD', '切换到 TCP/IP'])(
   '报告范围识别普通术语与换仓意图 %s', async question => {
     const user = userEvent.setup()
     let body: unknown
@@ -107,7 +107,7 @@ test.each(['CI/CD 结果如何？', 'I/O 失败怎么处理？', 'team/frontend 
     </QueryClientProvider>)
     await user.type(await screen.findByLabelText('向助手提问'), question)
     await user.click(screen.getByRole('button', { name: '发送问题' }))
-    if (question.startsWith('CI/') || question.startsWith('I/')) {
+    if (!/^(team|改查|切换到)/.test(question)) {
       expect(body).toMatchObject({ question, scope: { repositoryId: 21, mr: 42, issue: 7 } })
     } else {
       expect(screen.getByRole('alert')).toHaveTextContent('报告已限定')
