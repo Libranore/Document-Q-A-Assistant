@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.*;
+import local.workspace.ModelTrace;
 import static local.workspace.delivery.ProjectEvidence.slice;
 import local.workspace.delivery.ProjectEvidence.Evidence;
 import java.util.*;
@@ -48,7 +49,9 @@ class ProjectQuestions {
     private static final DecisionInquiry.Plan DEFAULT_PLAN=new DecisionInquiry.Plan("","","decision");
     private final DeliveryTasks tasks;
     private final DeliveryRuns deliveryRuns;
-    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns) {
+    private final ModelTrace traces;
+    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns,ModelTrace traces) {
+        this.traces=traces;
         this.deliveryRuns=deliveryRuns;
         this.tasks=tasks;
         this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.runs=runs; this.evidence=evidence; this.search=search;
@@ -184,7 +187,12 @@ class ProjectQuestions {
                 String key=UUID.randomUUID().toString();
                 data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
                     sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
-                return conversation(id,key,request,response);
+                var trace=traces.begin("release",key,key);
+                trace.stage("delivery-lookup");
+                var chat=conversation(id,key,request,response);
+                trace.finish("complete",resolution.partial || chat.deliverySources().isEmpty(),
+                    chat.deliverySources().stream().map(DeliveryTasks.Citation::digest).toList());
+                return chat;
             });
             if(release!=null) return release;
         }

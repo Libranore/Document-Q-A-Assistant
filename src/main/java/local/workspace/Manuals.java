@@ -168,7 +168,7 @@ public class Manuals {
         return new Source(text, passage.start(), passage.end());
     }
 
-    private String sourceText(UUID versionId) {
+    String sourceText(UUID versionId) {
         return db.sql("select source_text from manual_version where id=?").param(versionId).query(String.class).single();
     }
 

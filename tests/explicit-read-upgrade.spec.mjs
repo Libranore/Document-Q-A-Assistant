@@ -117,3 +117,24 @@ test('单人模式不接管交付基线，空多人库启动后只迁移一次',
   await team.boot(request);
   expect(team.sql(`select count(*) from "delivery_flyway_history" where "version"='1' and "success"`)).toMatch(/\n1\r?\n/);
 });
+
+test('多人 Trace 表由 Flyway 接管，空库与存量库重启保留记录，异常结构拒绝接管',async({request},info)=>{
+  test.setTimeout(150000);
+  for(const name of ['empty','existing','invalid']) {
+    const {sql,boot,rejectUpgrade}=database(info,name);
+    if(name!=='empty') sql(legacySchema+`
+      create table if not exists model_trace(turn_id varchar(36) not null,recorded varchar(40) not null,payload text not null);
+      insert into model_trace values('turn','now','{}')`);
+    if(name==='invalid') {
+      sql('alter table model_trace alter column recorded varchar(8)');
+      await rejectUpgrade();
+      expect(sql(noHistory)).toMatch(/\n0\r?\n/);
+    } else {
+      await boot(request);
+      await boot(request);
+      expect(sql(`select count(*) from "delivery_flyway_history" where "script"='R__model_trace.sql' and "success"`)).toMatch(/\n1\r?\n/);
+      expect(sql("select count(*) from information_schema.indexes where lower(index_name)='model_trace_by_turn'")).toMatch(/\n1\r?\n/);
+    }
+    if(name!=='empty') expect(sql("select payload from model_trace where turn_id='turn'")).toContain('{}');
+  }
+});

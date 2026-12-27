@@ -2,6 +2,7 @@ package local.workspace.delivery;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.time.Instant;
+import local.workspace.ModelTrace;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -34,11 +35,13 @@ class InquiryRuns {
     private final ApprovalHistory history;
     private final DecisionInquiry worker;
     private final int budget;
+    private final ModelTrace traces;
     InquiryRuns(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,ProjectEvidence evidence,
-                CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,
+                CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,ModelTrace traces,
                 @Value("${delivery.inquiry-step-budget:3}") int budget,
                 @Value("${delivery.inquiry-lease-ms:90000}") long leaseMs) {
         if(leaseMs<1000) throw new IllegalArgumentException("delivery.inquiry-lease-ms must be at least 1000");
+        this.traces=traces;
         this.leaseMs=leaseMs;
         if(budget<1) throw new IllegalArgumentException("delivery.inquiry-step-budget must be positive");
         this.data=data;this.projects=projects;this.sync=sync;this.evidence=evidence;
@@ -80,12 +83,13 @@ class InquiryRuns {
         projects.require(project,account);
         String token=UUID.randomUUID().toString();
         var attempt=new Attempt(project,account,key,token);
+        String outcome="interrupted";
         try {
             var scope=loadCheckpoint(key,project,account).result.scope();
             var connection=scope!=null && Objects.equals(scope.repositoryId(),0L)?null:sync.initialize(project,account);
             if(connection!=null && (connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
                     && connection.associated())) {
-                String stopped=worker.investigate(attempt::claim,attempt::renew,n->{
+                String stopped=worker.investigate(project,attempt.trace,attempt::claim,attempt::renew,n->{
                     projects.require(project,account);
                     charge(key,token,n);
                 },tool->{
@@ -102,8 +106,12 @@ class InquiryRuns {
                     attempt.step(new ToolStep(attempt.phase,attempt.phase.equals("plan")?"verify":"done",
                         attempt.checkpoint.result.plan()),sources);
             }
-            if(!attempt.phase.equals("done")) pause(key,token,"本轮查证预算已用完");
+            if(!attempt.phase.equals("done")) {
+                pause(key,token,"本轮查证预算已用完");
+                outcome="budget";
+            } else outcome="complete";
         } catch(WorkerStop stop) {
+            outcome=stop.delay>0?"waiting":"paused";
             if(attempt.checkpoint==null) {
                 data.db.update("""
                     update delivery_inquiry set status='paused',reason=?,wait_ms=wait_ms+case when waiting_since>0 then ?-waiting_since else 0 end,waiting_since=0
@@ -118,11 +126,18 @@ class InquiryRuns {
                     """,stop.getMessage(),since+stop.delay,since,stop.retries,key,token,since);
             }
         } catch(ResponseStatusException e) {
+            outcome=e.getStatusCode()==CONFLICT?"lease-lost":"interrupted";
             pause(key,token,e.getStatusCode()==SERVICE_UNAVAILABLE?"模型暂时不可用":"取材中断");
             if(e.getStatusCode()!=SERVICE_UNAVAILABLE) throw e;
         } catch(RuntimeException e) {
             pause(key,token,"工作进程中断");
             throw e;
+        } finally {
+            if(attempt.checkpoint!=null) {
+                var answer=attempt.answer;
+                attempt.trace.finish(outcome,answer.partial() || !"done".equals(attempt.phase),
+                    answer.citations().stream().map(sync::encode).toList());
+            }
         }
     }
     private boolean acquire(String token,String key,long time) {
@@ -142,14 +157,18 @@ class InquiryRuns {
     private class Attempt {
         final String project,account,key,token;
         Checkpoint checkpoint;
+        final ModelTrace.Run trace;
+        Answer answer;
         volatile String phase;
         int remaining=budget;
         Attempt(String project,String account,String key,String token) {
+            trace=traces.begin("project",key,key);
             this.project=project;this.account=account;this.key=key;this.token=token;
         }
         Map<String,Object> claim() {
             if(!acquire(token,key,now())) return Map.of("skip",true);
             checkpoint=loadCheckpoint(key,project,account);
+            answer=checkpoint.result.answer();
             phase=checkpoint.phase;
             var plan=checkpoint.result.plan();
             return Map.of("question",checkpoint.result.query(checkpoint.question),"modelRetries",checkpoint.retries,"phase",phase,"remaining",budget,
@@ -181,6 +200,8 @@ class InquiryRuns {
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
             phase=phase.equals("sources") && !sources.online()?"done":next.code();
             save(project,account,key,token,phase,new Investigation(plan,answer,scope,follow));
+            this.answer=answer;
+            trace.stage(tool.phase());
             remaining--;
             return answer;
         }
