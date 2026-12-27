@@ -39,6 +39,26 @@ class DeliveryDatabase {
             }
         });
         DeliveryMigrations.migrate(data, db);
+        tx.executeWithoutResult(status -> {
+            if (postgres) db.execute("select pg_advisory_xact_lock(763488021)");
+            backfillQuestionTimes(json);
+        });
+    }
+
+    private void backfillQuestionTimes(ObjectMapper json) {
+        String step="historical-question-times";
+        if(db.queryForObject("select count(*) from delivery_schema_step where name=?",Integer.class,step)>0) return;
+        db.query("""
+            select id,payload from delivery_chat c
+            where not exists(select 1 from delivery_chat_order o where o.chat=c.id)
+            """, rows -> {
+            try {
+                var time=json.readTree(rows.getString(2)).path("followUp").path("askedAt");
+                if(time.isTextual()) db.update("insert into delivery_chat_order(chat,asked_at) values(?,?) on conflict do nothing",
+                    rows.getString(1),java.time.OffsetDateTime.parse(time.asText()));
+            } catch(com.fasterxml.jackson.core.JsonProcessingException ex) { throw new IllegalStateException(ex); }
+        });
+        db.update("insert into delivery_schema_step values(?)",step);
     }
     private void backfillPersonalCitations(ObjectMapper json) {
         String step="versioned-personal-citations";
