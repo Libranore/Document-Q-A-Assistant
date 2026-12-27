@@ -336,3 +336,37 @@ test('个人双标签解除旧 B 时不得删除新关联 C', async ({ page }) =
   const [a, c, b] = await (await api.get('/api/conversations')).json()
   await delayedUnlink(page, '/workbench/', '/api/conversations/' + a.id + '/reference', a, b, c)
 })
+
+for (const [method, user] of [['POST', 973], ['GET', 974]]) {
+  test('历史关联 ' + method + ' 在另一设备解绑期间丢弃旧授权结果', async ({ page, request }) => {
+    const api = page.request
+    const { account } = await register(api)
+    await post(request, '/api/account-session', { account, password: 'synthetic-only' })
+    const root = '/api/projects/' + (await post(api, '/api/projects', { name: '切换授权' })).id
+    await post(api, '/api/gitlab/token', { token: 'pat-' + user })
+    await post(api, root + '/repositories', { repositoryIds: [31, 32] })
+    const b = await post(api, root + '/questions', {
+      question: 'team/frontend !12 生产环境失败后最多重试几次？', scope: { repositoryId: 31 },
+    })
+    expect(b.citations.length).toBeGreaterThan(0)
+    const file = await post(api, root + '/documents', { filename: '共享.md', text: '正式环境支付失败后最多重试 6 次。' })
+    const a = await post(api, root + '/questions', {
+      question: '正式环境支付失败后最多重试几次？', scope: { repositoryId: 0, pages: [{ document: file.id, version: 1 }] },
+    })
+    const link = root + '/conversations/' + a.id + '/reference'
+    const attach = () => api.post(link, { data: { source: b.id } })
+    if (method === 'GET') expect((await attach()).status()).toBe(204)
+    // Hold the title check on repository 32 after reading the selected repository 31.
+    const gate = 'http://127.0.0.1:18173/hold-repository?key=' + user + '/32'
+    await api.put(gate)
+    const pending = method === 'GET' ? api.get(link) : attach()
+    try {
+      await expect.poll(async () => (await (await api.get(gate)).json()).reading).toBe(true)
+      expect((await request.delete('/api/gitlab')).ok()).toBeTruthy()
+    } finally { await api.delete(gate) }
+    const response = await pending
+    expect.soft(response.status()).toBe(409)
+    expect.soft(await response.text()).not.toMatch(/team\/frontend|次|citations/)
+    if (method === 'POST') expect((await api.get(link)).status()).toBe(204)
+  })
+}

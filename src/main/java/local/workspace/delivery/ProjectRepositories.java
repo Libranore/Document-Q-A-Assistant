@@ -156,17 +156,12 @@ class ProjectRepositories {
         return new Listing(visible,visible.size()<ids.size() || visible.stream().anyMatch(r->!r.connected));
     }
     record Detachment(String message,List<String> tasks) {}
-    // Serialize the final check with credential replacement before modifying project or sync rows.
-    private void lockAuthorization(HttpServletRequest request,String account) {
-        data.db.queryForObject("select gitlab_revision from delivery_account where account=? for update",Long.class,account);
-        GitLabReadGuard.requireCurrent(request,sync.personal,account);
-    }
     @DeleteMapping("/repositories/{number}")
     ResponseEntity<Detachment> detach(@PathVariable String id,@PathVariable long number,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.owner(id,account);
         return data.tx.execute(tx->{
-            lockAuthorization(request,account);
+            GitLabReadGuard.lockAndRequireCurrent(request,sync.personal,account);
             Long original=data.db.queryForObject("select repository_id from delivery_project where id=? for update",Long.class,id);
             projects.owner(id,account);
             if(!sync.repositories(id).contains(number)) throw new ResponseStatusException(NOT_FOUND);
@@ -204,7 +199,7 @@ class ProjectRepositories {
     }
     private Map<String,Object> attach(HttpServletRequest request,String id,String account,GitLab.Token token,List<Repository> selection) {
         return data.tx.execute(tx->{
-            lockAuthorization(request,account);
+            GitLabReadGuard.lockAndRequireCurrent(request,sync.personal,account);
             var current=data.db.queryForMap("select repository,repository_id,gitlab_host,hook_secret from delivery_project where id=? for update",id);
             projects.owner(id,account);
             if(data.db.queryForList("""

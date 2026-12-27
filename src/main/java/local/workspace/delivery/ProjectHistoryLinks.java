@@ -77,6 +77,7 @@ class ProjectHistoryLinks {
         root(project,account,key);
         verified(project,link.source,request,response);
         data.tx.executeWithoutResult(tx->{
+            GitLabReadGuard.lockAndRequireCurrent(request,sync.personal,account);
             runs.guardParent(project,account,key);
             String root=root(project,account,key);
             if(root.equals(root(project,account,link.source))) throw new ResponseStatusException(CONFLICT);

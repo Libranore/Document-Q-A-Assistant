@@ -28,6 +28,9 @@ class PersonalAuthorization {
     long revision(String account) {
         return data.db.queryForObject("select gitlab_revision from delivery_account where account=?",Long.class,account);
     }
+    void lockRevision(String account) {
+        data.db.queryForObject("select gitlab_revision from delivery_account where account=? for update",Long.class,account);
+    }
     record ReadVersion(long revision,boolean expired) {}
     ReadVersion readVersion(String account) {
         return data.db.queryForObject("""

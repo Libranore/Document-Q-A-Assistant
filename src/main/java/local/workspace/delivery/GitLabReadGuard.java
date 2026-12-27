@@ -13,7 +13,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 // A report, cached answer or expanded citation may span many GitLab requests.
 // Discard the entire response if the viewer changed bindings during that time.
-@RestControllerAdvice(assignableTypes={ProjectQuestions.class,ProjectSearch.class,DeliveryTasks.class,ProjectRepositories.class,WorkbenchSummary.class,WorkbenchReport.class,ProjectOverview.class})
+@RestControllerAdvice(assignableTypes={ProjectQuestions.class,ProjectSearch.class,DeliveryTasks.class,ProjectRepositories.class,WorkbenchSummary.class,WorkbenchReport.class,ProjectOverview.class,ProjectHistoryLinks.class})
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class GitLabReadGuard implements ResponseBodyAdvice<Object> {
     private static final String KEY=GitLabReadGuard.class.getName();
@@ -43,6 +43,12 @@ class GitLabReadGuard implements ResponseBodyAdvice<Object> {
         requireCurrent(request,personal,Accounts.current(request));
         output.getHeaders().setCacheControl(CacheControl.noStore());
         return body;
+    }
+
+    // Serialize sensitive writes with replacement or revocation of the personal binding.
+    static void lockAndRequireCurrent(HttpServletRequest request,PersonalAuthorization personal,String account) {
+        personal.lockRevision(account);
+        requireCurrent(request,personal,account);
     }
 
     // Writes must reject stale credentials before committing, even if the response is discarded.
