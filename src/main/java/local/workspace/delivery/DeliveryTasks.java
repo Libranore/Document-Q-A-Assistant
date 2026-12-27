@@ -98,7 +98,10 @@ class DeliveryTasks {
         }
     }
     private static Status state(boolean completed,Integer version,String cancellationReason) {
-        if(cancellationReason!=null) return Status.CANCELLED;
+        return state(completed,version,cancellationReason!=null);
+    }
+    static Status state(boolean completed,Integer version,boolean cancelled) {
+        if(cancelled) return Status.CANCELLED;
         return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
     }
     record Summary(String id,String creator,String owner,boolean completed,Status status) {}
@@ -107,7 +110,8 @@ class DeliveryTasks {
         Citation(String url,String quote) {this(url,quote,EvidenceSearch.digest(url+"\n"+quote));}
     }
     record MergeCheck(long repositoryId,String repository,int mr,String sha,String review,String implementation,
-                      String test,List<Citation> evidence,List<Citation> discussions,List<Citation> suggestions) {}
+                      String test,List<Citation> evidence,List<Citation> discussions,List<Citation> suggestions,
+                      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Citation> deployment) {}
     record Row(String scenario,String approval,String implementation,String test,String todo,List<Citation> evidence,List<MergeCheck> merges,
                @JsonInclude(JsonInclude.Include.NON_EMPTY) String integrationTest,
                @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Citation> integration) {
@@ -281,7 +285,10 @@ class DeliveryTasks {
     }
     // Starting a draft and detaching a repository must see one another's committed scope.
     private void lockProject(String project) {
-        data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
+        // A concurrent start holds the project until its first report commits.
+        // Use the same bounded H2 wait as the task lock below.
+        String lock=data.postgres?"for update":"for update wait 15";
+        data.db.queryForObject("select id from delivery_project where id=? "+lock,String.class,project);
     }
     List<String> dependingOn(String project,long repositoryId,Long original) {
         var ids=data.db.queryForList("""
@@ -440,9 +447,12 @@ class DeliveryTasks {
         }));
     }
     @GetMapping("/{id}") View detail(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
-        String account=Accounts.current(request);
+        return inspect(project,id,Accounts.current(request),response,true);
+    }
+    View inspect(String project,String id,String account,HttpServletResponse response,boolean refresh) {
         projects.require(project,account);
-        return runs.execute("detail",response,()->data.tx.execute(tx->report(project,task(project,id),account,true,null)));
+        return runs.execute(refresh?"detail":"report-access",response,
+            ()->data.tx.execute(tx->report(project,task(project,id),account,refresh,null)));
     }
     @PostMapping("/{id}/read")
     View read(@PathVariable String project,@PathVariable String id,@RequestBody(required=false) JsonNode body,
@@ -454,13 +464,13 @@ class DeliveryTasks {
                   HttpServletRequest request,HttpServletResponse response) {
         return confirm(project,id,Confirmation.parse(body),request,response,true);
     }
-    private static class StaleReport extends RuntimeException {}
+    static class StaleReport extends RuntimeException {}
     @ExceptionHandler(StaleReport.class)
     @ResponseStatus(CONFLICT)
     Map<String,String> staleReport() {
         return Map.of("code","REPORT_REVIEW_REQUIRED","message","请重新加载页面，核对并明确阅读最新完整报告后再确认。");
     }
-    private View confirm(String project,String id,Confirmation confirmation,HttpServletRequest request,
+    View confirm(String project,String id,Confirmation confirmation,HttpServletRequest request,
                          HttpServletResponse response,boolean complete) {
         String account=Accounts.current(request);
         projects.require(project,account);
