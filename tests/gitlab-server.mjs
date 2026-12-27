@@ -3,6 +3,7 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const toolReads = []
 const selectedReads = []
 const failures=new Set(),revoked=new Set(),updates=new Set();
 const heldRepositories=new Set(),readingRepositories=new Set();
@@ -96,6 +97,8 @@ createServer(async(req,res)=>{
   if(denied.has(token)) return send({},401);
   if(offline.has(token)) return send({},503);
   if(url.pathname==='/selection-reads') return send(selectedReads.splice(0))
+  if(url.pathname==='/question-tool-reads') return send(toolReads.splice(0))
+  if(token==='pat-9824') toolReads.push({ method: req.method, path: url.pathname })
   if(token==='pat-9823') selectedReads.push(url.pathname + url.search)
   const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-fraction|-alt)?$/);
   // Existing project-scoped fixtures represent different read-only users.
@@ -157,7 +160,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(([921,922,923,9823,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if(([921,922,923,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -181,7 +184,7 @@ createServer(async(req,res)=>{
         return send(row||{},row?200:404);
       }
       // 971/972 supply integration records through the issue, never via the default CI fixture.
-      if([971,9826].includes(userId) && id===31 && path.startsWith('/deployments')) {
+      if([971,9824,9826].includes(userId) && id===31 && path.startsWith('/deployments')) {
         const deploy={id:73,iid:4,sha,status:'success',environment:{id:9,name:'production'}};
         return send(path==='/deployments'?[deploy]:deploy);
       }

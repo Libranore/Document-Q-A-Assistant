@@ -63,7 +63,9 @@ class ApprovalHistory {
             this(ref,text,reviews,fileUrl,mrUrl,Context.EMPTY);
         }
     }
-    record Answer(String text,List<Reference> citations,boolean partial) {
+    record Answer(String text,List<Reference> citations,boolean partial,String keywordNotice) {
+        Answer {keywordNotice=Objects.requireNonNullElse(keywordNotice,"");}
+        Answer(String text,List<Reference> citations,boolean partial) {this(text,citations,partial,"");}
         Answer(String text,List<Reference> citations) {this(text,citations,false);}
     }
     private final RepositorySync sync;
@@ -154,6 +156,7 @@ class ApprovalHistory {
             !q.matches("(?s).*(批准|获批|审批|暂缓|生效).*");
     }
     Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
+        if(QuickLookup.quick(question)) return QuickLookup.quote(hits);
         var groups=new LinkedHashMap<String,List<EvidenceSearch.Hit>>();
         for(var hit:hits) {
             var ref=hit.document().ref();

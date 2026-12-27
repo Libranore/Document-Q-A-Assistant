@@ -23,8 +23,10 @@ class ProjectLibrary {
     final DeliveryDatabase data;
     private final PrivateProjects projects;
     private final Manuals personal;
+    private final KeywordEvents keywords;
 
-    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal) {
+    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords) {
+        this.keywords=keywords;
         this.data=data; this.projects=projects; this.personal=personal;
     }
     private void member(String id,HttpServletRequest request) { projects.require(id,Accounts.current(request)); }
@@ -53,7 +55,7 @@ class ProjectLibrary {
         return data.db.query("""
             select d.id,v.filename,d.folder,v.number,d.personal_id from delivery_document d
             join delivery_document_version v on v.document=d.id where d.project=?
-              and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id)
+              and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and not w.withdrawn)
             order by d.folder,v.filename,d.id
             """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null),id);
     }
@@ -63,7 +65,7 @@ class ProjectLibrary {
         member(id,request);
         var rows=data.db.query("""
             select v.number,v.filename from delivery_document_version v
-            join delivery_document d on d.id=v.document where d.project=? and d.id=?
+            join delivery_document d on d.id=v.document where d.project=? and d.id=? and not v.withdrawn
             order by v.number desc
             """,(r,i)->new Published(r.getInt(1),r.getString(2)),id,doc);
         if(rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
@@ -72,7 +74,7 @@ class ProjectLibrary {
     @PutMapping("/documents/{doc}/folder")
     Map<String,String> move(@PathVariable String id,@PathVariable String doc,@RequestBody Folder dest,HttpServletRequest request) {
         member(id,request);
-        if(data.db.update("update delivery_document set folder=? where project=? and id=?",folder(id,dest.name),id,doc)==0)
+        if(data.db.update("update delivery_document set folder=? where project=? and id=? and exists (select 1 from delivery_document_version v where v.document=delivery_document.id and not v.withdrawn)",folder(id,dest.name),id,doc)==0)
             throw new ResponseStatusException(NOT_FOUND);
         return Map.of("id",doc);
     }
@@ -88,15 +90,17 @@ class ProjectLibrary {
                 data.db.update("insert into delivery_document(id,project,filename,folder) values(?,?,?,?)",key,id,input.filename,folder(id,input.folder));
             } else if(data.db.queryForList("select id from delivery_document where project=? and id=? and personal_id is null for update",String.class,id,key).isEmpty())
                 throw new ResponseStatusException(NOT_FOUND);
-            int number=data.db.queryForObject("select coalesce(max(number),0)+1 from delivery_document_version where document=?",Integer.class,key);
+            int number=data.db.queryForObject("select coalesce(max(number),0)+1 from delivery_document_version where document=? and not withdrawn",Integer.class,key);
+            if(doc!=null && number==1) throw new ResponseStatusException(NOT_FOUND);
             return publish(key,input.filename,number,input.text,id);
         });
     }
     private Entry publish(String key,String filename,int number,String body,String project) {
         // Avoid rounding a just-published version past a question asked in the same clock tick.
         var published=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
-        data.db.update("insert into delivery_document_version values(?,?,?,?,?)",key,number,filename,body,
+        data.db.update("insert into delivery_document_version(document,number,filename,body,published) values(?,?,?,?,?)",key,number,filename,body,
             java.sql.Timestamp.from(published));
+        keywords.changed(project,key,number);
         return data.db.queryForObject("select folder,personal_id from delivery_document where project=? and id=?",
             (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null),project,key);
     }
@@ -115,18 +119,80 @@ class ProjectLibrary {
             String key=keys.isEmpty()?UUID.randomUUID().toString():keys.get(0);
             if(keys.isEmpty()) data.db.update("insert into delivery_document values(?,?,?,?,?)",key,id,folder(id,input.folder),version.filename(),input.manual.toString());
             var existing=data.db.queryForList("select number from delivery_document_version where document=? and number=?",Integer.class,key,input.version);
+            if(!existing.isEmpty() && data.db.update("""
+                update delivery_document_version set withdrawn=false,published=?
+                where document=? and number=? and withdrawn
+                """,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),key,input.version)>0)
+                keywords.changed(id,key,input.version);
             if(!existing.isEmpty()) return new Entry(key,version.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true);
             return publish(key,version.filename(),input.version,body,id);
         });
     }
+    // Called in the owner's index-revision transaction. Include withdrawn versions so a
+    // restored snapshot also loses their derived terms. New uploads enqueue themselves.
+    void rebuildKeywords(String project) {
+        var documents=data.db.queryForList(
+            "select id from delivery_document where project=? order by id for update",String.class,project);
+        for(var doc:documents) {
+            var versions=data.db.queryForList(
+                "select number from delivery_document_version where document=?",Integer.class,doc);
+            for(int version:versions) keywords.changed(project,doc,version);
+        }
+    }
+
+    // Withdraw project visibility only. Retention of the original is independent of retrieval.
+    @DeleteMapping("/documents/{doc}")
+    @ResponseStatus(NO_CONTENT)
+    void remove(@PathVariable String id,@PathVariable String doc,
+                @RequestHeader("X-Confirm-Version") int expected,HttpServletRequest request) {
+        var account=Accounts.current(request);
+        data.tx.executeWithoutResult(tx->{
+            projects.owner(id,account);
+            if(data.db.queryForList("""
+                select id from delivery_document where project=? and id=? and personal_id is null for update
+                """,String.class,id,doc).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            var versions=data.db.queryForList("""
+                select number from delivery_document_version where document=? and not withdrawn order by number desc
+                """,Integer.class,doc);
+            if(versions.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            if(versions.get(0)!=expected) throw new ResponseStatusException(CONFLICT);
+            for(int version:versions) withdrawVersion(id,doc,version);
+        });
+    }
+
+    @DeleteMapping("/shares/{doc}/versions/{number}")
+    @ResponseStatus(NO_CONTENT)
+    void withdraw(@PathVariable String id,@PathVariable String doc,@PathVariable int number,
+                  @RequestHeader("X-Confirm-Version") int expected,HttpServletRequest request) {
+        data.tx.executeWithoutResult(tx->{
+            data.db.queryForList("select id from delivery_project where id=? for update",String.class,id);
+            member(id,request);
+            var own=data.db.queryForList("""
+                select d.id from delivery_document d where d.project=? and d.id=?
+                and exists (select 1 from project_manual m where cast(m.id as varchar(36))=d.personal_id and m.owner=?)
+                for update
+                """,String.class,id,doc,Accounts.current(request));
+            if(own.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            if(number!=expected) throw new ResponseStatusException(CONFLICT);
+            withdrawVersion(id,doc,number);
+        });
+    }
+
+    private void withdrawVersion(String project,String doc,int number) {
+        if(data.db.update("""
+            update delivery_document_version set withdrawn=true where document=? and number=? and not withdrawn
+            """,doc,number)!=1) throw new ResponseStatusException(NOT_FOUND);
+        keywords.changed(project,doc,number);
+    }
+
     List<Document> readable(String project,Instant at,Reference pinned) {
         String query="""
             select d.id,v.filename,v.number,v.body,v.published from delivery_document d
-            join delivery_document_version v on v.document=d.id where d.project=? and v.published<=?
+            join delivery_document_version v on v.document=d.id where d.project=? and not v.withdrawn and v.published<=?
             """;
         var args=new ArrayList<Object>(List.of(project,java.sql.Timestamp.from(at)));
         if(pinned!=null) {query+=" and d.id=? and v.number=?";args.add(pinned.blob());args.add(pinned.sourceNumber());}
-        else {query+=" and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and w.published<=?)";args.add(java.sql.Timestamp.from(at));}
+        else {query+=" and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and not w.withdrawn and w.published<=?)";args.add(java.sql.Timestamp.from(at));}
         return data.db.query(query,(r,i)->{
             var ref=Reference.manual(SourceKind.SHARED,r.getString(1),r.getInt(3),r.getString(2),r.getTimestamp(5).toInstant());
             return new Document(ref,r.getString(4),List.of(),"/api/projects/"+project+"/documents/"+ref.blob()+"/versions/"+ref.sourceNumber(),"");

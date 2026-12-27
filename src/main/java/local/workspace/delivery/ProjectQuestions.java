@@ -126,10 +126,10 @@ class ProjectQuestions {
             if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
                     (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
                 throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
-            if(base.strict() && REPOSITORY.matcher(input.question).find())
+            if(base.strict() && REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {
-                var version=VERSION.matcher(input.question);
+                var version=VERSION.matcher(QuickLookup.withoutPaths(input.question));
                 while(version.find()) {
                     String number=version.group(1);
                     if(base.pages().stream().noneMatch(p->String.valueOf(p.version()).equals(number)))
@@ -152,7 +152,7 @@ class ProjectQuestions {
         }
         var pages=base.pages().isEmpty() && last!=null?last.pages():base.pages();
         if(!pages.isEmpty()) {
-            var version=VERSION.matcher(input.question);
+            var version=VERSION.matcher(QuickLookup.withoutPaths(input.question));
             while(version.find()) {
                 String requested=version.group(1);
                 if(pages.stream().noneMatch(page->String.valueOf(page.version()).equals(requested)))
@@ -161,7 +161,7 @@ class ProjectQuestions {
             // Never match a displayed version by filename or fall back to a different project.
             if(base.repositoryId()!=null && base.repositoryId()!=0 || base.mr()!=null || base.issue()!=null
                     || base.path()!=null || branch!=null && !branch.isBlank()
-                    || NUMBER.matcher(input.question).find() || REPOSITORY.matcher(input.question).find())
+                    || NUMBER.matcher(input.question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
                 throw new ResponseStatusException(BAD_REQUEST);
             var scope=new ProjectEvidence.Scope("",null,null,business,0L,null,pages);
             evidence.questionSources(id,account,at,scope);
@@ -180,12 +180,12 @@ class ProjectQuestions {
             issue=mr==null?Integer.valueOf(number.group(2)):null;
             query=NUMBER.matcher(query).replaceFirst("").strip();
         }
-        var file=FILE.matcher(input.question);
+        var file=FILE.matcher(QuickLookup.withoutPaths(input.question));
         if(file.find()) {
             path=file.group();
             query=query.replace(path,"").strip();
         }
-        var named=REPOSITORY.matcher(query);
+        var named=REPOSITORY.matcher(QuickLookup.withoutPaths(query));
         String name=named.find()?named.group():null;
         var scope=new ProjectEvidence.Scope(branch,mr,issue,business,selected,path);
         var choices=new ArrayList<Candidate>();
@@ -224,7 +224,9 @@ class ProjectQuestions {
             follow.reason(),follow.historical()),choices,partial);
     }
     private static boolean releaseStatus(String question) {
-        return question.matches("(?s).*(上线了[吗么]|是否已上线|实际部署了吗|部署了吗|部署状态|上线状态|是否已部署).*");
+        return question.matches("(?s).*(?:上线了[吗么]|实际部署了吗|部署了吗|部署状态|上线状态|"+
+            "是否(?:已(?:经)?)?(?:上线|部署)(?!前|后|时|需要|流程|条件)|"+
+            "(?:已经|已)?(?:发布|部署)到(?:生产|线上)(?:环境)?了?[吗么]).*");
     }
 
     // A pre-selection server must reject this URL before it can dispatch an unrestricted question.
@@ -301,7 +303,7 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if (REPOSITORY.matcher(original.question).find() && !visibleNames(original.question,readableRepositories(id,account)))
+        if (REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find() && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
             if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
@@ -333,7 +335,7 @@ class ProjectQuestions {
         if(rows.isEmpty()) return List.of();
         var readable=readableRepositories(id,account);
         return rows.stream().sorted(Comparator.comparing(Title::askedAt).reversed()).map(row->new InquiryRuns.Entry(row.key(),
-            title(row.question(),row.payload(),readable))).toList();
+            title(id,row.question(),row.payload(),readable))).toList();
     }
 
     private Map<Long,String> readableRepositories(String id,String account) {
@@ -351,7 +353,8 @@ class ProjectQuestions {
         return readable;
     }
 
-    private static String title(String question,JsonNode payload,Map<Long,String> readable) {
+    private String title(String id,String question,JsonNode payload,Map<Long,String> readable) {
+        if(!published(id,payload)) return "所选资料不可读";
         for(var selected:payload.path("scope").path("merges"))
             if(!readable.containsKey(selected.path("repositoryId").asLong())) return "所选资料不可读";
         long repo=payload.path("scope").path("repositoryId").asLong(0);
@@ -368,15 +371,32 @@ class ProjectQuestions {
     }
 
     private static boolean visibleNames(String question,Map<Long,String> readable) {
-        var names=REPOSITORY.matcher(FILE.matcher(question).replaceAll(" "));
+        var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
         while(names.find()) if(!readable.containsValue(names.group())) return false;
+        return true;
+    }
+
+    private boolean published(String project,String document,int version) {
+        return Boolean.TRUE.equals(data.db.queryForObject("""
+            select exists(select 1 from delivery_document d join delivery_document_version v on v.document=d.id
+                where d.project=? and d.id=? and v.number=? and not v.withdrawn)
+            """,Boolean.class,project,document,version));
+    }
+
+    private boolean published(String project,JsonNode payload) {
+        for(var page:payload.path("scope").path("pages"))
+            if(!published(project,page.path("document").asText(),page.path("version").asInt())) return false;
+        var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
+        for(var ref:refs) if("shared".equals(ref.path("repository").asText()) &&
+                !published(project,ref.path("blob").asText(),ref.path("sourceNumber").asInt())) return false;
         return true;
     }
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(question).find() && !payload.has("deliveryTasks")) return question;
-        return title(question,payload,readableRepositories(id,account));
+        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+            return published(id,payload)?question:"所选资料不可读";
+        return title(id,question,payload,readableRepositories(id,account));
     }
 
     @GetMapping("/conversations")
@@ -390,6 +410,7 @@ class ProjectQuestions {
             var scope=saved(id,entry.id(),account).result.scope();
             Long repo=scope==null?null:scope.repositoryId();
             boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable)
+                && (scope==null || scope.pages().stream().allMatch(p->published(id,p.document().toString(),p.version())))
                 && (scope==null || scope.merges().stream().allMatch(m->readable.containsKey(m.repositoryId())));
             return visible?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
         }).toList();
@@ -460,13 +481,16 @@ class ProjectQuestions {
             }
         }
         String text=original.text();
+        String notice=original.keywordNotice();
         boolean partial=original.text().isEmpty() && !view.run.status().equals("complete");
         if(partial) text=remaining.isEmpty()?"尚无已核实的可读原文。":"已找到相关原文，待核对问题范围。";
         else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
-            var hits=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
-                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true).hits();
+            var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
+                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
+            if(!ranked.notice().isBlank()) notice=ranked.notice();
+            var hits=ranked.hits();
             var checked=history.answer(query,saved.result.plan(),hits,saved.cutoff);
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
@@ -500,6 +524,7 @@ class ProjectQuestions {
             if(releaseStatus(saved.question)) text="部署状态未知，当前依据不能证明实际部署。";
             range=added.isEmpty()?"未引用补查资料":"补查来源 "+String.join("、",added);
         }
+        if(!notice.isBlank()) text=notice+"\n"+text;
         boolean unavailable=scope.repositoryId()!=null && !localOnly && !sources.online();
         if(!unavailable && follow!=null && follow.historical())
             range+=" · 查询截至 "+saved.cutoff.atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();

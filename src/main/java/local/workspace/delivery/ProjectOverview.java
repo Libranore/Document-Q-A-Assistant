@@ -100,6 +100,11 @@ class ProjectOverview {
         return EvidenceSearch.digest(sync.encode(List.of(account,space,window,now.atZone(ZONE).toLocalDate(),groups)));
     }
 
+    List<Entry> weeklyChanges(String project,String account) {
+        projects.require(project,account);
+        return collect(project,account,Window.week,Instant.now(),null).get(Section.changes).stream().limit(SIZE).toList();
+    }
+
     private Map<Section,List<Entry>> collect(String project,String account,Window window,Instant now,Access scope) {
         Instant since=now.atZone(ZONE).toLocalDate().minusDays(window==Window.today?0:6).atStartOfDay(ZONE).toInstant();
         var groups=new EnumMap<Section,List<Entry>>(Section.class);
@@ -163,7 +168,7 @@ class ProjectOverview {
             data.db.query("""
                 select d.id,v.number,v.filename,v.published from delivery_document d
                 join delivery_document_version v on v.document=d.id
-                where d.project=? and v.published>=? and v.published<=?
+                where d.project=? and not v.withdrawn and v.published>=? and v.published<=?
                 """,r->{
                     var entry=new Entry(r.getString(1)+"/"+r.getInt(2),project,r.getString(3),
                         r.getTimestamp(4).toInstant(),"共享版本 V"+r.getInt(2));

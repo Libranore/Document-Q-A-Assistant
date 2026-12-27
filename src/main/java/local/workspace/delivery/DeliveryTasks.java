@@ -203,7 +203,9 @@ class DeliveryTasks {
         }
     }
     record MergeDeployment(TestedVersion version,String repository,List<Source> evidence) {}
-    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges) {}
+    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges,List<TestResult> jobs) {
+        AnswerRef {jobs=jobs==null?List.of():List.copyOf(jobs);}
+    }
     private Set<MergeRequestId> matchingMerges(String project,String account,ProjectEvidence.Scope scope) {
         if((scope.branch()==null || scope.branch().isBlank()) && (scope.business()==null || scope.business().isBlank()) &&
                 scope.path()==null) return null;
@@ -235,7 +237,8 @@ class DeliveryTasks {
                 var access=sync.verified(project,account,task.issueRepositoryId);
                 if(access==null || !includes.test(new MergeRequestId(access.id(),task.target.mr()))) return;
             }
-            var view=report(project,task,account,true,null);
+            // Questions only inspect existing revisions. Even the owner must explicitly refresh a report.
+            var view=report(project,task,account,false,null);
             if(view.snapshots.isEmpty() || scope.issue()!=null && view.target==null) return;
             var snapshot=view.snapshots.get(view.snapshots.size()-1);
             if(!task.needsMultiReport()) {
@@ -243,7 +246,9 @@ class DeliveryTasks {
                 if(access!=null && (scope.mode()==null || scope.merges().contains(
                         new ProjectEvidence.Merge(access.id(),task.target.mr(),snapshot.sha))))
                     result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,
-                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of()));
+                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of(),
+                        scope.mode()==null && task.status()==Status.IN_PROGRESS?
+                            investigation.jobs(view.target,access.token(),snapshot.sha):List.of()));
                 return;
             }
             var deployments=new ArrayList<MergeDeployment>();
@@ -256,7 +261,7 @@ class DeliveryTasks {
                 var target=task.target.at(access.repository());
                 deployments.add(new MergeDeployment(version,access.repository(),investigation.deployments(target,access.token(),version.sha())));
             }
-            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments));
+            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments,List.of()));
         });
         return result;
     }
@@ -285,6 +290,15 @@ class DeliveryTasks {
                 for(var item:s.items) {
                     lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
                     sources.addAll(item.evidence);
+                    for(var job:ref.jobs) {
+                        if(!job.scenario().equals(item.scenario) || !reader.allows(job.source())) continue;
+                        boolean conflicting=item.test.equals("通过") && job.outcome().equals("fail")
+                            || item.test.equals("失败") && job.outcome().equals("pass");
+                        if(conflicting && item.evidence.stream().noneMatch(e->e.digest().equals(job.key()))) {
+                            lines.add(item.scenario+" · 新增测试与报告结果矛盾，请重新核对。");
+                            sources.add(reader.citation(job.source()));
+                        }
+                    }
                 }
             }
         });

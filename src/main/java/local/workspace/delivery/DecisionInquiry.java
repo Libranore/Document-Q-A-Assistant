@@ -231,6 +231,7 @@ class DecisionInquiry {
                 if(hello==null || !"claim".equals(json.readTree(hello).path("event").asText())) throw new IOException("missing worker claim");
                 var initial=claim.get();
                 send(writer,initial);
+                String expectedPhase=(String)initial.get("phase");
                 if(initial.containsKey("skip")) return "";
 
                 try {
@@ -239,6 +240,11 @@ class DecisionInquiry {
                         var call=messages.take();
                         if(call.isNull()) break;
                         if("model-call".equals(call.path("event").asText())) {
+                            var input=call.path("input");
+                            if(!"plan".equals(expectedPhase) || input.size()!=2 ||
+                                !"project-history".equals(input.path("task").textValue()) ||
+                                !Objects.equals(initial.get("question"),input.path("question").textValue()))
+                                throw new WorkerStop("工具参数与本轮问题不符",0,0);
                             worker.grant(writer,call,project,account,"question",trace,()->charge.accept(call.required("attempt").asInt()));
                             continue;
                         }
@@ -265,11 +271,22 @@ class DecisionInquiry {
                         }
                         if(call.has("result")) return call.path("result").asText();
                         var result=call.path("plan");
-                        if(Set.of("sources","plan","verify").contains(call.path("tool").asText()) && result.hasNonNull("topic") &&
-                            Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
+                        String next=switch(expectedPhase) {
+                            case "sources" -> "plan";
+                            case "plan" -> "verify";
+                            case "verify" -> "done";
+                            default -> throw new WorkerStop("工具调用已结束",0,0);
+                        };
+                        if(!expectedPhase.equals(call.path("tool").textValue()) || !next.equals(call.path("next").textValue())
+                                || call.size()!=3 || !result.isObject() || result.size()!=3 || !result.path("topic").isTextual()
+                                || result.path("topic").textValue().length()>500)
+                            throw new WorkerStop("工具参数与检查点不符",0,0);
+                        if(Set.of("","正式环境","沙箱").contains(result.path("scope").asText()) &&
                             Set.of("decision","code","reason").contains(result.path("intent").asText())) {
                             var plan=json.treeToValue(result,Plan.class);
-                            send(writer,step.apply(new ToolStep(call.path("tool").asText(),call.path("next").asText(),plan)));
+                            var reply=step.apply(new ToolStep(expectedPhase,next,plan));
+                            expectedPhase=Boolean.TRUE.equals(reply.get("localAnswer"))?"done":next;
+                            send(writer,reply);
                             continue;
                         }
                         break;

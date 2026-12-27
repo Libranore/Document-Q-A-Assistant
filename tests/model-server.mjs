@@ -46,7 +46,7 @@ createServer(async (request, response) => {
   if (input.task === 'project-history') {
     if(heldQuestions.has(input.question)) await new Promise(resolve=>heldQuestions.get(input.question).push(resolve));
     if (historyOutages.has(input.question)) return response.writeHead(503).end();
-    const plan={topic:input.question,scope:/沙箱/.test(input.question)?'沙箱':/正式|生产/.test(input.question)?'正式环境':'',
+    const plan={topic:input.question==='核对工具参数上限的普通问题'?'越界'.repeat(260):input.question,scope:/沙箱/.test(input.question)?'沙箱':/正式|生产/.test(input.question)?'正式环境':'',
       intent:/最新代码|新增代码|最新提交/.test(input.question)?'code':'decision'};
     response.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content:JSON.stringify(plan)}}]}));
     return;

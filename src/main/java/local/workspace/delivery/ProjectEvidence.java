@@ -143,6 +143,18 @@ class ProjectEvidence {
             throw new ResponseStatusException(NOT_FOUND);
     }
 
+    IssueEvidence.Version issueVersion(String project,String account,long repository,int issue,String revision) {
+        projects.require(project,account);
+        if(revision.length()!=64) throw new ResponseStatusException(BAD_REQUEST);
+        String generation=connectionGeneration(project,account);
+        var access=sync.verified(project,account,repository);
+        if(access==null || !access.healthy()) throw new ResponseStatusException(NOT_FOUND);
+        var current=issues.current(access,issue);
+        if(current==null || !revision.equals(current.revision())) throw new ResponseStatusException(NOT_FOUND);
+        recheck(project,account,generation,Map.of(repository,access));
+        return current;
+    }
+
     List<Merge> materials(String project,String account) {
         projects.require(project,account);
         var choices=new LinkedHashSet<Merge>();

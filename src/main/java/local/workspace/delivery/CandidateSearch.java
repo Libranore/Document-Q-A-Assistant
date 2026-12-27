@@ -19,7 +19,7 @@ import static local.workspace.delivery.EvidenceSearch.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class CandidateSearch {
     record Metrics(boolean hit,int searches,long micros) {}
-    record Result(List<Hit> hits,Metrics metrics) {}
+    record Result(List<Hit> hits,Metrics metrics,String notice) {}
     record Range(int start,int end) {}
     record Candidate(int documentIndex,Range passage,double score,List<Range> conditions) {}
     record Scope(String project,String member,String time,boolean online,ProjectEvidence.Scope filters) {}
@@ -28,13 +28,35 @@ class CandidateSearch {
     private final ObjectMapper json;
     private final URI redis;
     private final boolean enabled;
+    private final KeywordIndex keywords;
+    private final PrivateProjects projects;
+    private final ProjectLibrary library;
 
     CandidateSearch(EvidenceSearch search,DeliveryDatabase data,ObjectMapper json,
                     @Value("${delivery.redis-url:redis://127.0.0.1:6379/0}") URI redis,
-                    @Value("${delivery.search-cache:true}") boolean enabled) {
+                    @Value("${delivery.search-cache:true}") boolean enabled,KeywordIndex keywords,
+                    PrivateProjects projects,ProjectLibrary library) {
+        this.keywords=keywords;this.projects=projects;this.library=library;
         this.search=search;this.data=data;this.json=json;this.redis=redis;this.enabled=enabled;
     }
     Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
+        if(keywords.enabled() && docs.stream().anyMatch(doc->doc.ref().kind()==SourceKind.SHARED)) {
+            long start=System.nanoTime();
+            var membership=projects.require(scope.project,scope.member);
+            var candidates=keywords.candidates(question,docs,scope);
+            // Re-open the exact originals after external I/O. Do not trust source fields from ES.
+            for(var doc:docs) {
+                var ref=doc.ref();
+                if(ref.kind()!=SourceKind.SHARED) continue;
+                var current=library.readable(scope.project,java.time.Instant.now(),ref);
+                if(current.size()!=1 || !ref.sameVersion(current.get(0).ref()) || !doc.text().equals(current.get(0).text()))
+                    throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+            }
+            var hits=KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,()->search.rank(question,plan,docs,scope.filters));
+            if(!membership.equals(projects.require(scope.project,scope.member)))
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+            return new Result(hits,new Metrics(false,1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),candidates.notice());
+        }
         long start=System.nanoTime();
         if(enabled && cache) {
             // Candidate offsets are meaningful only within this ordered set of authorized originals.
@@ -66,6 +88,7 @@ class CandidateSearch {
         data.tx.executeWithoutResult(tx->{
             search.rebuild(docs);
             data.db.update("update delivery_project set index_revision=index_revision+1 where id=?",project);
+            library.rebuildKeywords(project);
         });
     }
     private String key(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope) {
@@ -81,7 +104,7 @@ class CandidateSearch {
         catch(JsonProcessingException e) {throw new IllegalStateException(e);}
     }
     private static Result result(List<Hit> hits,boolean hit,long start) {
-        return new Result(hits,new Metrics(hit,hit?0:1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)));
+        return new Result(hits,new Metrics(hit,hit?0:1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),"");
     }
     private static Range range(Document passage) {return new Range(passage.ref().start(),passage.ref().end());}
     private static Hit restore(Candidate candidate,List<Document> docs) {
