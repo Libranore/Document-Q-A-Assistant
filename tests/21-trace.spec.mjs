@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 
 async function post(api, path, data) {
@@ -180,6 +181,17 @@ test('精确项目许可、上下文与支出上限各自生效，直接上线�
   }
 })
 
+test('Compose 将服务端的许可和手册审核清单传入应用，两项默认均为空', () => {
+  const compose=readFileSync('compose.yaml','utf8').replaceAll('\r','')
+  const app=compose.match(/^  app:\n((?:    .*\n)+)/m)?.[1]
+  const env=app?.match(/^    environment:\n((?:      .*\n)+)/m)?.[1]
+  expect(env).toBeDefined()
+  for(const key of ['MANUAL_MODEL_GRANTS','MANUAL_MODEL_REVIEWED_TEXT']) {
+    const entries=env.split('\n').filter(line=>line.startsWith('      '+key+':'))
+    expect(entries).toEqual(['      '+key+': ${'+key+':-}'])
+  }
+})
+
 test('手册按经审核的原文分级，未分级片段须同时许可代码，拒发仍可读本地原文',async({playwright})=>{
   test.setTimeout(120000)
   const normal='支付回调最多重试 3 次。'
@@ -197,9 +209,9 @@ test('手册按经审核的原文分级，未分级片段须同时许可代码�
   const url='http://127.0.0.1:'+provider.address().port+'/model'
   const redis=startRedis(21322)
   try {
-    for (const grants of ['manual','manual,code']) {
+    for (const [grants,reviewed] of [['manual',''],['manual',hash],['manual,code',hash]]) {
       const app=startApp(21321,21322,{MANUAL_MODEL_URL:url,MANUAL_MODEL_GRANTS:url+'|test-model|personal|'+grants+'|1',
-        MANUAL_MODEL_REVIEWED_TEXT:hash})
+        MANUAL_MODEL_REVIEWED_TEXT:reviewed})
       const api=await playwright.request.newContext({baseURL:'http://127.0.0.1:21321'})
       try {
         await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:40000}).toBe(200)
@@ -211,7 +223,12 @@ test('手册按经审核的原文分级，未分级片段须同时许可代码�
         }
         const id=await upload(api,null,normal)
         const before=calls.length
-        await ask(id)
+        const answer=await ask(id)
+        if(!reviewed) {
+          expect(answer).toContain('外发许可')
+          expect(calls).toHaveLength(before)
+          continue
+        }
         expect(calls).toHaveLength(before+1)
         await upload(api,id,unknown)
         const result=await ask(id)
