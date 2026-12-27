@@ -163,25 +163,28 @@ class ProjectOverview {
         // Personal summary pages show the actual changes since the last display.
         // Metric details still cover the entire calendar window.
         boolean brief=scope!=null && section==null;
-        var rows=brief?unseen(groups.get(Section.changes),account,window)
+        var rows=brief?groups.get(Section.changes)
             :section==null?List.<Entry>of():groups.get(section);
         String accessRevision=scope==null?null:scope.revision;
         String binding=sync.encode(Arrays.asList(request.getSession().getAttribute("generation"),revision,section,
-            accessRevision,brief?previous:null,brief?rows.stream().map(Entry::key).toList():null));
+            accessRevision));
         int start=0;
         if(cursor!=null) {
             if(!cursor.matches("[1-9][0-9]{0,7}[.][0-9a-f]{64}")) throw new ResponseStatusException(BAD_REQUEST);
             start=Integer.parseInt(cursor.split("[.]")[0]);
             if(start>=rows.size() || !cursor.equals(page(binding,start))) throw new ResponseStatusException(CONFLICT);
         }
-        int end=Math.min(start+SIZE,rows.size());
-        // Do not acknowledge a truncated preview or a detail page.
+        // Cursor offsets refer to the stable event order, even after a prior page is acknowledged.
+        var remaining=rows.subList(start,rows.size());
+        if(brief) remaining=unseen(remaining,account,window);
+        var displayed=remaining.subList(0,Math.min(SIZE,remaining.size()));
+        int end=remaining.size()>SIZE?rows.indexOf(remaining.get(SIZE)):rows.size();
         Receipt receipt=null;
-        if(section==null && end==rows.size()) {
-            var changes=rows.stream().map(row->new Change(row.key,row.at)).toList();
+        if(section==null) {
+            var changes=displayed.stream().map(row->new Change(row.key,row.at)).toList();
             receipt=issue(request,new Display(account,space,window,now,accessRevision,changes));
         }
-        return new Result(now,ZONE.getId(),previous,revision,counts,highlights,rows.subList(start,end),
+        return new Result(now,ZONE.getId(),previous,revision,counts,highlights,displayed,
             end<rows.size()?page(binding,end):null,receipt,brief?scope.joined:null,accessRevision);
     }
 
@@ -200,7 +203,8 @@ class ProjectOverview {
                 String due=item.due()==null?"未设期限":item.reason()+" · 截止 "+item.due();
                 var entry=new Entry(item.task(),item.project(),title,item.at()==null?null:Instant.parse(item.at()),
                     role+" · "+due+" · "+item.status());
-                tasks.putIfAbsent(item.task(),entry);
+                tasks.merge(item.task(),entry,(first,other)->new Entry(first.key,first.project,first.title,
+                    first.at,first.reason+"；"+other.reason));
             });
         groups.get(Section.open).addAll(tasks.values());
         groups.get(Section.risks).addAll(tasks.values());

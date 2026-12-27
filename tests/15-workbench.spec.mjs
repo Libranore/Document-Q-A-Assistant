@@ -50,18 +50,29 @@ test('个人简报只确认已展示的变化，预取、跨窗口和迟到的�
 })
 
 test('已核实失败的待办保留 P0，本地简报不降级也不返回受限测试结论',async({request:api})=>{
-  await register(api);
+  const {account}=await register(api);
   const {id}=await post(api,'/api/projects',{name:'本地职责'});
   const root='/api/projects/'+id,repo='delivery/duty-'+randomUUID().replaceAll('-','');
   await post(api,root+'/repository',{repository:repo});
   await post(api,root+'/connection',{token:'full-'+repo});
   expect((await api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage:'failed'}})).ok()).toBe(true);
-  await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  await post(api,'/api/workbench/todos/'+id+'/'+task.id,{assignee:account,term:0,version:0});
   const duties=await (await api.get('/api/workbench/todos')).json();
   expect(duties.items.find(item=>item.role==='confirm').priority).toBe('P0');
   const brief=await read(api);
   expect(brief.counts.open).toBe(1);
   expect(brief.highlights.open[0].reason).toContain('证据状态未知');
+  expect(brief.highlights.open[0].reason).toContain('确认 ·');
+  expect(brief.highlights.open[0].reason).toContain('补证 ·');
+  expect(brief.highlights.open[0].reason).toContain('核对测试和运行版本');
+  const failure=task.snapshots.at(-1).items.flatMap(i=>i.evidence).find(e=>e.url.includes('/81/'));
+  await api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage:'explained',corrects:failure.digest}});
+  expect((await api.get(root+'/tasks/'+task.id)).ok()).toBeTruthy();
+  const remaining=await read(api);
+  expect(remaining.counts.open).toBe(1);
+  expect(remaining.highlights.open[0].reason).toContain('确认 ·');
+  expect(remaining.highlights.open[0].reason).not.toContain('补证 ·');
   expect(JSON.stringify(brief.highlights)).not.toMatch(/P[0-3]|测试失败|证据冲突/);
 })
 
@@ -166,7 +177,7 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {startApp,stop} from './runtime-app.mjs';
 
-test('自然日边界、分页与同刻变化，最后一页以前不发查看回执',async({request},info)=>{
+test('自然日边界、分页与同刻变化，每页只确认已展示的变化',async({request},info)=>{
   test.setTimeout(90000);
   const port=18265,base='http://127.0.0.1:'+port;
   const jar=resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar');
@@ -205,7 +216,7 @@ test('自然日边界、分页与同刻变化，最后一页以前不发查看�
     const query=async params=>(await request.get(base+path,{params})).json();
     const today=await query({});
     expect(today.counts).toMatchObject({open:1,changes:11});
-    expect(today.receipt).toBeNull();
+
     expect(today.items).toHaveLength(10);
     const week=await query({window:'week'});
     expect(week.counts).toMatchObject({open:1,changes:13});
@@ -213,8 +224,15 @@ test('自然日边界、分页与同刻变化，最后一页以前不发查看�
     const end=await query({cursor:today.nextCursor});
     expect(new Set([...today.items,...end.items].map(item=>item.key)).size).toBe(11);
     await post(request,base+path+'/seen',end.receipt);
+    expect((await query({})).items).toEqual(today.items);
+    await post(request,base+path+'/seen',today.receipt);
     expect((await query({})).items).toEqual([]);
     expect((await query({window:'week'})).previous).toBeNull();
+    await post(request,base+path+'/seen',week.receipt);
+    const last=await query({window:'week',cursor:week.nextCursor});
+    expect(last.items).toHaveLength(3);
+    await post(request,base+path+'/seen',last.receipt);
+    expect((await query({window:'week'})).items).toEqual([]);
     await stop(app);
     // Simulate an event timestamped before the read but only committed after the acknowledgement.
     const late="insert into delivery_task_event select task,15,'转交',actor,assignee,'"+at(0)+"' from delivery_task_event where seq=1";

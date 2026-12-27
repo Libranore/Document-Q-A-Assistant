@@ -145,7 +145,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
     (!section || !detail.isSuccess || detail.data.accessRevision === access.data))
   const data = permitted && summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items))
     ? summary.data : undefined
-  const receipt = !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
+  const receipt = !section && !summary.isFetching ? data?.receipt : undefined
   const acknowledged = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!receipt || !panel.current || acknowledged.current === receipt.token) return
