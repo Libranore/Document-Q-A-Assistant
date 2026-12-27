@@ -29,17 +29,21 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
   pagination?: ReactNode
 }) {
   const [busy, wait] = useState(false)
-  const [error, fail] = useState(false)
+  const [error, fail] = useState('')
   const path = source?.path
   const generation = source?.identity.generation
   const headers = { 'X-Session-Generation': generation ?? '', 'Content-Type': 'application/json' }
-  const linked = useQuery<T | null>({
+  const linked = useQuery<{ version: string; item?: T } | null>({
     queryKey: ['history-reference', generation, source?.identity.account, path],
     enabled: !!path, gcTime: 0, retry: false, refetchInterval: 5000,
     queryFn: async ({ signal }) => {
       const response = await fetch(path!, { headers, signal, cache: 'no-store', redirect: 'error', mode: 'same-origin' })
+      if (response.status === 204) return null
+      const version = response.headers.get('X-History-Link-Version')
+      if (!version) throw new Error()
+      if (response.status === 409) return { version }
       if (!response.ok) throw new Error()
-      return response.status === 204 ? null : response.json()
+      return { version, item: await response.json() as T }
     },
   })
   const [deleted, record] = useState<string[]>([])
@@ -47,18 +51,21 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
     record(old => [...old, ...ids])
     if (path) void linked.refetch()
   })
-  const item = !linked.isError && linked.data && !deleted.includes(linked.data.id)
-    && (pagination || entries.some(entry => entry.id === linked.data?.id)) ? linked.data : undefined
+  const link = linked.isError ? undefined : linked.data
+  const item = link?.item && !deleted.includes(link.item.id)
+    && (pagination || entries.some(entry => entry.id === link.item?.id)) ? link.item : undefined
   const summary = item && source?.summarize(item)
   async function change(id?: string) {
-    if (!path || busy) return
+    if (!path || busy || (!id && !link)) return
     wait(true)
-    fail(false)
+    fail('')
     try {
-      const response = await fetch(path, { method: id ? 'POST' : 'DELETE', headers, redirect: 'error', mode: 'same-origin',
+      const response = await fetch(path, { method: id ? 'POST' : 'DELETE', redirect: 'error', mode: 'same-origin',
+        headers: !id && link ? { ...headers, 'X-History-Link-Version': link.version } : headers,
         body: id ? JSON.stringify({ source: id }) : undefined })
-      if (!response.ok) throw new Error()
-    } catch { fail(true) }
+      if (response.status === 412) fail('关联已变化。未解除当前关联，请重新核对。')
+      else if (!response.ok) throw new Error()
+    } catch { fail('操作未确认，请核对历史来源及当前权限。') }
     finally { await linked.refetch(); wait(false) }
   }
   return <div className="my-2 space-y-2 text-sm">
@@ -73,7 +80,7 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
               event.currentTarget.closest('details')?.removeAttribute('open')
               open(entry.id)
             }} aria-label={entry.question}><span className="truncate">继续 · {entry.question}</span></Button>
-          {source && current !== entry.id && !item && <Button size="sm" variant="outline"
+          {source && current !== entry.id && !link && <Button size="sm" variant="outline"
             disabled={busy || disabled || linked.isPending || linked.isError} aria-label={'关联 ' + entry.question}
             onClick={event => {
               event.currentTarget.closest('details')?.removeAttribute('open')
@@ -83,8 +90,8 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
       </div>
       {pagination}
     </details>
-    {error && <p role="alert">操作未确认，请核对历史来源及当前权限。</p>}
-    {linked.isError && <p role="status">暂时无法核实关联来源。</p>}
+    {error && <p role="alert">{error}</p>}
+    {(linked.isError || link && !link.item) && <p role="status">暂时无法核实关联来源。</p>}
     {item && source && summary && <section aria-label="关联的历史讨论" className="space-y-2 rounded-lg border p-3">
       <h3 className="font-medium">关联来源 · {item.question}</h3>
       <p className="text-muted">本人历史讨论不能证明交付，引用按当前权限复核。</p>
@@ -96,7 +103,7 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
       </dl>
       {source.evidence(item)}
     </section>}
-    {source && (item || linked.isError) && <Button variant="link" disabled={busy || disabled} onClick={() => void change()}>解除关联</Button>}
+    {source && link && (item || !link.item) && <Button variant="link" disabled={busy || disabled} onClick={() => void change()}>解除关联</Button>}
   </div>
 }
 export function personalSummary(turns: Turn[]) {

@@ -27,7 +27,7 @@ class PersonalHistoryLinks {
     }
 
     record Link(UUID source) {}
-    record Anchor(UUID source,UUID turn) {}
+    record Anchor(UUID source,UUID turn,UUID version) {}
     record Source(UUID id,String question,List<Conversations.Turn> turns) {}
 
     private UUID root(UUID id) {
@@ -40,9 +40,9 @@ class PersonalHistoryLinks {
 
     private Anchor anchor(UUID root) {
         return db.sql("""
-            select t.conversation_id,t.id from personal_history_link l
+            select t.conversation_id,t.id,l.link_version from personal_history_link l
             join conversation_turn t on l.source_turn=t.id where l.root_turn=?
-            """).param(root).query((rs,i)->new Anchor(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class)))
+            """).param(root).query((rs,i)->new Anchor(rs.getObject(1,UUID.class),rs.getObject(2,UUID.class),rs.getObject(3,UUID.class)))
             .optional().orElse(null);
     }
 
@@ -106,14 +106,23 @@ class PersonalHistoryLinks {
         var root=root(id);
         var anchor=anchor(root);
         if(anchor==null) return ResponseEntity.noContent().build();
-        var source=verified(anchor.source,anchor.turn);
+        Source source;
+        try {
+            source=verified(anchor.source,anchor.turn);
+        } catch(ResponseStatusException e) {
+            if(e.getStatusCode()!=NOT_FOUND && e.getStatusCode()!=CONFLICT) throw e;
+            source=null;
+        }
         if(!root.equals(root(id)) || !anchor.equals(anchor(root))) throw new ResponseStatusException(CONFLICT);
-        return ResponseEntity.ok(source);
+        return ResponseEntity.status(source==null?CONFLICT:OK)
+            .header("X-History-Link-Version",anchor.version.toString()).body(source);
     }
 
     @DeleteMapping
     @ResponseStatus(NO_CONTENT)
-    void unlink(@PathVariable UUID id) {
-        db.sql("delete from personal_history_link where root_turn=?").param(root(id)).update();
+    void unlink(@PathVariable UUID id,@RequestHeader(value="X-History-Link-Version",required=false) UUID version) {
+        var root=root(id);
+        if(version==null || db.sql("delete from personal_history_link where root_turn=? and link_version=?")
+                .params(root,version).update()!=1) throw new ResponseStatusException(PRECONDITION_FAILED);
     }
 }

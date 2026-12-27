@@ -11,3 +11,7 @@ create table if not exists personal_history_link (
     source_turn uuid not null references conversation_turn(id) on delete cascade
 );
 create index if not exists personal_history_source on personal_history_link(source_turn);
+
+-- Opaque per-link preconditions also distinguish unlinking and relinking the same source.
+alter table project_history_link add column if not exists link_version uuid default gen_random_uuid() not null;
+alter table personal_history_link add column if not exists link_version uuid default gen_random_uuid() not null;

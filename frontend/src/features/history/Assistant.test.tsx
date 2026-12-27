@@ -68,7 +68,7 @@ test('来源删除后迟到的核验响应不能复活关联摘要', async () =>
   await vi.waitFor(() => expect(resolve).toBeDefined())
   await act(async () => {
     window.dispatchEvent(new CustomEvent('private-history-removed', { detail: [b.id] }))
-    resolve(Response.json({ ...b, turns: [] }))
+    resolve(Response.json({ ...b, turns: [] }, { headers: { 'X-History-Link-Version': 'old' } }))
   })
   await screen.findByRole('button', { name: '发送问题' })
   expect(screen.queryByRole('region', { name: '关联的历史讨论' })).toBeNull()

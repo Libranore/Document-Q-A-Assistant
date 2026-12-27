@@ -49,9 +49,11 @@ class ProjectHistoryLinks {
         throw new ResponseStatusException(CONFLICT);
     }
 
-    private String source(String root) {
-        return data.db.queryForList("select source_id from project_history_link where root_id=?",String.class,root)
-            .stream().findFirst().orElse(null);
+    record Anchor(String source,UUID version) {}
+
+    private Anchor anchor(String root) {
+        return data.db.query("select source_id,link_version from project_history_link where root_id=?",
+            (rs,i)->new Anchor(rs.getString(1),rs.getObject(2,UUID.class)),root).stream().findFirst().orElse(null);
     }
 
     private ProjectQuestions.Chat verified(String project,String key,HttpServletRequest request,HttpServletResponse response) {
@@ -78,7 +80,7 @@ class ProjectHistoryLinks {
             runs.guardParent(project,account,key);
             String root=root(project,account,key);
             if(root.equals(root(project,account,link.source))) throw new ResponseStatusException(CONFLICT);
-            if(source(root)!=null) throw new ResponseStatusException(CONFLICT);
+            if(anchor(root)!=null) throw new ResponseStatusException(CONFLICT);
             data.db.update("insert into project_history_link(root_id,source_id) values(?,?)",root,link.source);
         });
     }
@@ -89,21 +91,30 @@ class ProjectHistoryLinks {
         String account=Accounts.current(request);
         projects.require(project,account);
         String root=root(project,account,key);
-        String source=source(root);
-        if(source==null) return ResponseEntity.noContent().build();
-        var chat=verified(project,source,request,response);
+        var anchor=anchor(root);
+        if(anchor==null) return ResponseEntity.noContent().build();
+        ProjectQuestions.Chat chat;
+        try {
+            chat=verified(project,anchor.source,request,response);
+        } catch(ResponseStatusException e) {
+            if(e.getStatusCode()!=NOT_FOUND && e.getStatusCode()!=CONFLICT && e.getStatusCode()!=FORBIDDEN) throw e;
+            chat=null;
+        }
         projects.require(project,account);
-        if(!account.equals(Accounts.current(request)) || !source.equals(source(root))) throw new ResponseStatusException(CONFLICT);
-        return ResponseEntity.ok(chat);
+        if(!account.equals(Accounts.current(request)) || !anchor.equals(anchor(root))) throw new ResponseStatusException(CONFLICT);
+        return ResponseEntity.status(chat==null?CONFLICT:OK)
+            .header("X-History-Link-Version",anchor.version.toString()).body(chat);
     }
 
     @DeleteMapping
     @ResponseStatus(NO_CONTENT)
-    void unlink(@PathVariable String project,@PathVariable String key,HttpServletRequest request) {
+    void unlink(@PathVariable String project,@PathVariable String key,HttpServletRequest request,
+                @RequestHeader(value="X-History-Link-Version",required=false) UUID version) {
         String account=Accounts.current(request);
         data.tx.executeWithoutResult(tx->{
             runs.guardParent(project,account,key);
-            data.db.update("delete from project_history_link where root_id=?",root(project,account,key));
+            if(version==null || data.db.update("delete from project_history_link where root_id=? and link_version=?",
+                root(project,account,key),version)!=1) throw new ResponseStatusException(PRECONDITION_FAILED);
         });
     }
 }

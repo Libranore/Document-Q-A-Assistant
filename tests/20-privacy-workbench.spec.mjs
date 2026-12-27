@@ -124,8 +124,10 @@ test('项目助手在 A 中关联 B，重开与追问保留出处，删除 B 只
   const link = path + a.id + '/reference'
   // The upstream history API pages titles. References must survive a page change.
   await page.route('**/conversations?history=true*', async route => {
-    const response = await route.fetch()
-    const second = new URL(route.request().url()).searchParams.has('offset')
+    const url = new URL(route.request().url())
+    const second = url.searchParams.has('offset')
+    url.searchParams.delete('offset')
+    const response = await route.fetch({ url: url.href })
     const headers = response.headers()
     if (!second) headers['x-history-next'] = '20'
     await route.fulfill({ response, headers, json: (await response.json()).filter(e => (e.id === b.id) === second) })
@@ -249,13 +251,88 @@ test('关联并发写入只接受一次，来源仓库失权后收起标题与�
   try {
     const denied = await api.get(link)
     expect(denied.ok()).toBeFalsy()
-    expect(await denied.text()).not.toMatch(/team\/frontend|5 次/)
+    expect(await denied.text()).toBe('')
+    expect(denied.headers()['x-history-link-version']).toBeTruthy()
+    expect(denied.headers()['x-history-link-version']).not.toBe(b.id)
     await expect(original).toHaveCount(0, { timeout: 13000 })
     await expect(linked).toHaveCount(0)
     await expect(panel).not.toContainText('team/frontend')
     await expect(panel).not.toContainText('5 次')
     await expect(panel).toContainText('6 次')
+    await panel.getByRole('button', { name: '解除关联', exact: true }).click()
+    await expect.poll(async () => (await api.get(link)).status()).toBe(204)
     expect((await api.get(a.citations[0].href)).ok()).toBeTruthy()
     expect((await api.get(root + '/documents/' + file.id + '/versions/1')).ok()).toBeTruthy()
   } finally { await api.delete(revoke) }
+})
+
+async function delayedUnlink(page, path, link, a, b, c) {
+  const api = page.request
+  const other = await page.context().newPage()
+  const attach = source => api.post(link, { data: { source: source.id } })
+  expect((await attach(b)).status()).toBe(204)
+  const linked = tab => tab.getByRole('region', { name: '关联的历史讨论' })
+  for (const tab of [page, other]) {
+    await tab.goto(path)
+    await tab.getByRole('button', { name: '打开助手' }).click()
+    if (path === '/workbench/') {
+      await tab.getByText('关联历史会话', { exact: true }).click()
+      await tab.getByRole('button', { name: a.question, exact: true }).click()
+    }
+    await expect(linked(tab)).toContainText(b.question)
+  }
+
+  // Hold the second tab's request so its read of B cannot race a polling refresh.
+  let resume
+  const released = new Promise(resolve => { resume = resolve })
+  await other.route('**' + link, async route => {
+    if (route.request().method() === 'DELETE') await released
+    await route.continue()
+  })
+  const unlink = tab => tab.getByRole('button', { name: '解除关联', exact: true }).click()
+  const removing = request => request.url().endsWith(link) && request.method() === 'DELETE'
+  const sent = other.waitForRequest(removing)
+  const stale = other.waitForResponse(response => removing(response.request()))
+  try {
+    await unlink(other)
+    await sent
+    await unlink(page)
+    await expect(linked(page)).toHaveCount(0)
+    expect((await attach(c)).status()).toBe(204)
+  } finally { resume() }
+  expect((await stale).status()).toBe(412)
+  await expect(other.getByText(/关联已变化/)).toBeVisible()
+  await expect(linked(other)).toContainText(c.question)
+  expect((await api.delete(link)).status()).toBe(412)
+  expect((await (await api.get(link)).json()).id).toBe(c.id)
+}
+
+test('项目双标签解除旧 B 时不得删除新关联 C', async ({ page }) => {
+  test.setTimeout(80000)
+  const api = page.request
+  await register(api)
+  const { id } = await post(api, '/api/projects', { name: '项目关联' })
+  const root = '/api/projects/' + id
+  const doc = await post(api, root + '/documents', { filename: '规则.md', text: '正式环境支付失败后最多重试 6 次。' })
+  const ask = name => post(api, root + '/questions', { question: name + '正式环境支付失败后最多重试几次？',
+    scope: { repositoryId: 0, pages: [{ document: doc.id, version: 1 }] } })
+  const b = await ask('历史')
+  const c = await ask('更新')
+  const a = await ask('当前')
+  await delayedUnlink(page, '/workbench/p/' + id, root + '/conversations/' + a.id + '/reference', a, b, c)
+})
+
+test('个人双标签解除旧 B 时不得删除新关联 C', async ({ page }) => {
+  test.setTimeout(80000)
+  const api = page.request
+  await register(api)
+  const upload = await api.post('/api/manuals', { multipart: { file: {
+    name: '回调.md', mimeType: 'text/markdown', buffer: Buffer.from('支付回调最多重试 3 次。'),
+  } } })
+  const { id } = await upload.json()
+  await expect.poll(async () => (await (await api.get('/api/manuals/' + id)).json()).latestAvailableVersion?.number).toBe(1)
+  for (const name of ['历史', '更新', '当前'])
+    expect((await api.post('/api/questions', { data: { question: name + '支付回调重试几次？', manualIds: [id] } })).ok()).toBeTruthy()
+  const [a, c, b] = await (await api.get('/api/conversations')).json()
+  await delayedUnlink(page, '/workbench/', '/api/conversations/' + a.id + '/reference', a, b, c)
 })
