@@ -39,7 +39,15 @@ test('关键词服务离线明确告知缺口，限定路径与标识符边界�
     const root = await open(api)
     const exact = '渠道冻结请查 /v1/pay、PAY_404、PaymentRouter。'
     await post(api, root + '/documents', upload('/v1/payments、PAY_4040、PaymentRouterExt。'))
-    await post(api, root + '/documents', upload(exact))
+    const doc = await post(api, root + '/documents', upload(exact))
+    const scope = { mode: 'strict', references: [{ document: doc.id, version: 1 }] }
+    for (const question of ['PAY_404', 'PAY_888']) {
+      const chat = await post(api, root + '/questions/selected', { question, scope })
+      expect(chat.answer).toContain('覆盖不足')
+      expect(chat.answer.includes(exact)).toBe(question === 'PAY_404')
+      const history = await (await api.get(root + '/conversations/' + chat.id)).json()
+      expect(history.answer).toEqual(chat.answer)
+    }
     for (const q of ['/v1/pay', 'PAY_404', 'PaymentRouter', '渠道冻结',
       'Which API handles GET /v1/pay?', '查 https://billing.invalid/v1/pay?x=1', '错误码 PAY_404 如何处理？',
       'what is PaymentRouter for?']) {

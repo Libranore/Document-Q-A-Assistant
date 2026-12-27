@@ -462,13 +462,16 @@ class ProjectQuestions {
             }
         }
         String text=original.text();
+        String notice=original.keywordNotice();
         boolean partial=original.text().isEmpty() && !view.run.status().equals("complete");
         if(partial) text=remaining.isEmpty()?"尚无已核实的可读原文。":"已找到相关原文，待核对问题范围。";
         else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
-            var hits=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
-                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true).hits();
+            var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
+                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
+            if(!ranked.notice().isBlank()) notice=ranked.notice();
+            var hits=ranked.hits();
             var checked=history.answer(query,saved.result.plan(),hits,saved.cutoff);
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
@@ -477,6 +480,7 @@ class ProjectQuestions {
                 remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
             }
         }
+        if(!notice.isBlank()) text=notice+"\n"+text;
         if(sources.partial() || original.partial()) text="本次未覆盖全部资料，仅依据可核实的来源回答。\n"+text;
         boolean multi=readable.stream().filter(d->!ProjectEvidence.local(d.ref())).map(d->d.ref().repository()).distinct().count()>1;
         var located=remaining.stream().map(link->{

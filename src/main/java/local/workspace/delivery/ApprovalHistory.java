@@ -63,7 +63,9 @@ class ApprovalHistory {
             this(ref,text,reviews,fileUrl,mrUrl,Context.EMPTY);
         }
     }
-    record Answer(String text,List<Reference> citations,boolean partial) {
+    record Answer(String text,List<Reference> citations,boolean partial,String keywordNotice) {
+        Answer {keywordNotice=Objects.requireNonNullElse(keywordNotice,"");}
+        Answer(String text,List<Reference> citations,boolean partial) {this(text,citations,partial,"");}
         Answer(String text,List<Reference> citations) {this(text,citations,false);}
     }
     private final RepositorySync sync;

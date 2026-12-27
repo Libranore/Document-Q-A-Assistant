@@ -52,7 +52,7 @@ class CandidateSearch {
                 if(current.size()!=1 || !ref.sameVersion(current.get(0).ref()) || !doc.text().equals(current.get(0).text()))
                     throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
             }
-            var hits=KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,search.rank(question,plan,docs,scope.filters));
+            var hits=KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,()->search.rank(question,plan,docs,scope.filters));
             if(!membership.equals(projects.require(scope.project,scope.member)))
                 throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
             return new Result(hits,new Metrics(false,1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),candidates.notice());

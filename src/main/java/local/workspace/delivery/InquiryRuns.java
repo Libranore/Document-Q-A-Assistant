@@ -295,7 +295,9 @@ class InquiryRuns {
             boolean partial=phase.equals("sources") && sources.online() && !quick;
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
                 history.answer(query,plan,hits,checkpoint.at);
-            if(sources.partial() || checkpoint.result.answer().partial()) answer=new Answer(answer.text(),answer.citations(),true);
+            String notice=ranked.notice().isBlank()?this.answer.keywordNotice():ranked.notice();
+            if(!ranked.notice().isBlank()) trace.stage("keyword-incomplete");
+            answer=new Answer(answer.text(),answer.citations(),sources.partial() || this.answer.partial(),notice);
             Phase next=Phase.read(tool.next());
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
             phase=phase.equals("sources") && !sources.online()?"done":next.code();
