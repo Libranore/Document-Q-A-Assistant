@@ -408,15 +408,11 @@ class ProjectQuestions {
         String account=Accounts.current(request);
         projects.require(id,account);
         var entries=runs.unfinished(id,account);
-        if(entries.isEmpty()) return entries;
+        if(entries.isEmpty()) return List.of();
         var readable=readableRepositories(id,account);
         return entries.stream().map(entry->{
-            var scope=saved(id,entry.id(),account).result.scope();
-            Long repo=scope==null?null:scope.repositoryId();
-            boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable)
-                && (scope==null || scope.pages().stream().allMatch(p->published(id,p.document().toString(),p.version())))
-                && (scope==null || scope.merges().stream().allMatch(m->readable.containsKey(m.repositoryId())));
-            return visible?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
+            var tree=sync.decode(entry.payload(),new TypeReference<JsonNode>(){});
+            return new InquiryRuns.Entry(entry.id(),title(id,entry.question(),tree,readable));
         }).toList();
     }
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}

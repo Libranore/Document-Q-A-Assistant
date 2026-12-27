@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { startRedis } from './redis-server.mjs'
 import { startApp, stop } from './runtime-app.mjs'
@@ -68,6 +69,44 @@ test('关键词服务离线明确告知缺口，限定路径与标识符边界�
   } finally {
     await api.dispose()
     await stop(app)
+  }
+})
+
+test('历史工具收到 GitLab 超时后不再请求关键词服务', async ({ playwright }, info) => {
+  const git = process.env.TOOL_TEST_GITLAB ?? 'http://127.0.0.1:18173'
+  const state = git + '/source-state?user=9929&repo=timeout&mode=update'
+  const api = await playwright.request.newContext({ baseURL })
+  let searches = 0, status = 503
+  const index = createServer((req, res) => {
+    if (req.url.endsWith('/_search')) searches++
+    res.writeHead(status).end()
+  })
+  await new Promise(resolve => index.listen(19331, '127.0.0.1', resolve))
+  const app = server(info, { DELIVERY_GITLAB_URL: git })
+  try {
+    const root = await open(api)
+    await post(api, root + '/documents', upload('PAY_404 缺少订单号。'))
+    await post(api, '/api/gitlab/token', { token: 'pat-9929' })
+    await post(api, root + '/repositories', { repositoryIds: [21] })
+    await post(api, root + '/sync', {})
+    const chat = await post(api, root + '/questions', { question: 'PAY_404 是什么意思？' })
+    const read = () => api.post(root + '/questions/tools/history', { data: { conversation: chat.id, consent: true } })
+    searches = 0
+    expect((await read()).status()).toBe(200)
+    expect(searches).toBeGreaterThan(0)
+    status = 504
+    expect((await read()).status()).toBe(504)
+    status = 503
+    expect((await api.post(state)).ok()).toBe(true)
+    searches = 0
+    const response = await read()
+    expect(searches).toBe(0)
+    expect(response.status()).toBe(504)
+  } finally {
+    await api.delete(state)
+    await api.dispose()
+    await stop(app)
+    index.close()
   }
 })
 

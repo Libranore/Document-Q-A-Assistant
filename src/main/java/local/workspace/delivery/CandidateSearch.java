@@ -39,11 +39,16 @@ class CandidateSearch {
         this.keywords=keywords;this.projects=projects;this.library=library;
         this.search=search;this.data=data;this.json=json;this.redis=redis;this.enabled=enabled;
     }
+    private static int redisTimeout() {
+        return Math.max(1,(int)QuestionTools.remaining(java.time.Duration.ofMillis(300)).toMillis());
+    }
     Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
+        QuestionTools.checkDeadline();
         if(keywords.enabled() && docs.stream().anyMatch(doc->doc.ref().kind()==SourceKind.SHARED)) {
             long start=System.nanoTime();
             var membership=projects.require(scope.project,scope.member);
             var candidates=keywords.candidates(question,docs,scope);
+            QuestionTools.checkDeadline();
             // Re-open the exact originals after external I/O. Do not trust source fields from ES.
             for(var doc:docs) {
                 var ref=doc.ref();
@@ -61,8 +66,9 @@ class CandidateSearch {
         if(enabled && cache) {
             // Candidate offsets are meaningful only within this ordered set of authorized originals.
             String key=key(question,plan,docs,scope);
-            try(var client=new Jedis(redis,300,300)) {
+            try(var client=new Jedis(redis,redisTimeout(),redisTimeout())) {
                 String encoded=client.get(key);
+                QuestionTools.checkDeadline();
                 if(encoded!=null) {
                     try {
                         List<Candidate> candidates=json.readValue(encoded,new TypeReference<>(){});
@@ -77,11 +83,16 @@ class CandidateSearch {
                 for(int i=0;i<docs.size();i++) positions.put(docs.get(i).ref(),i);
                 var candidates=hits.stream().map(hit->new Candidate(positions.get(hit.document().ref().range(null,null)),
                     range(hit.document()),hit.score(),hit.conditions().stream().map(CandidateSearch::range).toList())).toList();
-                try {client.setex(key,90,encode(candidates));}
+                String value=encode(candidates);
+                try {
+                    client.getConnection().setSoTimeout(redisTimeout());
+                    client.setex(key,90,value);
+                }
                 catch(JedisException ignored) { /* The completed search remains usable. */ }
                 return result(hits,false,start);
             } catch(JedisException ignored) { /* Redis is optional for retrieval. */ }
         }
+        QuestionTools.checkDeadline();
         return result(search.rank(question,plan,docs,scope.filters),false,start);
     }
     void rebuild(String project,List<Document> docs) {

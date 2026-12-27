@@ -159,6 +159,7 @@ createServer(async(req,res)=>{
     }
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
+  if (userId === 9929 && updates.has('9929/timeout') && url.pathname.endsWith('/repository/tree')) return send({}, 504)
   if(match && !allowed(projectPath)) return send({},403);
   if(([921,922,923,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;

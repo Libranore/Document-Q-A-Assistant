@@ -10,6 +10,8 @@ import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+import static org.springframework.http.HttpStatus.GATEWAY_TIMEOUT;
 import static local.workspace.delivery.ApprovalHistory.*;
 import static local.workspace.delivery.EvidenceSearch.digest;
 
@@ -38,10 +40,11 @@ final class KeywordIndex {
                 url.getQuery()!=null || url.getFragment()!=null ||
                 !("https".equals(url.getScheme()) || "http".equals(url.getScheme()) &&
                     Set.of("127.0.0.1","[::1]").contains(url.getHost()))) throw new IOException();
-        var builder=HttpRequest.newBuilder(URI.create(endpoint+PATH+path)).timeout(Duration.ofMillis(timeout))
+        var builder=HttpRequest.newBuilder(URI.create(endpoint+PATH+path))
             .header("Content-Type","application/json");
         if(!key.isBlank()) builder.header("Authorization","ApiKey "+key);
         var body=payload==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(payload));
+        builder.timeout(QuestionTools.remaining(Duration.ofMillis(timeout)));
         return client.send(builder.method(method,body).build(),HttpResponse.BodyHandlers.ofString());
     }
 
@@ -92,6 +95,8 @@ final class KeywordIndex {
             "should",Map.of("terms",Map.of("terms",KeywordTerms.tokens(question))),"minimum_should_match",0));
         try {
             var response=request("POST","/_search",Map.of("query",query,"_source",false,"size",allowed.size()),1000);
+            if(response.statusCode()==504 && QuestionTools.active())
+                throw new ResponseStatusException(GATEWAY_TIMEOUT);
             if(response.statusCode()!=200) return limited(documents);
             var result=json.readTree(response.body());
             var hits=result.at("/hits/hits");
@@ -105,7 +110,11 @@ final class KeywordIndex {
             }
             for(var doc:documents) if(doc.ref().kind()!=SourceKind.SHARED) matched.add(doc);
             return new Candidates(matched,"");
+        } catch(ResponseStatusException timeout) {
+            throw timeout;
         } catch(Exception failed) {
+            if(failed instanceof HttpTimeoutException && QuestionTools.active())
+                throw new ResponseStatusException(GATEWAY_TIMEOUT);
             if(failed instanceof InterruptedException) Thread.currentThread().interrupt();
             return limited(documents);
         }

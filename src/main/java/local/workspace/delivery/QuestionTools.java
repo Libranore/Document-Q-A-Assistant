@@ -113,12 +113,22 @@ class QuestionTools {
         return result;
     }
 
-    static java.time.Duration remaining(java.time.Duration maximum) {
+    private static Long deadline() {
         var context = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
-        if (context == null || !(context.getAttribute(QuestionTools.class.getName(), 0) instanceof Long deadline))
-            return maximum;
+        return context == null ? null : (Long) context.getAttribute(QuestionTools.class.getName(), 0);
+    }
+
+    static boolean active() { return deadline() != null; }
+
+    static void checkDeadline() {
+        remaining(java.time.Duration.ZERO);
+    }
+
+    static java.time.Duration remaining(java.time.Duration maximum) {
+        Long deadline = deadline();
+        if (deadline == null) return maximum;
         long left = deadline - System.nanoTime();
-        if (left <= 0) throw new ResponseStatusException(GATEWAY_TIMEOUT);
+        if (left <= 0 || Thread.currentThread().isInterrupted()) throw new ResponseStatusException(GATEWAY_TIMEOUT);
         return java.time.Duration.ofNanos(Math.min(left, maximum.toNanos()));
     }
 
