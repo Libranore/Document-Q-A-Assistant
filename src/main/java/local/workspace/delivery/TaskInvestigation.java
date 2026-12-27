@@ -310,6 +310,12 @@ class TaskInvestigation {
                 releases.add(new Source(endpoint+"/"+id,url,body));
         }
     }
+    // Live job artifacts can warn about contradictions, but cannot amend the signed report.
+    List<TestResult> jobs(Target target,GitLab.Token token,String sha) {
+        var tests=new LinkedHashSet<TestResult>();
+        readJobs(target,token,sha,tests);
+        return tests.stream().filter(test->test.matches(target,sha)).toList();
+    }
     private void readJobs(Target t,GitLab.Token token,String sha,Set<TestResult> tests) {
         String root=GitLab.project(t.repository);
         for(var pipeline:git.optionalList(token,root+"/pipelines?sha="+sha)) {
