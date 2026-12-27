@@ -91,13 +91,13 @@ test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、�
     const scope = { mode: 'strict', references: [...pages, merge] }
     await reads()
     const before = await calls()
-    for (const question of ['CI/CD 结果如何？', 'I/O 失败怎么处理？']) {
+    for (const question of ['CI/CD 结果如何？', 'I/O 失败怎么处理？', '本仓库的 CI/CD 失败怎么处理？', 'TCP/IP 协议有何要求？', 'CI/CD.']) {
       const answer = await post(api,root+'/questions/selected',{question,scope})
       expect(answer.selection.merges).toEqual([merge])
       expect(answer.question).toBe(question)
       expect(answer.answer).not.toContain('99 次')
     }
-    for (const question of ['team/frontend 的结果', '改查 V4', '改查 CI/CD']) {
+    for (const question of ['team/frontend 的结果', '改查 V4', '改查 CI/CD', '切换到 TCP/IP']) {
       expect((await api.post(root+'/questions/selected',{data:{question,scope}})).status()).toBe(400)
     }
     const first = await post(api, root + '/questions', { question: '限定范围验收，已经上线了吗？', scope })

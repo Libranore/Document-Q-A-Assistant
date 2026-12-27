@@ -110,9 +110,12 @@ class ProjectQuestions {
         return REPOSITORY.matcher(question).results().anyMatch(match -> !ordinaryTerm(question,match.group()));
     }
     private static boolean ordinaryTerm(String question,String path) {
-        return ("CI/CD".equalsIgnoreCase(path) || "I/O".equalsIgnoreCase(path))
-            && !question.matches("(?s).*(改查|换成|我问的是|我指的是|仓库|切换到).*")
-            && !question.contains(path+"!") && !question.contains(path+"#");
+        String term=path.replaceFirst("[.]+$","");
+        if(!term.matches("(?i)CI/CD|I/O|TCP/IP|HTTP/HTTPS|SSL/TLS|A/B|B/S|C/S|AC/DC|UI/UX")) return false;
+        // Only an adjacent source selector changes the meaning of a technical term.
+        String literal=Pattern.quote(term);
+        return !Pattern.compile("(?:改查|换成|我问的是|我指的是|切换到|仓库)\\s*[:：]?\\s*"+literal
+            +"|"+literal+"\\s*(?:[!#]\\d+|仓库)").matcher(question).find();
     }
 
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
