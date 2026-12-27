@@ -86,7 +86,9 @@ test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断�
     const trace = '/api/diagnostics/turns/' + turn.id
     expect((await api.get(trace)).status()).toBe(403)
     const diagnostics = await (await api.get(trace, ops)).json()
-    expect(diagnostics[0]).toMatchObject({ model: 'test-model', outcome: 'complete', calls: 1 })
+    expect(diagnostics[0]).toMatchObject({
+      model: 'test-model', outcome: 'complete', calls: 1, scene: 'manual', versions: { policy: 'outbound-2' },
+    })
     expect(diagnostics[0].references).toHaveLength(1)
     expect(JSON.stringify(diagnostics)).not.toMatch(/重试几次|生产日志|user@sample|test-only/)
     for (const q of ['密码：DEMO123', 'Token=example', '未提交草稿：不要外发', 'public class Demo {}', 'select private_field from staff', '密码是 DEMO123', 'Token abcdef0123']) {
@@ -108,14 +110,18 @@ test('个人及项目实际出站、脱敏、拒绝、限额、超时和诊断�
     expect(JSON.stringify(received[1])).not.toMatch(/example|周六/)
     const projectTrace = '/api/diagnostics/turns/' + normal.id
     expect((await api.get(projectTrace)).status()).toBe(403)
-    expect((await (await api.get(projectTrace, ops)).json())[0]).toMatchObject({ calls: 1, tokens: 42 })
+    expect((await (await api.get(projectTrace, ops)).json())[0]).toMatchObject({
+      calls: 1, tokens: 42, scene: 'project', versions: { policy: 'outbound-1' },
+    })
     const slow = ask('超时')
     await expect.poll(() => received.length).toBe(3)
     async function blocked(question, outcome) {
       const events = await ask(question)
       expect(events.at(-1).type).toBe('error')
       const [saved] = await (await api.get('/api/conversations/' + events[0].conversationId)).json()
-      expect((await (await api.get('/api/diagnostics/turns/' + saved.id, ops)).json())[0].outcome).toBe(outcome)
+      expect((await (await api.get('/api/diagnostics/turns/' + saved.id, ops)).json())[0]).toMatchObject({
+        outcome, scene: 'manual', versions: { policy: 'outbound-2' },
+      })
     }
     await blocked('并发', 'busy')
     expect((await slow).at(-1).type).toBe('error')
@@ -159,7 +165,9 @@ test('精确项目许可、上下文与支出上限各自生效，直接上线�
     await post(api, release + '/tasks', { issue: 17, mr: 8, environment: 'production' })
     const answer = await post(api, release + '/questions', { question: '上线了吗？', scope: { mr: 8 } })
     const direct = await diagnostics(answer.id)
-    expect(direct).toMatchObject({ calls: 0, outcome: 'complete', scene: 'release' })
+    expect(direct).toMatchObject({
+      calls: 0, outcome: 'complete', scene: 'release', versions: { policy: 'outbound-1' },
+    })
     expect(direct.references.length).toBeGreaterThan(0)
     const projects = []
     for (const name of ['允许', '拒绝', '支出']) {

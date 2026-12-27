@@ -54,7 +54,8 @@ public final class ModelTrace {
             data.put("endpointId",ModelPolicy.digest(policy.url));
             data.put("maxTokens",policy.output);
             data.put("timeoutMs",policy.timeout);
-            data.put("versions",Map.of("policy","outbound-1","prompt",scene+"-1","context","scope-1",
+            String policyVersion="manual".equals(scene)?"outbound-2":"outbound-1";
+            data.put("versions",Map.of("policy",policyVersion,"prompt",scene+"-1","context","scope-1",
                 "retrieval",scene+"-1","tools","java-1","rules",scene+"-1"));
             data.put("tokens",null);
             data.put("cost",null);
