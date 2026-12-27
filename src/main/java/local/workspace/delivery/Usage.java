@@ -113,27 +113,32 @@ class Usage {
     // Project questions have separate turn IDs. Resolve a follow-up only within
     // a currently joined project and an unbroken chain belonging to this account.
     private record Link(String project,String id) {}
-    private Map<Link,String> conversations(String account,HttpServletRequest request) {
-        Map<Link,String> parents=new HashMap<>();
-        data.db.query("""
-            select c.project,c.id,c.payload from delivery_chat c join delivery_member m
+    private Map<Link,String> conversations(String account) {
+        record Turn(Link link,String question,JsonNode payload) {}
+        var turns=data.db.query("""
+            select c.project,c.id,c.question,c.payload from delivery_chat c join delivery_member m
             on c.project=m.project and c.account=m.account and m.accepted where c.account=?
-            """,r->{
-            var parent=parse(r.getString(3)).path("followUp").path("previousId").asText(null);
-            parents.put(new Link(r.getString(1),r.getString(2)),parent);
-        },account);
-        // A live membership alone cannot establish access to the selected document or repository.
-        var allowed=new HashMap<String,Set<String>>();
-        for(var key:parents.keySet()) allowed.computeIfAbsent(key.project,project->{
-            var ids=new HashSet<String>();
+            """,(row,i)->new Turn(new Link(row.getString(1),row.getString(2)),row.getString(3),parse(row.getString(4))),account);
+        var parents=new HashMap<Link,String>();
+        var allowed=new HashMap<String,Map<Long,String>>();
+        for(var turn:turns) {
+            String project=turn.link.project;
             try {
-                for(var row:questions.history(project,request))
-                    if(!"所选资料不可读".equals(row.question())) ids.add(row.id());
-            } catch(ResponseStatusException unavailable) {ids.clear();}
-            return ids;
-        });
-        parents.keySet().removeIf(key->!allowed.get(key.project).contains(key.id));
+                var readable=allowed.computeIfAbsent(project,p->questions.readableRepositories(p,account));
+                if(!questions.visibleHistory(project,turn.question,turn.payload,readable)) continue;
+                boolean visible=true;
+                for(var ref:turn.payload.path("deliveryTasks"))
+                    if(!readableTask(new Link(project,ref.path("task").asText()),account)) {visible=false;break;}
+                if(visible) parents.put(turn.link,turn.payload.path("followUp").path("previousId").asText(null));
+            } catch(ResponseStatusException unavailable) { /* Omit inaccessible links. */ }
+        }
         return parents;
+    }
+    private boolean readableTask(Link key,String account) {
+        try {
+            var scope=tasks.readScope(key.project,key.id,account);
+            return scope.target()!=null && !scope.repair();
+        } catch(ResponseStatusException unavailable) {return false;}
     }
     private static String root(Map<Link,String> parents,String project,String id) {
         if(project==null || id==null) return id;
@@ -174,7 +179,7 @@ class Usage {
         var period=new Period(from,until);
         var totals=new Totals();
         var groups=new HashMap<Label,Totals>();
-        Map<Link,String> parents=group==Dimension.conversation?conversations(account,request):Map.of();
+        Map<Link,String> parents=group==Dimension.conversation?conversations(account):Map.of();
         var visibleTasks=new HashMap<Link,Boolean>();
         // A worker killed after claiming the right to send cannot prove dispatch.
         // A persisted provider call takes precedence over this recovery marker.
@@ -189,12 +194,7 @@ class Usage {
             String conversation=root(parents,project,row.getString(5));
             String job=row.getString(6);
             if(group==Dimension.task && job!=null && project!=null &&
-                !visibleTasks.computeIfAbsent(new Link(project,job),key->{
-                    try {
-                        var scope=tasks.readScope(key.project,key.id,account);
-                        return scope.target()!=null && !scope.repair();
-                    } catch(ResponseStatusException unavailable) {return false;}
-                })) job=null;
+                !visibleTasks.computeIfAbsent(new Link(project,job),key->readableTask(key,account))) job=null;
             var context=new Context(account,project,row.getString(4),conversation,job);
             if(trace.path("calls").asInt()>0) uncertain.remove(context.job);
             boolean retry=row.getBoolean(7);

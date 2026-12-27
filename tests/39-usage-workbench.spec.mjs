@@ -96,7 +96,7 @@ test('个人用量按实际外发统计，超时、未知费用与已知估算�
     const root = base + '/api/projects/' + project.id
     await post(other, root + '/members', { account: user.account })
     await post(api, root + '/accept')
-    await post(other, root + '/documents', { filename: '排班.md', text: '值班安排在周六。' })
+    const shared = await post(other, root + '/documents', { filename: '排班.md', text: '值班安排在周六。' })
     await post(other, root + '/repository', { repository: 'team/collab' })
     await post(other, root + '/connection', { token: 'full-' + randomUUID().slice(0, 8) })
     await post(api, root + '/connection', { token: 'full-' + randomUUID().slice(0, 8) })
@@ -138,6 +138,8 @@ test('个人用量按实际外发统计，超时、未知费用与已知估算�
     const continued = await read(api, '?group=conversation')
     expect(continued.groups.find(g => g.key === chat.id).totals.calls).toBe(3)
     expect(JSON.stringify(continued)).not.toContain(next.id)
+    expect((await other.delete(root + '/documents/' + shared.id, { headers: { 'X-Confirm-Version': '1' } })).status()).toBe(204)
+    expect(JSON.stringify(await read(api, '?group=conversation'))).not.toContain(chat.id)
     expect((await other.delete(root + '/members/' + user.account)).status()).toBe(200)
     await expect(page.getByText('受限排班')).toHaveCount(0)
     for (const group of ['project', 'conversation', 'task']) {

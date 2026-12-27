@@ -338,7 +338,7 @@ class ProjectQuestions {
             title(id,row.question(),row.payload(),readable))).toList();
     }
 
-    private Map<Long,String> readableRepositories(String id,String account) {
+    Map<Long,String> readableRepositories(String id,String account) {
         var readable=new HashMap<Long,String>();
         for(long number:sync.associated(id,account)) {
             try {
@@ -354,9 +354,13 @@ class ProjectQuestions {
     }
 
     private String title(String id,String question,JsonNode payload,Map<Long,String> readable) {
-        if(!published(id,payload)) return "所选资料不可读";
+        return visibleHistory(id,question,payload,readable)?question:"所选资料不可读";
+    }
+
+    boolean visibleHistory(String id,String question,JsonNode payload,Map<Long,String> readable) {
+        if(!published(id,payload)) return false;
         for(var selected:payload.path("scope").path("merges"))
-            if(!readable.containsKey(selected.path("repositoryId").asLong())) return "所选资料不可读";
+            if(!readable.containsKey(selected.path("repositoryId").asLong())) return false;
         long repo=payload.path("scope").path("repositoryId").asLong(0);
         boolean visible=repo==0 || readable.containsKey(repo);
         var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
@@ -367,7 +371,7 @@ class ProjectQuestions {
             else visible &= readable.containsValue(name);
         }
         visible &= visibleNames(question,readable);
-        return visible?question:"所选资料不可读";
+        return visible;
     }
 
     private static boolean visibleNames(String question,Map<Long,String> readable) {
