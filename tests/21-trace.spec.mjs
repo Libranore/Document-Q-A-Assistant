@@ -329,3 +329,19 @@ test('首轮问题须独立审核，普通手册许可不外发无围栏代码�
     }
   } finally { provider.close(); await stop(redis) }
 })
+
+test('策略层独立检查首轮问题和历史，已审手册标记只覆盖手册', async ({}, info) => {
+  test.setTimeout(60000)
+  const { execFileSync } = await import('node:child_process')
+  const { resolve, delimiter } = await import('node:path')
+  const jar = resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar')
+  const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: info.outputDir, encoding: 'utf8', windowsHide: true })
+  const redis = startRedis(25737)
+  try {
+    info.outputPath('BOOT-INF')
+    run('jar', 'xf', jar, 'BOOT-INF/classes', 'BOOT-INF/lib')
+    const cp = ['.', 'BOOT-INF/classes', 'BOOT-INF/lib/*'].join(delimiter)
+    run('javac', '-proc:none', '-cp', cp, '-d', '.', resolve('tests/ManualPolicyExamples.java'))
+    expect(run('java', '-cp', cp, 'local.workspace.ManualPolicyExamples', '25737')).toContain('rejected 7 unreviewed payloads')
+  } finally { await stop(redis) }
+})

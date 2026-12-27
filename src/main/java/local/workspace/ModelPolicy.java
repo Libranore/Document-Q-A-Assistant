@@ -37,6 +37,7 @@ public final class ModelPolicy {
     public final String url;
     private final String key;
     private final String grants;
+    private Set<String> reviewedQuestions=Set.of();
     private final URI redis;
     private final String bucket;
     private final int limit,window,context,concurrency,spend;
@@ -57,6 +58,21 @@ public final class ModelPolicy {
         this.redis=redis.isBlank()?null:URI.create(redis);
         bucket="delivery:model:"+digest(url+"\0"+key);
     }
+    @Value("${manual.model.reviewed-questions:}")
+    private void setReviewedQuestions(String values) {
+        reviewedQuestions=values.isBlank()?Set.of():Set.copyOf(List.of(values.split(",")));
+    }
+
+    private boolean reviewedFirstTurn(JsonNode input) {
+        // Only these fields have a classification. Unknown fields need a separate review.
+        if(!input.isObject() || input.size()!=3 || !input.path("passages").isArray()) return false;
+        var history=input.path("history");
+        String question=input.path("question").textValue();
+        return history.isArray() && history.isEmpty() && question!=null && !question.isBlank()
+            && StandardCharsets.UTF_8.newEncoder().canEncode(question)
+            && reviewedQuestions.contains(digest(question));
+    }
+
     public static String digest(String text) {
         try {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));}
         catch(Exception e) {throw new IllegalStateException();}
@@ -90,11 +106,13 @@ public final class ModelPolicy {
         return authorize(space,kind,system,input,false);
     }
 
-    Lease authorize(String space,String kind,String system,JsonNode input,boolean classifiedText) {
+    Lease authorize(String space,String kind,String system,JsonNode request,boolean reviewedManuals) {
+        if(request==null) throw deny("policy");
+        JsonNode input=request.deepCopy();
         var kinds=new HashSet<>(Set.of(kind));
-        if(kind.equals("manual") && !classifiedText) kinds.add("code");
         String raw=input.toString();
         if(raw.length()>context) throw deny("context");
+        if(kind.equals("manual") && !(reviewedManuals && reviewedFirstTurn(input))) kinds.add("code");
         StringBuilder text=new StringBuilder();
         collect(input,text);
         String content=text.toString();
@@ -103,7 +121,7 @@ public final class ModelPolicy {
         if(logs) kinds.add("log");
         if(CODE.matcher(content).find()) kinds.add("code");
         int rate=price(space,kinds);
-        raw=redact(input.deepCopy()).toString();
+        raw=redact(input).toString();
         long bytes=(system+raw).getBytes(StandardCharsets.UTF_8).length;
         if(bytes>context) throw deny("context");
         long reserve=(bytes+output+256)*rate;
