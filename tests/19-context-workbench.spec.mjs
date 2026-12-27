@@ -26,6 +26,14 @@ test('按项目和版本查证，同名文档不能串入，追问保持范围�
   await post(request, a + '/documents/' + doc.id + '/versions', file(9))
   await post(request, b + '/documents', file(7))
   const scope = { repositoryId: 0, pages: [{ document: doc.id, version: 1 }] }
+  for (const text of ['CI/CD 结果如何？', 'I/O 失败怎么处理？']) {
+    const result = await post(request, a + '/questions', { question: text, scope })
+    expect(result.question).toBe(text)
+    expect(result.answer).not.toContain('9 次')
+  }
+  for (const text of ['team/frontend 的结果', '改查 CI/CD']) {
+    expect((await request.post(a + '/questions', { data: { question: text, scope } })).status()).toBe(400)
+  }
   const first = await post(request, a + '/questions', { question, scope })
   expect(first.answer).toContain('3 次')
   expect(first.answer).not.toContain('9 次')

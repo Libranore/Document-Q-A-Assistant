@@ -56,7 +56,10 @@ export function usePageContext(assistant: ProjectAssistant | undefined, project:
 
   function resolve(scope: Filters, question: string) {
     if (!assistant) return { scope }
-    const otherSource = /[#!]\d+|分支|[\w.-]+\/[\w.-]+|\.md\b|\.markdown\b/i.test(question)
+    const paths = question.match(/[\w.-]+(?:\/[\w.-]+)+/g) ?? []
+    const switching = /改查|换成|我问的是|我指的是|仓库|切换到/.test(question)
+    const otherSource = /[#!]\d+|分支|\.md\b|\.markdown\b/i.test(question) ||
+      paths.some(path => switching || sources.some(source => source.path === path) || !/^(ci\/cd|i\/o)$/i.test(path))
     if (!attached) {
       if (selected && previous.length && conflict(question, previous))
         return { error: '问题中的版本与上轮不同，请先加入对应页面或新开会话。' }
