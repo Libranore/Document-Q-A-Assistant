@@ -203,8 +203,12 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     } catch (e) {
       if (abort.signal.aborted) return
       if (conversationId) setDisconnected(true)
-      else fail(e instanceof RequestError && e.status === 409
-        ? '手册或会话状态已变化，请刷新后核对。' : '回答未完成，请从历史核实结果后再试。')
+      else if (e instanceof RequestError && e.status === 409) {
+        fail(queued && input === queued.input
+          ? '手册或会话状态已变化，排队问题未发送。'
+          : '手册或会话状态已变化，请核对版本和会话后再发送。')
+        await Promise.all([manuals.refetch(), id && history.refetch()])
+      } else fail('回答未完成，请从历史核实结果后再试。')
     } finally {
       if (!abort.signal.aborted) {
         if (conversationId) {
