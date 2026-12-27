@@ -269,7 +269,7 @@ class ProjectEvidence {
                 roots.addAll(modules);
                 readable.put(access.repository(),number);
             } catch(ResponseStatusException e) {
-                if(e.getStatusCode()==NOT_FOUND) throw e;
+                if(e.getStatusCode()==NOT_FOUND || (e.getStatusCode()==GATEWAY_TIMEOUT && QuestionTools.active())) throw e;
                 if(e.getStatusCode().is5xxServerError()) incomplete=true;
                 if(access!=null) sync.unavailable(project,account,access);
             }
@@ -284,7 +284,7 @@ class ProjectEvidence {
                         current.repository().equals(original.repository())) continue;
                     if(current!=null) incomplete=true;
                 } catch(ResponseStatusException e) {
-                    if(e.getStatusCode()==NOT_FOUND) throw e;
+                    if(e.getStatusCode()==NOT_FOUND || (e.getStatusCode()==GATEWAY_TIMEOUT && QuestionTools.active())) throw e;
                     incomplete=true;
                 }
                 readable.remove(original.repository());

@@ -148,11 +148,12 @@ class InquiryRuns {
         });
     }
 
-    List<Entry> unfinished(String project,String account) {
+    record Unfinished(String id,String question,String payload) {}
+    List<Unfinished> unfinished(String project,String account) {
         return data.db.query("""
-            select c.id,c.question from delivery_chat c join delivery_inquiry r on r.chat=c.id
+            select c.id,c.question,c.payload from delivery_chat c join delivery_inquiry r on r.chat=c.id
             where c.project=? and c.account=? and r.status not in ('complete','stopped') order by c.id
-            """,(r,i)->new Entry(r.getString(1),r.getString(2)),project,account);
+            """,(r,i)->new Unfinished(r.getString(1),r.getString(2),r.getString(3)),project,account);
     }
     private long now() {
         return data.db.queryForObject("select current_timestamp",java.sql.Timestamp.class).getTime();
