@@ -70,6 +70,7 @@ test('按上海日界、准确时刻和首条命中规则判定 P0–P3',async({
 });
 test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提交开新周期',async({request:api,page})=>{
   const account=(await register(api)).account;
+  test.setTimeout(90000);
   const {id}=await post(api,'/api/projects',{name:'发布核对'});
   const root='/api/projects/'+id,repo='delivery/duty-'+randomUUID().replaceAll('-','');
   await post(api,root+'/repository',{repository:repo});
@@ -83,6 +84,14 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   const rows=async()=> (await (await api.get(path)).json()).items;
   expect((await rows()).find(i=>i.role==='confirm')).toMatchObject({priority:'P0',cycle:1});
   expect((await rows()).find(i=>i.role==='evidence')).toMatchObject({unassigned:true,closed:false});
+  const toggle=async(mode,hide)=>expect((await api.fetch('http://127.0.0.1:18173/'+mode,{
+    method:hide?'POST':'DELETE',params:{token:'full-'+repo}})).ok()).toBeTruthy();
+  await toggle('hide-mr',true);
+  const hidden=(await rows()).find(i=>i.role==='confirm');
+  expect(hidden).toMatchObject({priority:'P2',cycle:0,pending:false});
+  expect(hidden.status).toContain('未知');
+  expect(hidden.reason).not.toMatch(/失败|冲突/);
+  await toggle('hide-mr',false);
   await post(api,path+'/'+id+'/'+task.id,{version:0,term:0,assignee:account});
   const tester=await register(page.request);
   await post(api,root+'/members',{account:tester.account});
@@ -104,12 +113,27 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   await api.get(url);
   expect(await assigned()).toMatchObject([{cycle:1,closed:true,due:'2025-02-03'}]);
   expect((await rows()).some(i=>i.role==='evidence')).toBe(false);
+  const stale=(await rows()).find(i=>!i.closed && i.role==='confirm').plan;
   await stage('new');
   await api.get(url);
+  const staleWrite=await api.post(path+'/'+id+'/'+task.id,{data:{...stale,due:'2030-01-01',assignee:tester.account}});
+  expect(staleWrite.status()).toBe(409);
   const latest=await assigned();
   expect(JSON.stringify(latest)).not.toMatch(/delivery\/duty|证据冲突|测试失败|已核实补齐/);
   expect(latest).toMatchObject([{cycle:1,closed:true,due:'2025-02-03'}]);
   expect((await rows()).filter(i=>i.role==='evidence')).toMatchObject([{cycle:2,closed:false,due:'2027-05-01'}]);
+  const confirmations=async()=> (await rows()).filter(i=>i.role==='confirm').map(i=>i.cycle).sort();
+  expect(await confirmations()).toEqual([1,2]);
+  await toggle('hide-mr',true);
+  expect((await api.get(url)).ok()).toBeTruthy();
+  expect(await confirmations()).toEqual([0]);
+  await toggle('hide-mr',false);
+  expect(await confirmations()).toEqual([0]);
+  expect((await api.get(url)).ok()).toBeTruthy();
+  expect(await confirmations()).toEqual([1,2]);
+  await toggle('offline',true);
+  expect(await confirmations()).toEqual([0]);
+  await toggle('offline',false);
 });
 test('其他成员补录同一提交的新修订使原待确认失效',async({request:api,page})=>{
   await register(api);

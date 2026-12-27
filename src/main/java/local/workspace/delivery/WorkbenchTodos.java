@@ -15,9 +15,11 @@ class WorkbenchTodos {
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
     private final RepositorySync sync;
+    private final DeliveryTasks reports;
     private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
 
-    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync) {
+    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,DeliveryTasks reports) {
+        this.reports=reports;
         this.data=data;
         this.projects=projects;
         this.sync=sync;
@@ -81,6 +83,19 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
+        var checked=new HashMap<String,Set<String>>();
+        var candidates=data.db.queryForList("""
+            select distinct t.project,t.id from delivery_task t join delivery_member m on m.project=t.project
+            join delivery_duty_cycle c on c.task=t.id where m.accepted=true and m.account=?
+              and c.checked_by=? and c.access_key<>'' and (?='' or t.project=?)
+            """,account,account,Objects.toString(project,""),Objects.toString(project,""));
+        for(var row:candidates) {
+            String task=(String)row.get("id");
+            var stamps=new HashSet<String>();
+            for(var snapshot:reports.visibleChecks((String)row.get("project"),task,account))
+                stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot));
+            checked.put(task,stamps);
+        }
         var access=DutyCycles.authorized(data,sync,account);
         var items=new ArrayList<Item>();
         data.db.query("""
@@ -88,7 +103,7 @@ class WorkbenchTodos {
               d.assignee,d.due_at,coalesce(d.plan_version,0),c.cycle,c.checked_by,c.access_key,c.action,c.evidence_needed,
               c.resolved,c.checked_at,c.owner_account,c.assignee,c.due_at,
               max(c.cycle) over(partition by t.id),o.account is null,a.account is null,
-              (select e.occurred from delivery_task_event e where e.task=t.id order by seq desc limit 1),c.source_ids
+              (select e.occurred from delivery_task_event e where e.task=t.id order by seq desc limit 1),c.source_ids,c.fingerprint
             from delivery_task t join delivery_project p on p.id=t.project
             join delivery_member m on m.project=t.project and m.accepted=true and m.account=?
             left join delivery_duty d on d.task=t.id left join delivery_duty_cycle c on c.task=t.id
@@ -99,7 +114,9 @@ class WorkbenchTodos {
                 String space=r.getString(1),task=r.getString(2);
                 boolean admin=account.equals(r.getString(3));
                 boolean past=r.getInt(11)<r.getInt(21);
-                boolean visible=account.equals(r.getString(12)) && r.getString(13).equals(DutyCycles.access(access.get(space),r.getString(25)));
+                boolean visible=account.equals(r.getString(12))
+                    && checked.getOrDefault(task,Set.of()).contains(r.getString(17)+"/"+r.getString(26))
+                    && r.getString(13).equals(DutyCycles.access(access.get(space),r.getString(25)));
                 // Assigned duties have a local lifecycle. Never derive an assignee's evidence verdict from it.
                 boolean terminal=r.getBoolean(6) || r.getBoolean(7);
                 boolean closed=past || terminal;

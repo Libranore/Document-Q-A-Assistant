@@ -302,8 +302,11 @@ class DeliveryTasks {
         return blockers;
     }
     private Task task(String project,String id) {
+        return task(project,id,true);
+    }
+    private Task task(String project,String id,boolean forUpdate) {
         // An event-driven review can hold this row longer than H2's default two seconds.
-        String lock=data.postgres?"for update":"for update wait 15";
+        String lock=!forUpdate?"":data.postgres?"for update":"for update wait 15";
         return data.db.query("select * from delivery_task where project=? and id=? "+lock,(r,i)->
             new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
                 r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha"),r.getString("cancellation_reason"),
@@ -571,7 +574,23 @@ class DeliveryTasks {
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected) {
-        var access=sync.access(project,account,task.issueRepositoryId);
+        return readableReport(project,task,account,membership,refresh,selected,sync.access(project,account,task.issueRepositoryId));
+    }
+    // Re-project stored reports with the reader's current source access. No investigation or formal read.
+    List<Snapshot> visibleChecks(String project,String id,String account) {
+        try {
+            var membership=projects.require(project,account);
+            var task=task(project,id,false);
+            var source=sync.verified(project,account,task.issueRepositoryId);
+            if(source==null || !source.healthy()) return List.of();
+            var view=readableReport(project,task,account,membership,false,null,source);
+            return view.target()==null?List.of():view.snapshots().stream().filter(Snapshot::fullyVisible).toList();
+        } catch(ResponseStatusException inaccessible) {
+            return List.of();
+        }
+    }
+    private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,
+                                boolean refresh,String selected,RepositorySync.Access access) {
         var t=access==null?task.target:task.target.at(access.repository());
         var reader=new Reader(project,account,access,task.target.repository());
         var issue=reader.read(issuePath(t));

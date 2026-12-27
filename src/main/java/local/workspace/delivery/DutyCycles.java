@@ -54,18 +54,36 @@ final class DutyCycles {
             data.db.update("update delivery_duty_cycle set access_key='' where task=? and checked_by=?",view.id(),view.owner());
             return;
         }
-        String fingerprint=EvidenceSearch.digest(sync.encode(report.versions().isEmpty()
-            ? report.sha() : new TreeSet<>(report.versions().stream().map(Object::toString).toList())));
+        // A restored login alone cannot revive a verdict. Match the exact re-projected snapshot.
+        for(var original:view.snapshots()) if(original.fullyVisible() && original!=report) {
+            data.db.update("""
+                update delivery_duty_cycle set access_key=? where task=? and checked_by=? and checked_at=?
+                and source_ids=? and fingerprint=? and access_key='' and
+                cycle<(select max(cycle) from delivery_duty_cycle where task=?)
+                """,access,view.id(),view.owner(),original.at(),ids,fingerprint(sync,original),view.id());
+        }
+        String fingerprint=fingerprint(sync,report);
         boolean conflict=report.items().stream().anyMatch(row->row.test().equals("结果矛盾"));
         boolean failure=report.items().stream().anyMatch(row->row.test().equals("失败"));
         boolean missing=report.items().isEmpty() || report.items().stream().anyMatch(row->!row.test().equals("通过"));
         String action=conflict?"conflict":failure?"failure":report.verified()?"confirm":"blocked";
+        recordCycle(data,view,report,ids,access,fingerprint,missing,action);
+    }
+    static String fingerprint(RepositorySync sync,Snapshot report) {
+        return EvidenceSearch.digest(sync.encode(report.versions().isEmpty()
+            ? report.sha() : new TreeSet<>(report.versions().stream().map(Object::toString).toList())));
+    }
+    private static void recordCycle(DeliveryDatabase data,View view,Snapshot report,String ids,String access,
+                                    String fingerprint,boolean missing,String action) {
         var db=data.db;
         record Last(int cycle,String key,boolean needed,boolean resolved) {}
         var last=db.query("""
             select cycle,fingerprint,evidence_needed,resolved from delivery_duty_cycle where task=? order by cycle desc limit 1
             """,(r,i)->new Last(r.getInt(1),r.getString(2),r.getBoolean(3),r.getBoolean(4)),view.id()).stream().findFirst().orElse(null);
         if(last==null || !last.key.equals(fingerprint) || (last.needed && last.resolved && missing)) {
+            // Under the task lock, retire every form opened for the previous cycle.
+            if(last!=null) db.update("insert into delivery_duty(task) values(?) on conflict do nothing",view.id());
+            db.update("update delivery_duty set plan_version=plan_version+1 where task=?",view.id());
             db.update("""
                 insert into delivery_duty_cycle(task,cycle,fingerprint,checked_by,owner_account,assignee,due_at,
                     action,evidence_needed,resolved,checked_at,access_key,source_ids)
