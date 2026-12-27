@@ -12,14 +12,63 @@ import static org.springframework.http.HttpStatus.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectEvidence {
-    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path) {
+    record Page(UUID document,int version) {}
+    record Merge(long repositoryId,int mr,String sha) {}
+    record Material(UUID document,Integer version,Long repositoryId,Integer mr,String sha) {}
+    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path,List<Page> pages,
+                 String mode,List<Merge> merges,List<Material> references) {
+        Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path,List<Page> pages) {
+            this(branch,mr,issue,business,repositoryId,path,pages,null,List.of(),null);
+        }
+        boolean strict() { return "strict".equals(mode); }
+        boolean selected(Reference ref) {
+            if(ref.kind()==SourceKind.SHARED)
+                return pages.stream().anyMatch(p->p.document().toString().equals(ref.blob()) && p.version()==ref.sourceNumber());
+            return merges.stream().anyMatch(m->Objects.equals(m.repositoryId(),ref.repositoryId()) &&
+                m.mr()==ref.mr() && m.sha().equals(ref.sha()));
+        }
+        Scope {
+            if(pages==null) pages=List.of();
+            if(merges==null) merges=List.of();
+            if(references!=null) {
+                if(mode==null || references.isEmpty() || references.size()>16 || !pages.isEmpty() || !merges.isEmpty())
+                    throw new ResponseStatusException(BAD_REQUEST,"选材为空或参数冲突");
+                pages=new ArrayList<>();
+                merges=new ArrayList<>();
+                for(var ref:references) {
+                    if(ref!=null && ref.document()!=null && ref.version()!=null && ref.repositoryId()==null && ref.mr()==null && ref.sha()==null)
+                        pages.add(new Page(ref.document(),ref.version()));
+                    else if(ref!=null && ref.repositoryId()!=null && ref.mr()!=null && ref.sha()!=null && ref.document()==null && ref.version()==null)
+                        merges.add(new Merge(ref.repositoryId(),ref.mr(),ref.sha()));
+                    else throw new ResponseStatusException(BAD_REQUEST,"资料标识或版本无效");
+                }
+                references=null;
+            }
+            if(mode!=null && !Set.of("strict","prefer").contains(mode)
+                    || mode==null && !merges.isEmpty()
+                    || mode!=null && (pages.isEmpty() && merges.isEmpty() || repositoryId!=null ||
+                        path!=null || mr!=null || issue!=null || branch!=null && !branch.isBlank() || business!=null && !business.isBlank())
+                    || merges.size()>8 || merges.stream().anyMatch(m->m==null || m.mr()<1 || m.repositoryId()<1 ||
+                        m.sha()==null || !m.sha().matches("[a-f0-9]{40}|[a-f0-9]{64}")))
+                throw new ResponseStatusException(BAD_REQUEST,"请核对所选资料、版本和限制模式");
+            merges=List.copyOf(new LinkedHashSet<>(merges));
+            if(pages.size()>(mode==null?2:8) || pages.stream().anyMatch(p->p==null || p.document()==null || p.version()<1))
+                throw new ResponseStatusException(BAD_REQUEST);
+            pages=List.copyOf(new LinkedHashSet<>(pages));
+        }
+        Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path) {
+            this(branch,mr,issue,business,repositoryId,path,List.of());
+        }
         Scope(String branch,Integer mr,Integer issue,String business) {this(branch,mr,issue,business,null,null);}
         Scope in(long id) {return new Scope(branch,mr,issue,business,id,path);}
         static final Scope ALL=new Scope("",null,null,"");
         String label() {
             var parts=new ArrayList<String>();
+            if(mode!=null) parts.add(strict()?"仅使用所选资料":"优先使用所选资料");
+            for(var m:merges) parts.add("仓库 "+m.repositoryId()+" !"+m.mr()+" · "+m.sha().substring(0,8));
             if(branch!=null && !branch.isBlank()) parts.add("分支 "+branch);
             if(path!=null) parts.add(path);
+            for(var page:pages) parts.add("项目文档 V"+page.version());
             if(mr!=null) parts.add("MR !"+mr);
             if(issue!=null) parts.add("票据 #"+issue);
             if(business!=null && !business.isBlank()) parts.add("小业务 "+business);
@@ -80,7 +129,72 @@ class ProjectEvidence {
             return new Selection(values.contains("local"),numbers);
         }
     }
+    private void recheck(String project,String account,String generation,Map<Long,RepositorySync.Access> checked) {
+        for(var entry:checked.entrySet()) {
+            var access=sync.verified(project,account,entry.getKey());
+            var original=entry.getValue();
+            if(access==null || !access.healthy() || !access.repository().equals(original.repository()) ||
+                !access.token().equals(original.token()) || !access.generation().equals(original.generation()))
+                throw new ResponseStatusException(NOT_FOUND);
+        }
+        projects.require(project,account);
+        if(!checked.isEmpty() && (!sync.repositories(project).containsAll(checked.keySet()) ||
+            generation==null || !generation.equals(connectionGeneration(project,account))))
+            throw new ResponseStatusException(NOT_FOUND);
+    }
+
+    List<Merge> materials(String project,String account) {
+        projects.require(project,account);
+        var choices=new LinkedHashSet<Merge>();
+        var generation=connectionGeneration(project,account);
+        var checked=new HashMap<Long,RepositorySync.Access>();
+        for(long id:sync.repositories(project)) {
+            var access=sync.verified(project,account,id);
+            if(access==null || !access.healthy()) continue;
+            checked.put(id,access);
+            var options=new LinkedHashSet<Merge>();
+            for(var v:sync.history(project,account,access).versions())
+                options.add(new Merge(id,v.mr(),v.sha()));
+            for(var m:options) if(!history.documents(project,account,Instant.now(),null,access,false,m).isEmpty())
+                choices.add(m);
+        }
+        recheck(project,account,generation,checked);
+        return List.copyOf(choices);
+    }
+
     Sources questionSources(String project,String account,Instant at,Scope scope) {
+        if(scope!=null && (scope.mode()!=null || !scope.pages().isEmpty())) {
+            projects.require(project,account);
+            var docs=new ArrayList<Document>();
+            for(var page:scope.pages()) {
+                var ref=Reference.manual(SourceKind.SHARED,page.document().toString(),page.version(),"",null);
+                var versions=library.readable(project,at,ref);
+                if(versions.size()!=1) throw new ResponseStatusException(NOT_FOUND);
+                docs.add(versions.get(0));
+            }
+            var repos=new LinkedHashMap<String,Long>();
+            var generation=connectionGeneration(project,account);
+            var checked=new HashMap<Long,RepositorySync.Access>();
+            for(var m:scope.merges()) {
+                var access=sync.verified(project,account,m.repositoryId());
+                if(access==null || !access.healthy()) throw new ResponseStatusException(NOT_FOUND);
+                var versions=history.documents(project,account,at,null,access,false,m);
+                var verified=sync.verified(project,account,m.repositoryId());
+                if(versions.isEmpty() || verified==null || !verified.healthy() || !verified.token().equals(access.token()))
+                    throw new ResponseStatusException(NOT_FOUND);
+                checked.put(m.repositoryId(),access);
+                repos.put(access.repository(),m.repositoryId());
+                docs.addAll(versions);
+            }
+            if("prefer".equals(scope.mode())) {
+                var extra=sources(project,account,at,null,Selection.ALL,ReadMode.HISTORICAL);
+                recheck(project,account,generation,checked);
+                for(var doc:extra.documents()) if(!scope.selected(doc.ref())) docs.add(doc);
+                return new Sources(docs,extra.online(),extra.roots(),extra.repositories(),extra.partial());
+            }
+            recheck(project,account,generation,checked);
+            return new Sources(docs,false,List.of(),repos,false);
+        }
         if(scope==null || scope.repositoryId==null) return sources(project,account,at,null,Selection.ALL);
         if(scope.repositoryId==0) return sources(project,account,at,null,new Selection(true,Set.of()));
         return sources(project,account,at,null,new Selection(false,Set.of(scope.repositoryId)));

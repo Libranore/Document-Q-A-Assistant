@@ -1,0 +1,37 @@
+# 个人简报异步生成
+
+个人首页的「刷新解读」提交申请。普通概览、预取、「刷新动态」与查看回执只访问结构化事实。这里只覆盖 Ticket 28 的本人手动刷新。项目简报、定时更新、追问和任务中心由后续任务处理。
+
+## 接口和授权
+
+1. 登录后读取 `GET /api/workbench/activity?window=today`。窗口支持 `today` 与 `week`，使用上海自然日。取回的 `factsRevision` 与 `accessRevision` 绑定本人可见的本地职责、变化和成员身份。
+2. 将 `window`、`factsRevision`、`accessRevision` 作为 JSON 发送至 `POST /api/workbench/briefs/refresh`。新申请和原在途申请都返回 202 与 `jobId`。同版本已完成返回 200。事实或范围与页面不符时返回 409，先刷新动态。工作台同时发送 `X-Session-Generation`。
+3. 用 `GET /api/workbench/briefs/{jobId}` 取状态。其他账号查询返回 404。只有 `complete` 带 `result` 和 `analyzedAt`。目标代次、日期、成员身份、授权版本、事实或模型策略已变化时显示 `stale`，不返回旧文。解读只解释当前未结职责数和本窗口变化总数，不判断部署、审批或交付。
+
+## 配置
+
+多人模式启动时，Flyway V6 增加 `brief_target`、`brief_job`、`brief_outbox` 和 `brief_received`。沿用交付数据库连接池和 Spring 事务。Java 客户端及隔离验收的 Broker 均为 Apache RocketMQ 5.5.0，使用 NameServer 和 Remoting 协议。
+
+| 配置 | 用途 |
+| --- | --- |
+| `BRIEF_NAMESRV` | NameServer 的主机与端口。空值关闭投递、消费和执行线程，申请仍可落库，配置后重启补投 |
+| `BRIEF_TOPIC` | 默认 `WorkbenchBrief`。预建普通消息主题，允许标签 `BriefRequested` |
+| `BRIEF_GROUP` | 默认 `WorkbenchBriefActivation`。同一业务库实例共享消费组，不同环境分离主题和组 |
+| `DELIVERY_REDIS_URL` | 复用本地问答额度控制。额度未知不会调用模型 |
+| `MANUAL_MODEL_URL`、`MANUAL_MODEL_NAME`、`MANUAL_MODEL_KEY` | 使用已获许可的模型路由，密钥只从运行环境读取 |
+| `MANUAL_MODEL_GRANTS` | 另加对应 URL、模型、`personal`、`brief` 与已确认价格的五段规则。手册和项目问答许可不涵盖简报 |
+
+现阶段只验证回环隔离服务。正式环境的网络隔离、认证、传输加密、生产端确认与副本持久化策略须另行核对。严禁将隔离测试服务暴露给公网。
+
+## 排查与回退
+
+- `pending` 为待派发，`delayed` 表示未配置、已出现发送尝试或较长时间未完成交接。按事件 ID 和 Trace 查询发送次数、重试时间与租约。投递器每批至多 4 条，逐条领取 10 秒租约，失败退避到最多 30 秒。发送成功与标记间崩溃可能重发。
+- 消费组和事件 ID 联合唯一。消费端校验本库事件并在短事务内去重与激活，提交后才确认。暂时故障最多重投 5 次，超限查对应消费组死信。不要通过删去重记录、直接改成可执行或清空队列解决故障。
+- `ready` 为已激活。独立单线程执行器领取已激活作业和已到期的额度等待作业。模型请求在事务和消费回调之外。额度不足显示 `waiting`，最多领取 5 次。单次租约 60 秒，模型超时配置上限 40 秒。对已发请求结果不明或运行租约失效的作业保守标为失败，不自动再次计费。用户重新申请会创建新代次。
+- `jobId` 同时是 Trace 标识。用受保护的 `/api/diagnostics/turns/{jobId}` 查看模型调用、用量、可能计费和失败类别。回退前停新申请与投递，盘点待发、已发未激活、已激活、运行中及死信。保留 V6 表和消息。旧包只读原有事实，恢复兼容版本后先核对各阶段再放开申请。
+
+## 隔离验收
+
+在已有项目验证环境中准备已校验的 Apache RocketMQ 5.5.0 二进制发行包。设置 `BRIEF_ROCKETMQ_HOME` 指向含 `lib` 的解压目录。运行 `mvn package`，再运行 `npx playwright test tests/28-brief.spec.mjs`。测试使用 18528–18535 范围的回环端口、临时 H2 文件、隔离 Redis 和动态回环端口上的合成模型替身。未设置发行包路径时显式跳过真实队列用例。
+
+测试在更新目标行时注入失败，检查业务、待发和消费表共同回滚。真实队列用例先离线受理，再启动单节点 NameServer 和 Broker，检查补投、消息字段、重投确认、本人缓存命中、模型调用次数及范围变化后的撤下。测试单节点启动时禁用复制监听，启动后使用本地提交偏移，不能据此认定生产副本、主从切换或跨机容量达标。

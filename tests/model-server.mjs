@@ -1,10 +1,12 @@
 import { createServer } from 'node:http';
 
+let selectedCalls = 0
 const retryDelivery=new Set();
 const historyOutages = new Set();
 const heldQuestions = new Map();
 let releaseVersionAnswer;
 createServer(async (request, response) => {
+  if (request.url === '/selection-count') return response.end(String(selectedCalls))
   if (request.url === '/health') return response.end('OK');
   if (request.method==='PUT' && request.url.startsWith('/retry-delivery/')) {
     retryDelivery.add(decodeURIComponent(request.url.slice('/retry-delivery/'.length)));
@@ -17,6 +19,7 @@ createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
+  if (body.includes('限定范围验收')) selectedCalls++
   if (request.url === '/hold-history') {
     if(request.method==='PUT') heldQuestions.set(payload.question,[]);
     else {
@@ -109,6 +112,8 @@ createServer(async (request, response) => {
   for (let i=0; i<items.length; i++) {
     const line = JSON.stringify(items[i]) + '\n';
     delta(line.slice(0,7)); delta(line.slice(7));
+    if (i === 0 && heldQuestions.has(input.question))
+      await new Promise(resolve => heldQuestions.get(input.question).push(resolve))
     if (i === 0 && input.question.includes('等待版本整理')) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 30000);

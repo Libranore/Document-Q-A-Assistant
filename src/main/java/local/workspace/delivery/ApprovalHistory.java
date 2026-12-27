@@ -76,10 +76,15 @@ class ApprovalHistory {
         return documents(id,account,cutoff,path,access,false);
     }
     List<Document> documents(String id,String account,Instant cutoff,String path,Access access,boolean currentReview) {
-        var stored=sync.history(id,account,access);
-        var candidates=stored.versions().stream().filter(v->!v.at().isAfter(cutoff) && (path==null || v.path().equals(path))).toList();
+        return documents(id,account,cutoff,path,access,currentReview,null);
+    }
+    List<Document> documents(String id,String account,Instant cutoff,String path,Access access,boolean currentReview,
+                             ProjectEvidence.Merge selected) {
+        var stored=selected==null?sync.history(id,account,access):sync.material(id,account,access,selected);
+        var candidates=stored.versions().stream().filter(v->selected==null ||
+            v.mr()==selected.mr() && v.sha().equals(selected.sha())).filter(v->!v.at().isAfter(cutoff) && (path==null || v.path().equals(path))).toList();
         var events=new ArrayList<>(stored.reviews());
-        events.addAll(sync.hooks(id,access));
+        events.addAll(selected==null?sync.hooks(id,access):sync.materialHooks(id,access,selected));
         var result=new ArrayList<Document>();
         var mrAccess=new HashMap<Integer,JsonNode>();
         var readableIssues=new HashMap<Integer,JsonNode>();
@@ -120,11 +125,11 @@ class ApprovalHistory {
                 readable.add(event);
             }
             readable.sort(Comparator.comparing(Review::at));
-            var ref=new Reference(access.repository(),access.referenceId(),v.mr(),v.sha(),v.path(),v.blob(),v.at());
+            var ref=new Reference(access.repository(),selected==null?access.referenceId():Long.valueOf(selected.repositoryId()),v.mr(),v.sha(),v.path(),v.blob(),v.at());
             String base=sync.git.host+"/"+access.repository()+"/-/"; String encoded=Arrays.stream(v.path().split("/")).map(GitLab::encode).collect(java.util.stream.Collectors.joining("/"));
             result.add(new Document(ref,GitLab.original(file),readable,base+"blob/"+v.sha()+"/"+encoded,base+"merge_requests/"+v.mr(),
                 new Context(merge.path("source_branch").asText(),merge.path("target_branch").asText(),
-                    issueLinks.computeIfAbsent(v.mr(),key->linkedIssues(access,mr,readableIssues)),
+                    selected!=null?List.of():issueLinks.computeIfAbsent(v.mr(),key->linkedIssues(access,mr,readableIssues)),
                     v.modules()==null?List.of():v.modules())));
         }
         result.sort(Comparator.comparing(d->d.ref.at));
