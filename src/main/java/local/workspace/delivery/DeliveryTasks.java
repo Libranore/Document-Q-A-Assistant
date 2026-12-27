@@ -765,7 +765,7 @@ class DeliveryTasks {
                 current=investigation.investigate(project,account,t,access,issue,merge,selected,prev);
                 data.db.update("update delivery_task set observed_head=?,target_sha=? where id=?",head,current.sha(),task.id);
             } else {
-                current=investigation.refreshTests(t,access.token(),issue,prev);
+                current=investigation.refreshTests(project,account,t,access.token(),issue,prev);
             }
             if(!current.equals(prev)) {
                 var entry=new Stored(stored.size()+1,Instant.now().toString(),current);

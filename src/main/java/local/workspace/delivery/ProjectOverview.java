@@ -42,16 +42,21 @@ class ProjectOverview {
 
     private Access access(String account) {
         var joined=new TreeMap<String,String>();
+        var memberships=new TreeMap<String,String>();
         data.db.query("""
-            select p.id,p.name from delivery_project p join delivery_member m on m.project=p.id
+            select p.id,p.name,v.revision from delivery_project p join delivery_member m on m.project=p.id
+            left join delivery_membership_revision v on v.project=p.id and v.account=m.account
             where m.account=? and m.accepted=true
-            """,r->{joined.put(r.getString(1),r.getString(2));},account);
+            """,r->{
+                joined.put(r.getString(1),r.getString(2));
+                memberships.put(r.getString(1),r.getString(3));
+            },account);
         var connections=data.db.query("""
             select c.project,c.generation,c.paused from delivery_connection c
             join delivery_member m on m.project=c.project and m.account=c.account and m.accepted=true
             where c.account=? order by c.project
             """,(r,i)->Arrays.asList(r.getString(1),r.getString(2),r.getBoolean(3)),account);
-        return new Access(joined,EvidenceSearch.digest(sync.encode(List.of(account,joined,connections,
+        return new Access(joined,EvidenceSearch.digest(sync.encode(List.of(account,joined,memberships,connections,
             sync.personal.readVersion(account)))));
     }
 
@@ -68,23 +73,47 @@ class ProjectOverview {
         String space=project==null?"personal":project;
         if(project!=null) projects.require(project,account);
         Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
-        Instant since=now.atZone(ZONE).toLocalDate().minusDays(window==Window.today?0:6).atStartOfDay(ZONE).toInstant();
         var previous=data.db.query("""
             select seen_at from workbench_visit where account=? and space_id=? and period=?
             """,(r,i)->r.getTimestamp(1).toInstant(),account,space,window.name()).stream().findFirst().orElse(null);
-        var groups=new EnumMap<Section,List<Entry>>(Section.class);
-        for(var group:Section.values()) groups.put(group,new ArrayList<>());
         var scope=project==null?access(account):null;
-        if(scope!=null) {
-            personalDuties(groups,account,now,request,scope);
-            assignments(groups.get(Section.changes),account,since,now);
-        }
-        collectEvents(project,account,since,now,groups);
+        var groups=collect(project,account,window,now,scope);
         var result=paginate(request,account,space,window,section,cursor,previous,now,groups,scope);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);
         if(scope==null) projects.require(project,account);
         else if(!scope.equals(access(account))) throw new ResponseStatusException(CONFLICT);
         return result;
+    }
+
+    // The worker builds the same local projection without a session, receipt or remote reads.
+    record Facts(String factsRevision,String accessRevision,int open,int changes,Set<String> projects) {}
+    Facts personalFacts(String account,Window window) {
+        var scope=access(account);
+        var now=Instant.now();
+        var groups=collect(null,account,window,now,scope);
+        if(!scope.equals(access(account))) throw new ResponseStatusException(CONFLICT);
+        return new Facts(revision(account,"personal",window,now,groups),scope.revision,
+            groups.get(Section.open).size(),groups.get(Section.changes).size(),Set.copyOf(scope.joined.keySet()));
+    }
+
+    private String revision(String account,String space,Window window,Instant now,Map<Section,List<Entry>> groups) {
+        return EvidenceSearch.digest(sync.encode(List.of(account,space,window,now.atZone(ZONE).toLocalDate(),groups)));
+    }
+
+    private Map<Section,List<Entry>> collect(String project,String account,Window window,Instant now,Access scope) {
+        Instant since=now.atZone(ZONE).toLocalDate().minusDays(window==Window.today?0:6).atStartOfDay(ZONE).toInstant();
+        var groups=new EnumMap<Section,List<Entry>>(Section.class);
+        for(var group:Section.values()) groups.put(group,new ArrayList<>());
+        if(scope!=null) {
+            personalDuties(groups,account,now,scope);
+            assignments(groups.get(Section.changes),account,since,now);
+        }
+        collectEvents(project,account,since,now,groups);
+        var byTime=Comparator.comparing(Entry::at,Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(Entry::key);
+        groups.forEach((group,rows)->{
+            if(scope==null || group==Section.changes) rows.sort(byTime);
+        });
+        return groups;
     }
 
     private void assignments(List<Entry> changes,String account,Instant since,Instant now) {
@@ -157,12 +186,10 @@ class ProjectOverview {
         var counts=new EnumMap<Section,Integer>(Section.class);
         var highlights=new EnumMap<Section,List<Entry>>(Section.class);
         groups.forEach((group,rows)->{
-            var byTime=Comparator.comparing(Entry::at,Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(Entry::key);
-            if(scope==null || group==Section.changes) rows.sort(byTime);
             counts.put(group,rows.size());
             highlights.put(group,rows.stream().limit(3).toList());
         });
-        String revision=EvidenceSearch.digest(sync.encode(List.of(account,space,window,groups)));
+        String revision=revision(account,space,window,now,groups);
         // Personal summary pages show the actual changes since the last display.
         // Metric details still cover the entire calendar window.
         boolean brief=scope!=null && section==null;
@@ -188,12 +215,11 @@ class ProjectOverview {
             end<rows.size()?page(binding,end):null,receipt,brief?scope.joined:null,accessRevision);
     }
 
-    private void personalDuties(Map<Section,List<Entry>> groups,String account,Instant now,HttpServletRequest request,
-                                Access scope) {
+    private void personalDuties(Map<Section,List<Entry>> groups,String account,Instant now,Access scope) {
         var names=scope.joined;
         // Only deadlines can be ordered without rechecking evidence. Keep one row per task.
         var tasks=new LinkedHashMap<String,Entry>();
-        todos.visibleDuties(account,null,now,request,WorkbenchTodos.Projection.LOCAL_BRIEF).stream().filter(item->!item.closed())
+        todos.visibleDuties(account,null,now,WorkbenchTodos.Projection.LOCAL_BRIEF).stream().filter(item->!item.closed())
             .sorted(Comparator.comparing(WorkbenchTodos.Item::deadline,Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(WorkbenchTodos.Item::key))
             .forEach(item->{
