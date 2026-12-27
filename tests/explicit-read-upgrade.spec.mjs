@@ -129,7 +129,8 @@ test('同步失败列归 Flyway 管理，空库与旧库重启保留失败状态
     }
     await boot(request);
     await boot(request);
-    expect(sql(`select count(*) from "delivery_flyway_history" where "version"='10' and "success"`)).toMatch(/\n1\r?\n/);
+    if(process.env.SYNC_UPGRADE_NEXT_JAR) await boot(request,{MANUAL_TEST_JAR:resolve(process.env.SYNC_UPGRADE_NEXT_JAR)});
+    expect(sql(`select count(*) from "delivery_flyway_history" where "script"='R__repository_sync_failure.sql' and "success"`)).toMatch(/\n1\r?\n/);
     if(kind!=='empty') expect(sql('select sync_failed from delivery_repository_sync where project=\'p\''))
       .toMatch(kind==='failed'?/\nTRUE\r?\n/i:/\nFALSE\r?\n/i);
   }
