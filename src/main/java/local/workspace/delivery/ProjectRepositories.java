@@ -1,6 +1,12 @@
 package local.workspace.delivery;
 
 import local.workspace.delivery.GitLab.Repository;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import java.io.IOException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -15,7 +21,17 @@ import static org.springframework.http.HttpStatus.*;
 class ProjectRepositories {
     record Listing(List<?> repositories,boolean partial) {}
     record Source(long id,String path,String url,boolean connected,String lastSuccess) {}
-    record Selection(List<Long> repositoryIds) {}
+    static final class RepositoryId extends JsonDeserializer<Long> {
+        @Override public Long deserialize(JsonParser input,DeserializationContext context) throws IOException {
+            if((input.hasToken(JsonToken.VALUE_NUMBER_INT) || input.hasToken(JsonToken.VALUE_STRING))
+                    && input.getText().matches("[1-9][0-9]{0,18}")) {
+                try { return Long.valueOf(input.getText()); }
+                catch(NumberFormatException overflow) { /* outside the supported id range */ }
+            }
+            return context.reportInputMismatch(Long.class,"Expected positive integer repository ID");
+        }
+    }
+    record Selection(@JsonDeserialize(contentUsing=RepositoryId.class) List<Long> repositoryIds) {}
     record Link(String repository) {}
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
@@ -43,7 +59,7 @@ class ProjectRepositories {
     record Choice(String id,String path) {}
     record Coverage(String instance,String revision,boolean authorized,boolean legacy,boolean paused,
                     boolean partial,List<Position> repositories,List<Choice> choices) {}
-    record Change(String instance,String revision,List<Long> repositoryIds) {}
+    record Change(String instance,String revision,@JsonDeserialize(contentUsing=RepositoryId.class) List<Long> repositoryIds) {}
 
     @GetMapping("/repository-coverage")
     Coverage coverage(@PathVariable String id,HttpServletRequest request) {
@@ -60,6 +76,7 @@ class ProjectRepositories {
         var state=sync.status(id,account);
         boolean authorized=state.gitlab()!=null && !state.expired();
         var verified=new HashMap<Long,String>();
+        boolean unknown=false;
         if(!state.paused() && (authorized || state.legacyConnection())) {
             for(long number:sync.repositories(id)) {
                 try {
@@ -67,6 +84,7 @@ class ProjectRepositories {
                     if(source!=null) verified.put(number,source.repository());
                 } catch(ResponseStatusException e) {
                     if(!e.getStatusCode().is5xxServerError()) throw e;
+                    unknown=true;
                     // No name or timestamp when even the current permission cannot be checked.
                 }
             }
@@ -89,7 +107,7 @@ class ProjectRepositories {
             .filter(row->row.path().equals(verified.get(Long.valueOf(row.id())))).toList();
         if(choosing) projects.owner(id,account);
         else projects.require(id,account);
-        boolean partial=positions.stream().anyMatch(source->!source.connected());
+        boolean partial=unknown || positions.stream().anyMatch(source->!source.connected());
         return new Coverage(git.host,Long.toString(sync.personal.revision(account)),authorized,
             state.legacyConnection(),state.paused(),partial,positions,choices);
     }
