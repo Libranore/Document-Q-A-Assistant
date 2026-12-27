@@ -180,3 +180,88 @@ test('提交未变但通过依据已不可读时，待办不能沿用待正式�
   expect(hidden).toMatchObject({pending:false,cycle:0});
   expect(hidden.status).toContain('未知');
 })
+
+test('待办按请求复用同源核对，跳过无关职责，慢来源仅保留本地职责',async({request:api})=>{
+  test.setTimeout(240000);
+  await register(api);
+  const {id}=await post(api,'/api/projects',{name:'待办复核范围'});
+  const repo='delivery/duty-'+randomUUID().replaceAll('-','');
+  const root='/api/projects/'+id, token='full-'+repo, git='http://127.0.0.1:18173';
+  await post(api,root+'/repository',{repository:repo});
+  await post(api,root+'/connection',{token});
+  await api.post(git+'/delivery-stage',{params:{repo,stage:'failed'}});
+  const add=()=>post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const control=(mode,method)=>api.fetch(git+'/'+mode,{method,params:{token}});
+  const list=async(params={})=>{
+    await control('duty-reads','PUT');
+    const start=Date.now();
+    const response=await api.get('/api/workbench/todos',{params:{project:id,...params}});
+    const ms=Date.now()-start;
+    const {reads}=await (await control('duty-reads','DELETE')).json();
+    expect(response.status(),await response.text()).toBe(200);
+    const page=await response.json();
+    console.log({params:Object.keys(params),reads,ms,count:page.count});
+    return {...page,reads,ms};
+  };
+  await add();
+  const one=await list({source:'confirm'});
+  expect(one.reads).toBe(1);
+  expect(one.items[0]).toMatchObject({priority:'P0',cycle:1});
+  await add();
+  const pair=await list({source:'confirm'});
+  expect(pair.count).toBe(2);
+  expect(pair.reads).toBe(one.reads);
+  // Each failure creates both a confirmation and an unassigned evidence duty.
+  for(let i=2;i<16;i+=2) await Promise.all([add(),add()]);
+  const page=await list();
+  expect(page.count).toBe(32);
+  expect(page.items).toHaveLength(30);
+  expect(page.items.slice(0,16).every(row=>row.priority==='P0' && row.role==='confirm')).toBe(true);
+  expect(page.reads).toBe(one.reads);
+  const more=await list({cursor:page.nextCursor});
+  expect(more.items).toHaveLength(2);
+  expect(more.reads).toBe(one.reads);
+  expect(more.items.every(row=>row.role==='evidence' && row.priority==='P2')).toBe(true);
+  expect(new Set([...page.items,...more.items].map(row=>row.task+'/'+row.role)).size).toBe(32);
+  expect((await list({source:'evidence'})).reads).toBe(0);
+  expect((await list({filter:'completed'})).reads).toBe(0);
+  await control('hide-mr','POST');
+  try {
+    const hidden=await list({source:'confirm'});
+    expect(hidden.items.every(row=>row.cycle===0 && row.priority==='P2')).toBe(true);
+    expect(hidden.coverage).toBe('partial');
+  } finally {await control('hide-mr','DELETE')}
+  await control('hold-task-tool','PUT');
+  try {
+    const slow=await list({source:'confirm'});
+    expect(slow.ms).toBeLessThan(5000);
+    expect(slow.items.every(row=>row.cycle===0 && !row.pending)).toBe(true);
+    expect(slow.coverage).toBe('partial');
+  } finally {await control('hold-task-tool','DELETE')}
+  expect((await list({source:'confirm'})).items[0].priority).toBe('P0');
+});
+
+test('其他项目慢核权不覆盖已核实的高优先级职责',async({request:api})=>{
+  test.setTimeout(60000);
+  await register(api);
+  const git='http://127.0.0.1:18173';
+  const projects=[];
+  for(const name of ['项目甲','项目乙']) {
+    const {id}=await post(api,'/api/projects',{name});
+    const repo='delivery/duty-'+randomUUID().replaceAll('-','');
+    const root='/api/projects/'+id, token='full-'+repo;
+    await post(api,root+'/repository',{repository:repo});
+    await post(api,root+'/connection',{token});
+    await api.post(git+'/delivery-stage',{params:{repo,stage:'failed'}});
+    await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+    projects.push({id,token});
+  }
+  const [fast,slow]=projects.sort((a,b)=>a.id.localeCompare(b.id));
+  const hold=method=>api.fetch(git+'/hold-task-tool',{method,params:{token:slow.token}});
+  await hold('PUT');
+  try {
+    const page=await (await api.get('/api/workbench/todos?source=confirm')).json();
+    expect(page.coverage).toBe('partial');
+    expect(page.items).toMatchObject([{project:fast.id,cycle:1,priority:'P0'},{project:slow.id,cycle:0,priority:'P2'}]);
+  } finally {await hold('DELETE')}
+});

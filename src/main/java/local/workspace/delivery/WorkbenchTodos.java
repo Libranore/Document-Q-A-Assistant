@@ -83,19 +83,8 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        var checked=new HashMap<String,Set<String>>();
-        var candidates=data.db.queryForList("""
-            select distinct t.project,t.id from delivery_task t join delivery_member m on m.project=t.project
-            join delivery_duty_cycle c on c.task=t.id where m.accepted=true and m.account=?
-              and c.checked_by=? and c.access_key<>'' and (?='' or t.project=?)
-            """,account,account,Objects.toString(project,""),Objects.toString(project,""));
-        for(var row:candidates) {
-            String task=(String)row.get("id");
-            var stamps=new HashSet<String>();
-            for(var snapshot:reports.visibleChecks((String)row.get("project"),task,account))
-                stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
-            checked.put(task,stamps);
-        }
+        var checks=checks(account,project,filter,source,now);
+        var checked=checks.outcomes;
         var access=DutyCycles.authorized(data,sync,account);
         var items=new ArrayList<Item>();
         data.db.query("""
@@ -155,7 +144,7 @@ class WorkbenchTodos {
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);
-        boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
+        boolean partial=checks.exhausted || items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
         items.removeIf(i->!source.equals("all") && !source.equals(i.role)
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
                 case all -> true;
@@ -177,6 +166,43 @@ class WorkbenchTodos {
         int end=Math.min(items.size(),start+30);
         return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
             items.subList(start,end),end<items.size()?token(end,revision):null);
+    }
+    // Priority depends on current evidence across the whole list. Filter local responsibilities
+    // first, then verify distinct sources within a single budget before sorting and slicing.
+    private record Checks(Map<String,Set<String>> outcomes,boolean exhausted) {}
+    private Checks checks(String account,String project,Filter filter,String source,Instant now) {
+        var checked=new HashMap<String,Set<String>>();
+        if(source.equals("evidence")) return new Checks(checked,false);
+        var candidates=data.db.queryForList("""
+            select t.project,t.id,t.completed,t.cancellation_reason,d.due_at,c.due_at as past_due,
+              t.owner_account,c.owner_account as past_owner,c.cycle,
+              (select max(last_cycle.cycle) from delivery_duty_cycle last_cycle where last_cycle.task=t.id) as latest
+            from delivery_task t join delivery_member m on m.project=t.project
+            left join delivery_duty d on d.task=t.id
+            join delivery_duty_cycle c on c.task=t.id where m.accepted=true and m.account=?
+              and t.draft_version is null and (t.owner_account=? or c.owner_account=?)
+              and c.checked_by=? and c.access_key<>'' and (?='' or t.project=?)
+            order by t.project,t.id,c.cycle desc
+            """,account,account,account,account,Objects.toString(project,""),Objects.toString(project,""));
+        try(var reads=sync.git.beginTodos()) {
+            for(var row:candidates) {
+                String task=(String)row.get("id");
+                boolean past=!row.get("cycle").equals(row.get("latest"));
+                if(checked.containsKey(task) || !account.equals(row.get(past?"past_owner":"owner_account"))) continue;
+                boolean closed=past || (boolean)row.get("completed") || row.get("cancellation_reason")!=null;
+                var rank=TodoPriority.rank((String)row.get(past?"past_due":"due_at"),"duty",closed,now,ZONE);
+                if(filter==Filter.completed && !closed || filter==Filter.pending && closed ||
+                   filter==Filter.today && !rank.today() || filter==Filter.overdue && !rank.overdue()) continue;
+                var stamps=new HashSet<String>();
+                for(var snapshot:reports.visibleChecks((String)row.get("project"),task,account))
+                    stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
+                checked.put(task,stamps);
+            }
+        } catch(GitLab.BudgetExceeded limit) {
+            // A slow project cannot erase already verified failures. The cursor binds the resulting order.
+            return new Checks(checked,true);
+        }
+        return new Checks(checked,false);
     }
     private static String token(int offset,String revision) {
         return offset+"."+EvidenceSearch.digest(revision+"/"+offset);
