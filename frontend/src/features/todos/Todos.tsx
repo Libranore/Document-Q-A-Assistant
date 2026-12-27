@@ -17,6 +17,25 @@ const key = (item: Item) => [item.task, item.role, item.cycle].join('/')
 const filters = { all: '全部', today: '今天', overdue: '逾期', pending: '待确认', completed: '已完成' }
 const endpoint = '/api/workbench/todos'
 
+function Confirmation({ item, generation }: { item: Item; generation: string }) {
+  const result = useQuery({
+    queryKey: [generation, 'todo-confirmation', item.project, item.task, item.plan?.term],
+    gcTime: 0, retry: false,
+    queryFn: async ({ signal }): Promise<Page> => {
+      const response = await fetch(endpoint + '/' + item.project + '/' + item.task, {
+        headers: { 'X-Session-Generation': generation }, signal, cache: 'no-store', redirect: 'error',
+      })
+      if (!response.ok) throw new Error()
+      return response.json()
+    },
+  })
+  if (result.isFetching) return <p role="status">正在核对确认职责…</p>
+  const current = result.isSuccess && result.data.items.find(row => !row.closed && row.account === item.account)
+  return <p role="status">{current && current.cycle
+    ? `核实优先级 ${current.priority} · ${current.reason}`
+    : '确认依据尚未核实，请打开完整报告。'}</p>
+}
+
 export function Todos({ identity, joined }: Space) {
   const { go } = useWorkspace()
   const client = useQueryClient()
@@ -83,9 +102,17 @@ export function Todos({ identity, joined }: Space) {
         </select>
       </div>
       {list.isPending ? <p role="status">正在核对职责…</p> : list.isError ? <p role="alert">无法读取待办，请刷新重试。</p>
-        : !current ? <p className="empty">{list.data.coverage === 'partial' ? '部分来源待核实，暂无可确认的匹配项' : '暂无符合条件的待办'}</p> : <>
+        : !current ? <div className="empty">{list.data.coverage === 'partial' ? <>
+          部分来源待核实，暂无可确认的匹配项
+          {(params.filter === 'pending' || params.priority === 'P0') &&
+            <Button variant="link" onClick={() => {
+              set({ ...(params.project ? { project: params.project } : {}), source: 'confirm' })
+              select('')
+              notify('')
+            }}>查看确认职责，逐项核实</Button>}
+        </> : '暂无符合条件的待办'}</div> : <>
           <p className="mb-3 text-xs text-muted">{list.data.count} 项 · {list.data.zone}
-            {list.data.coverage === 'partial' && ' · 部分来源待核实'}</p>
+            {list.data.coverage === 'partial' && ' · 列表按本地职责和期限排序，打开单项核对交付风险'}</p>
           <div className="grid gap-4 lg:grid-cols-2">
             <div>{[false, true].map(vacant => <div key={String(vacant)}>
               {vacant && rows.some(i => i.unassigned) && <h3 className="mt-3">待分配</h3>}
@@ -105,6 +132,8 @@ export function Todos({ identity, joined }: Space) {
                 <DialogTrigger asChild><Button>核对本项交付</Button></DialogTrigger>
                 <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px]">
                   <DialogTitle>交付依据</DialogTitle>
+                  {current.role === 'confirm' && !current.closed && current.account === identity.account &&
+                    <Confirmation item={current} generation={identity.generation} />}
                   <TaskDetails task={{ projectId: current.project, taskId: current.task }} generation={identity.generation}
                     revision={key(current)} projectName={names.get(current.project)!} setOpen={open => show(open ? key(current) : '')} />
                 </DialogContent>

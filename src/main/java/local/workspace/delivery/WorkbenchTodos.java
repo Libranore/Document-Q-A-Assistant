@@ -78,13 +78,26 @@ class WorkbenchTodos {
     Page list(@RequestParam(defaultValue="all") Filter filter,@RequestParam(required=false) String project,
               @RequestParam(defaultValue="all") String source,@RequestParam(defaultValue="all") String priority,
               @RequestParam(required=false) String cursor,HttpServletRequest request) {
+        return page(filter,project,source,priority,cursor,request,null);
+    }
+
+    // Only the explicitly opened duty may inspect remote evidence. Polling and pagination stay local.
+    @GetMapping("/{project}/{task}")
+    Page detail(@PathVariable String project,@PathVariable String task,
+                @RequestParam(required=false) String cursor,HttpServletRequest request) {
+        return page(Filter.all,project,"confirm","all",cursor,request,task);
+    }
+
+    private Page page(Filter filter,String project,String source,String priority,String cursor,
+                      HttpServletRequest request,String selected) {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        var checks=checks(account,project,filter,source,now);
-        var checked=checks.outcomes;
+        Set<String> checked=selected==null?Set.of():verifiedCycles(project,selected,account);
+        // An offline source can mark itself unhealthy during verification. Use the resulting
+        // local permissions and check them again after projecting the page.
         var access=DutyCycles.authorized(data,sync,account);
         var items=new ArrayList<Item>();
         data.db.query("""
@@ -98,13 +111,13 @@ class WorkbenchTodos {
             left join delivery_duty d on d.task=t.id left join delivery_duty_cycle c on c.task=t.id
             left join delivery_member o on o.project=t.project and o.account=t.owner_account and o.accepted=true
             left join delivery_member a on a.project=t.project and a.account=d.assignee and a.accepted=true
-            where t.draft_version is null and (?='' or t.project=?)
+            where t.draft_version is null and (?='' or t.project=?) and (?='' or t.id=?)
             """,r->{
                 String space=r.getString(1),task=r.getString(2);
                 boolean admin=account.equals(r.getString(3));
                 boolean past=r.getInt(11)<r.getInt(21);
-                boolean visible=account.equals(r.getString(12))
-                    && checked.getOrDefault(task,Set.of()).contains(r.getString(17)+"/"+r.getString(26)+"/"+r.getString(14))
+                boolean visible=task.equals(selected) && account.equals(r.getString(12))
+                    && checked.contains(r.getString(17)+"/"+r.getString(26)+"/"+r.getString(14))
                     && r.getString(13).equals(DutyCycles.access(access.get(space),r.getString(25)));
                 // Assigned duties have a local lifecycle. Never derive an assignee's evidence verdict from it.
                 boolean terminal=r.getBoolean(6) || r.getBoolean(7);
@@ -139,12 +152,13 @@ class WorkbenchTodos {
                     items.add(item(space,task,tester,"evidence",due,"duty",closed || supplied,openSlot,
                         dutyStatus,r.getInt(11),at,supplied?null:plan,now));
                 }
-            },account,Objects.toString(project,""),Objects.toString(project,""));
+            },account,Objects.toString(project,""),Objects.toString(project,""),
+              Objects.toString(selected,""),Objects.toString(selected,""));
         if(!Accounts.current(request).equals(account) || !access.equals(DutyCycles.authorized(data,sync,account)))
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);
-        boolean partial=checks.exhausted || items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
+        boolean partial=items.stream().anyMatch(i->i.cycle==0 || (!i.closed && i.role.equals("evidence")));
         items.removeIf(i->!source.equals("all") && !source.equals(i.role)
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
                 case all -> true;
@@ -156,7 +170,7 @@ class WorkbenchTodos {
         items.sort(Comparator.comparing(Item::closed).thenComparing(Item::priority)
             .thenComparing(Item::deadline,Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Item::key));
         String revision=EvidenceSearch.digest(sync.encode(Arrays.asList(account,request.getSession().getAttribute("generation"),
-            project,filter,source,priority,items)));
+            project,selected,filter,source,priority,items)));
         int start=0;
         if(cursor!=null) {
             if(!cursor.matches("[1-9][0-9]{0,7}[.][0-9a-f]{64}")) throw new ResponseStatusException(BAD_REQUEST);
@@ -167,42 +181,20 @@ class WorkbenchTodos {
         return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
             items.subList(start,end),end<items.size()?token(end,revision):null);
     }
-    // Priority depends on current evidence across the whole list. Filter local responsibilities
-    // first, then verify distinct sources within a single budget before sorting and slicing.
-    private record Checks(Map<String,Set<String>> outcomes,boolean exhausted) {}
-    private Checks checks(String account,String project,Filter filter,String source,Instant now) {
-        var checked=new HashMap<String,Set<String>>();
-        if(source.equals("evidence")) return new Checks(checked,false);
-        var candidates=data.db.queryForList("""
-            select t.project,t.id,t.completed,t.cancellation_reason,d.due_at,c.due_at as past_due,
-              t.owner_account,c.owner_account as past_owner,c.cycle,
-              (select max(last_cycle.cycle) from delivery_duty_cycle last_cycle where last_cycle.task=t.id) as latest
-            from delivery_task t join delivery_member m on m.project=t.project
-            left join delivery_duty d on d.task=t.id
-            join delivery_duty_cycle c on c.task=t.id where m.accepted=true and m.account=?
-              and t.draft_version is null and (t.owner_account=? or c.owner_account=?)
-              and c.checked_by=? and c.access_key<>'' and (?='' or t.project=?)
-            order by t.project,t.id,c.cycle desc
-            """,account,account,account,account,Objects.toString(project,""),Objects.toString(project,""));
+    private Set<String> verifiedCycles(String project,String task,String account) {
+        if(data.db.queryForList("""
+            select 1 from delivery_task t join delivery_duty_cycle c on c.task=t.id
+            where t.project=? and t.id=? and t.draft_version is null and c.checked_by=? and c.access_key<>''
+              and (t.owner_account=? or c.owner_account=?) limit 1
+            """,Integer.class,project,task,account,account,account).isEmpty()) return Set.of();
         try(var reads=sync.git.beginTodos()) {
-            for(var row:candidates) {
-                String task=(String)row.get("id");
-                boolean past=!row.get("cycle").equals(row.get("latest"));
-                if(checked.containsKey(task) || !account.equals(row.get(past?"past_owner":"owner_account"))) continue;
-                boolean closed=past || (boolean)row.get("completed") || row.get("cancellation_reason")!=null;
-                var rank=TodoPriority.rank((String)row.get(past?"past_due":"due_at"),"duty",closed,now,ZONE);
-                if(filter==Filter.completed && !closed || filter==Filter.pending && closed ||
-                   filter==Filter.today && !rank.today() || filter==Filter.overdue && !rank.overdue()) continue;
-                var stamps=new HashSet<String>();
-                for(var snapshot:reports.visibleChecks((String)row.get("project"),task,account))
-                    stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
-                checked.put(task,stamps);
-            }
+            var stamps=new HashSet<String>();
+            for(var snapshot:reports.visibleChecks(project,task,account))
+                stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
+            return stamps;
         } catch(GitLab.BudgetExceeded limit) {
-            // A slow project cannot erase already verified failures. The cursor binds the resulting order.
-            return new Checks(checked,true);
+            return Set.of();
         }
-        return new Checks(checked,false);
     }
     private static String token(int offset,String revision) {
         return offset+"."+EvidenceSearch.digest(revision+"/"+offset);

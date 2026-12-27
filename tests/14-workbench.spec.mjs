@@ -7,6 +7,11 @@ async function post(api,path,data={}) {
   return response.json();
 }
 const register=api=>post(api,'/api/accounts',{account:'b05-'+randomUUID(),password:'test-member'});
+const confirmation=async(api,id,task)=>{
+  const response=await api.get('/api/workbench/todos/'+id+'/'+task);
+  expect(response.status(),await response.text()).toBe(200);
+  return response.json();
+};
 async function fixture(api) {
   const owner=await register(api);
   const {id}=await post(api,'/api/projects',{name:'结算核对'});
@@ -82,12 +87,14 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
   const path='/api/workbench/todos',url=root+'/tasks/'+task.id;
   const rows=async()=> (await (await api.get(path)).json()).items;
-  expect((await rows()).find(i=>i.role==='confirm')).toMatchObject({priority:'P0',cycle:1});
+  const verified=async()=> (await confirmation(api,id,task.id)).items;
+  expect((await verified())[0]).toMatchObject({priority:'P0',cycle:1});
+  expect((await rows()).find(i=>i.role==='confirm')).toMatchObject({priority:'P2',cycle:0,pending:false});
   expect((await rows()).find(i=>i.role==='evidence')).toMatchObject({unassigned:true,closed:false});
   const toggle=async(mode,hide)=>expect((await api.fetch('http://127.0.0.1:18173/'+mode,{
     method:hide?'POST':'DELETE',params:{token:'full-'+repo}})).ok()).toBeTruthy();
   await toggle('hide-mr',true);
-  const hidden=(await rows()).find(i=>i.role==='confirm');
+  const hidden=(await verified())[0];
   expect(hidden).toMatchObject({priority:'P2',cycle:0,pending:false});
   expect(hidden.status).toContain('未知');
   expect(hidden.reason).not.toMatch(/失败|冲突/);
@@ -104,7 +111,7 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   expect(await assigned()).toMatchObject([{cycle:1,closed:false,role:'evidence'}]);
   await stage('conflict');
   const conflict=await (await api.get(url)).json();
-  expect((await rows()).find(i=>i.role==='confirm').priority).toBe('P0');
+  expect((await verified())[0]).toMatchObject({priority:'P0',status:'证据冲突'});
   const failure=conflict.snapshots.at(-1).items.flatMap(i=>i.evidence).find(e=>e.url.includes('/81/'));
   await stage('explained',failure.digest);
   await api.get(url);
@@ -123,7 +130,7 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   expect(JSON.stringify(latest)).not.toMatch(/delivery\/duty|证据冲突|测试失败|已核实补齐/);
   expect(latest).toMatchObject([{cycle:1,closed:true,due:'2025-02-03'}]);
   expect((await rows()).filter(i=>i.role==='evidence')).toMatchObject([{cycle:2,closed:false,due:'2027-05-01'}]);
-  const confirmations=async()=> (await rows()).filter(i=>i.role==='confirm').map(i=>i.cycle).sort();
+  const confirmations=async()=> (await verified()).map(i=>i.cycle).sort();
   expect(await confirmations()).toEqual([1,2]);
   await toggle('hide-mr',true);
   expect((await api.get(url)).ok()).toBeTruthy();
@@ -156,7 +163,7 @@ test('其他成员补录同一提交的新修订使原待确认失效',async({re
   const change=stage=>api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage}});
   await change('passed');
   const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
-  const status=async()=> (await (await api.get('/api/workbench/todos')).json()).items.find(i=>i.role==='confirm');
+  const status=async()=> (await confirmation(api,id,task.id)).items[0];
   expect(await status()).toMatchObject({pending:true});
   await change('failed');
   const updated=await (await page.request.get(root+'/tasks/'+task.id)).json();
@@ -172,8 +179,8 @@ test('提交未变但通过依据已不可读时，待办不能沿用待正式�
   await post(api,root+'/connection',{token:'full-'+repo});
   const stage=async stage=>expect((await api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage}})).ok()).toBeTruthy();
   await stage('alternative');
-  await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
-  const current=async()=> (await (await api.get('/api/workbench/todos')).json()).items.find(i=>i.role==='confirm');
+  const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const current=async()=> (await confirmation(api,id,task.id)).items[0];
   expect(await current()).toMatchObject({pending:true,cycle:1});
   await stage('initial');
   const hidden=await current();
@@ -204,7 +211,7 @@ const isolated=test.extend({
   }
 });
 
-isolated('待办按请求复用同源核对，跳过无关职责，慢来源仅保留本地职责',async({duties:api})=>{
+isolated('同源待办列表与翻页只读本地，单项核对复用读取，慢来源仅保留本地职责',async({duties:api})=>{
   test.setTimeout(240000);
   await register(api);
   const {id}=await post(api,'/api/projects',{name:'待办复核范围'});
@@ -226,10 +233,19 @@ isolated('待办按请求复用同源核对，跳过无关职责，慢来源仅�
     console.log({params:Object.keys(params),reads,ms,count:page.count});
     return {...page,reads,ms};
   };
-  await add();
+  const task=await add();
+  const detail=async()=>{
+    await control('duty-reads','PUT');
+    const start=Date.now();
+    const page=await confirmation(api,id,task.id);
+    const {reads}=await (await control('duty-reads','DELETE')).json();
+    expect(reads).toBe(1);
+    return {...page,ms:Date.now()-start};
+  };
   const one=await list({source:'confirm'});
-  expect(one.reads).toBe(1);
-  expect(one.items[0]).toMatchObject({priority:'P0',cycle:1});
+  expect(one.reads).toBe(0);
+  expect(one.items[0]).toMatchObject({priority:'P2',cycle:0,pending:false});
+  expect((await detail()).items[0]).toMatchObject({priority:'P0',cycle:1});
   await add();
   const pair=await list({source:'confirm'});
   expect(pair.count).toBe(2);
@@ -239,29 +255,74 @@ isolated('待办按请求复用同源核对，跳过无关职责，慢来源仅�
   const page=await list();
   expect(page.count).toBe(32);
   expect(page.items).toHaveLength(30);
-  expect(page.items.slice(0,16).every(row=>row.priority==='P0' && row.role==='confirm')).toBe(true);
+  expect(page.items.every(row=>row.priority==='P2' && !row.pending)).toBe(true);
   expect(page.reads).toBe(one.reads);
   const more=await list({cursor:page.nextCursor});
   expect(more.items).toHaveLength(2);
   expect(more.reads).toBe(one.reads);
-  expect(more.items.every(row=>row.role==='evidence' && row.priority==='P2')).toBe(true);
+  expect(more.items.every(row=>row.priority==='P2')).toBe(true);
+  expect([...page.items,...more.items].filter(row=>row.role==='confirm' && row.cycle===0)).toHaveLength(16);
   expect(new Set([...page.items,...more.items].map(row=>row.task+'/'+row.role)).size).toBe(32);
   expect((await list({source:'evidence'})).reads).toBe(0);
   expect((await list({filter:'completed'})).reads).toBe(0);
   await control('hide-mr','POST');
   try {
-    const hidden=await list({source:'confirm'});
+    const hidden=await detail();
     expect(hidden.items.every(row=>row.cycle===0 && row.priority==='P2')).toBe(true);
     expect(hidden.coverage).toBe('partial');
   } finally {await control('hide-mr','DELETE')}
   await control('hold-task-tool','PUT');
   try {
-    const slow=await list({source:'confirm'});
+    const slow=await detail();
     expect(slow.ms).toBeLessThan(5000);
     expect(slow.items.every(row=>row.cycle===0 && !row.pending)).toBe(true);
     expect(slow.coverage).toBe('partial');
   } finally {await control('hold-task-tool','DELETE')}
-  expect((await list({source:'confirm'})).items[0].priority).toBe('P0');
+  expect((await detail()).items[0].priority).toBe('P0');
+  expect((await list({source:'confirm'})).reads).toBe(0);
+});
+
+isolated('三个独立仓库连续刷新两次待办不读取远端 Issue',async({duties:api,browser})=>{
+  test.setTimeout(60000);
+  await register(api);
+  const git='http://127.0.0.1:18173';
+  const counters=[];
+  for(const name of ['甲','乙','丙']) {
+    const {id}=await post(api,'/api/projects',{name:'项目'+name});
+    const repo='delivery/duty-'+randomUUID().replaceAll('-','');
+    const root='/api/projects/'+id, token='full-'+repo;
+    await post(api,root+'/repository',{repository:repo});
+    await post(api,root+'/connection',{token});
+    await api.post(git+'/delivery-stage',{params:{repo,stage:'failed'}});
+    await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+    counters.push(method=>api.fetch(git+'/duty-reads',{method,params:{token}}));
+  }
+  for(const counter of counters) await counter('PUT');
+  for(let i=0;i<2;i++) {
+    const page=await (await api.get('/api/workbench/todos?source=confirm')).json();
+    expect(page.items).toHaveLength(3);
+    expect(page.coverage).toBe('partial');
+    expect(page.items.every(item=>item.cycle===0 && !item.pending && item.status.includes('未知'))).toBe(true);
+  }
+  const reads=await Promise.all(counters.map(async counter=>(await (await counter('DELETE')).json()).reads));
+  expect(reads).toEqual([0,0,0]);
+  const page=await browser.newPage({storageState:await api.storageState()});
+  try {
+    const checks=[];
+    page.on('request',req=>{
+      if(new URL(req.url()).pathname.startsWith('/api/workbench/todos/')) checks.push(req.url());
+    });
+    await page.goto('http://127.0.0.1:18770/workbench/');
+    await page.getByLabel('待办来源').selectOption('confirm');
+    await expect(page.getByRole('button',{name:/确认 · 项目/})).toHaveCount(3);
+    await page.getByLabel('待办优先级').selectOption('P0');
+    await page.getByRole('button',{name:'查看确认职责，逐项核实'}).click();
+    await expect(page.getByRole('button',{name:/确认 · 项目/})).toHaveCount(3);
+    expect(checks).toEqual([]);
+    await page.getByRole('button',{name:'核对本项交付'}).click();
+    await expect(page.getByRole('dialog')).toContainText('核实优先级 P0');
+    expect(checks).toHaveLength(1);
+  } finally {await page.close()}
 });
 
 isolated('其他项目慢核权不覆盖已核实的高优先级职责',async({duties:api})=>{
@@ -276,8 +337,8 @@ isolated('其他项目慢核权不覆盖已核实的高优先级职责',async({d
     await post(api,root+'/repository',{repository:repo});
     await post(api,root+'/connection',{token});
     await api.post(git+'/delivery-stage',{params:{repo,stage:'failed'}});
-    await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
-    projects.push({id,token});
+    const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+    projects.push({id,token,task:task.id});
   }
   const [fast,slow]=projects.sort((a,b)=>a.id.localeCompare(b.id));
   const hold=method=>api.fetch(git+'/hold-task-tool',{method,params:{token:slow.token}});
@@ -285,7 +346,10 @@ isolated('其他项目慢核权不覆盖已核实的高优先级职责',async({d
   try {
     const page=await (await api.get('/api/workbench/todos?source=confirm')).json();
     expect(page.coverage).toBe('partial');
-    expect(page.items).toMatchObject([{project:fast.id,cycle:1,priority:'P0'},{project:slow.id,cycle:0,priority:'P2'}]);
+    expect(page.items).toHaveLength(2);
+    expect(page.items.every(row=>row.cycle===0 && row.priority==='P2')).toBe(true);
+    expect((await confirmation(api,slow.id,slow.task)).items).toMatchObject([{project:slow.id,cycle:0,priority:'P2'}]);
+    expect((await confirmation(api,fast.id,fast.task)).items).toMatchObject([{project:fast.id,cycle:1,priority:'P0'}]);
   } finally {await hold('DELETE')}
 });
 
