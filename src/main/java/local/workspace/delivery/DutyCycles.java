@@ -58,16 +58,18 @@ final class DutyCycles {
         for(var original:view.snapshots()) if(original.fullyVisible() && original!=report) {
             data.db.update("""
                 update delivery_duty_cycle set access_key=? where task=? and checked_by=? and checked_at=?
-                and source_ids=? and fingerprint=? and access_key='' and
+                and source_ids=? and fingerprint=? and action=? and access_key<>? and
                 cycle<(select max(cycle) from delivery_duty_cycle where task=?)
-                """,access,view.id(),view.owner(),original.at(),ids,fingerprint(sync,original),view.id());
+                """,access,view.id(),view.owner(),original.at(),ids,fingerprint(sync,original),action(original),access,view.id());
         }
         String fingerprint=fingerprint(sync,report);
+        boolean missing=report.items().isEmpty() || report.items().stream().anyMatch(row->!row.test().equals("通过"));
+        recordCycle(data,view,report,ids,access,fingerprint,missing,action(report));
+    }
+    static String action(Snapshot report) {
         boolean conflict=report.items().stream().anyMatch(row->row.test().equals("结果矛盾"));
         boolean failure=report.items().stream().anyMatch(row->row.test().equals("失败"));
-        boolean missing=report.items().isEmpty() || report.items().stream().anyMatch(row->!row.test().equals("通过"));
-        String action=conflict?"conflict":failure?"failure":report.verified()?"confirm":"blocked";
-        recordCycle(data,view,report,ids,access,fingerprint,missing,action);
+        return conflict?"conflict":failure?"failure":report.verified()?"confirm":"blocked";
     }
     static String fingerprint(RepositorySync sync,Snapshot report) {
         return EvidenceSearch.digest(sync.encode(report.versions().isEmpty()

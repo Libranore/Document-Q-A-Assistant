@@ -93,7 +93,7 @@ class WorkbenchTodos {
             String task=(String)row.get("id");
             var stamps=new HashSet<String>();
             for(var snapshot:reports.visibleChecks((String)row.get("project"),task,account))
-                stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot));
+                stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
             checked.put(task,stamps);
         }
         var access=DutyCycles.authorized(data,sync,account);
@@ -115,7 +115,7 @@ class WorkbenchTodos {
                 boolean admin=account.equals(r.getString(3));
                 boolean past=r.getInt(11)<r.getInt(21);
                 boolean visible=account.equals(r.getString(12))
-                    && checked.getOrDefault(task,Set.of()).contains(r.getString(17)+"/"+r.getString(26))
+                    && checked.getOrDefault(task,Set.of()).contains(r.getString(17)+"/"+r.getString(26)+"/"+r.getString(14))
                     && r.getString(13).equals(DutyCycles.access(access.get(space),r.getString(25)));
                 // Assigned duties have a local lifecycle. Never derive an assignee's evidence verdict from it.
                 boolean terminal=r.getBoolean(6) || r.getBoolean(7);
