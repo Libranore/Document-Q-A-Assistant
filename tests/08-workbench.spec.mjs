@@ -196,7 +196,7 @@ test('首次同步失败后项目问答只核权，两轮轮询不再拉取 MR �
     await post(api,'/api/gitlab/token',{token:'pat-9908'})
     await post(api,root+'/repositories',{repositoryIds:[31]})
     const counts=async()=> (await api.get('http://127.0.0.1:18173/history-calls?user=9908')).json()
-    await post(api,root+'/sync',{})
+    // Legacy association performs the initial attempt before any GET or scheduled sync.
     const initial=await counts()
     expect(initial.lists).toBeGreaterThan(0)
     await page.goto('/workbench/p/'+id)
