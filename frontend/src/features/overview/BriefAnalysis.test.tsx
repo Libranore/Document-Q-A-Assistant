@@ -41,3 +41,21 @@ test('恢复时不展示其他事实或权限版本的解读', async () => {
   expect(screen.queryByText('不得显示的解读')).toBeNull()
   expect(screen.getByRole('button', { name: '刷新解读' })).toBeDisabled()
 })
+
+test('旧解读失效时只保留此前费用提示，主动刷新后费用记录和新结果分开显示', async () => {
+  const writes: string[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') writes.push(url)
+    if (url.includes('/current?')) return Response.json({ previousBillingUncertain: true })
+    return Response.json({ ...scope, jobId: 'next', state: 'complete', result: '新结果',
+      analyzedAt: '2026-01-01T00:00:00Z', previousBillingUncertain: true, billingUncertain: false })
+  })
+  mount()
+  expect(await screen.findByText(/此前.*可能已计费/)).toBeVisible()
+  expect(screen.queryByText(/本次解读已取消/)).toBeNull()
+  expect(writes).toEqual([])
+  await act(async () => screen.getByRole('button', { name: '刷新解读' }).click())
+  expect(await screen.findByText('新结果')).toBeVisible()
+  expect(screen.getByText(/此前.*可能已计费/)).toBeVisible()
+  expect(writes).toEqual(['/api/workbench/briefs/refresh'])
+})

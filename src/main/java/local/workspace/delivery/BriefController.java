@@ -28,7 +28,7 @@ class BriefController {
     }
 
     @GetMapping("/current")
-    ResponseEntity<BriefJobs.Status> current(@RequestParam ProjectOverview.Window window,HttpServletRequest request) {
+    ResponseEntity<BriefJobs.Snapshot> current(@RequestParam ProjectOverview.Window window,HttpServletRequest request) {
         String account=Accounts.current(request);
         var status=jobs.latest(account,window);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);

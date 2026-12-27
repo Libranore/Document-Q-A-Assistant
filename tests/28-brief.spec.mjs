@@ -533,7 +533,7 @@ test('模型已接收时取消并重启，保留结果不明和费用提示且�
     for await (const chunk of req) void chunk
     calls++
     await held
-    res.end(JSON.stringify({choices:[{message:{content:'迟到的结果'}}]}))
+    res.end(JSON.stringify({choices:[{message:{content:calls===1?'迟到的结果':'新解读结果'}}]}))
   })
   provider.listen(0,'127.0.0.1')
   await once(provider,'listening')
@@ -546,6 +546,7 @@ test('模型已接收时取消并重启，保留结果不明和费用提示且�
     await expect.poll(()=>readFileSync(info.outputPath('broker.log'),'utf8'),{timeout:30000}).toContain('RocketMQ ready')
     app=db.start(settings)
     await register(api,user)
+    const {id:project}=await (await api.post('/api/projects',{data:{name:'简报范围'}})).json()
     const {jobId}=await (await api.post(root+'/refresh',{data:await scope(api)})).json()
     const path=root+'/'+jobId
     await expect.poll(()=>calls,{timeout:50000}).toBe(1)
@@ -577,6 +578,47 @@ test('模型已接收时取消并重启，保留结果不明和费用提示且�
       expect(writes).toEqual([])
     } finally {await page.close()}
     expect(calls).toBe(1)
+
+    // A new local responsibility changes the facts, with no change of membership or model policy.
+    await stop(app)
+    db.sql(`insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account)
+      values('${randomUUID()}','${project}','sample',1,1,'test','${user.account}','${user.account}')`)
+    app=db.start(settings)
+    await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:35000}).toBe(200)
+    expect((await api.post('/api/account-session',{data:user})).status()).toBe(200)
+    const changed=await scope(api)
+    expect(changed.factsRevision).not.toBe(status.factsRevision)
+    expect(changed.accessRevision).toBe(status.accessRevision)
+    const current=root+'/current?window=today'
+    const warning=await api.get(current)
+    expect(warning.status()).toBe(200)
+    expect(await warning.json()).toEqual({previousBillingUncertain:true})
+    expect((await api.get(root+'/current?window=week')).status()).toBe(204)
+    const other=await playwright.request.newContext({baseURL})
+    try {
+      await register(other,login())
+      expect((await other.get(current)).status()).toBe(204)
+      expect((await other.get(path)).status()).toBe(404)
+    } finally {await other.dispose()}
+    expect((await api.post('/api/projects',{data:{name:'范围也改变'}})).status()).toBe(200)
+    expect(await (await api.get(current)).json()).toEqual({previousBillingUncertain:true})
+    const fresh=await browser.newPage({storageState:await api.storageState()})
+    try {
+      await fresh.goto(baseURL+'/workbench/')
+      await expect(fresh.getByText(/此前.*可能已计费/)).toBeVisible()
+      expect(calls).toBe(1)
+      await fresh.getByRole('button',{name:'刷新解读'}).click()
+      await expect(fresh.getByText('新解读结果')).toBeVisible({timeout:30000})
+      const replacement=await (await api.get(current)).json()
+      expect(replacement).toMatchObject({state:'complete',result:'新解读结果',billingUncertain:false,
+        previousBillingUncertain:true})
+      expect(replacement.jobId).not.toBe(jobId)
+      await fresh.reload()
+      await expect(fresh.getByText('新解读结果')).toBeVisible()
+      await expect(fresh.getByText(/此前.*可能已计费/)).toBeVisible()
+      await expect(fresh.getByText('迟到的结果')).toHaveCount(0)
+      expect(calls).toBe(2)
+    } finally {await fresh.close()}
   } finally {
     finish()
     if(app) await stop(app)

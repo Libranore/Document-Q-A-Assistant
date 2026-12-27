@@ -34,8 +34,11 @@ class BriefJobs {
             return facts.factsRevision().equals(factsRevision) && facts.accessRevision().equals(accessRevision);
         }
     }
+    sealed interface Snapshot permits Status, BillingNotice {}
+    record BillingNotice(boolean previousBillingUncertain) implements Snapshot {}
     record Status(String jobId,Window window,String factsRevision,String accessRevision,String state,
-                  String result,Instant analyzedAt,boolean billingUncertain) {}
+                  String result,Instant analyzedAt,boolean billingUncertain,boolean previousBillingUncertain)
+        implements Snapshot {}
     private static final Set<String> REPLACE=Set.of("failed","stale","cancelled","uncertain","dead");
     private static String id() {return UUID.randomUUID().toString();}
 
@@ -130,13 +133,19 @@ class BriefJobs {
         });
     }
 
-    Optional<Status> latest(String account,Window window) {
+    Optional<Snapshot> latest(String account,Window window) {
         // A read must never create a target or enqueue a replacement for a cancelled call.
         return data.db.queryForList("""
             select job_id from brief_target where account=? and period=? and job_id is not null
             """,String.class,account,window.name()).stream().findFirst()
             .map(job->status(account,job,overview.personalFacts(account,window)))
-            .filter(job->job.window==window && !"stale".equals(job.state));
+            .filter(job->job.window==window)
+            .flatMap(job->{
+                if(!"stale".equals(job.state)) return Optional.of(job);
+                // Obsolete work cannot supply identifiers, revisions or text. Its charge may still be unresolved.
+                if(job.billingUncertain || job.previousBillingUncertain) return Optional.of(new BillingNotice(true));
+                return Optional.empty();
+            });
     }
 
     Status get(String account,String job) {
@@ -147,7 +156,9 @@ class BriefJobs {
 
     private Status status(String account,String job,Facts known) {
         var row=data.db.query("""
-            select j.*,o.attempts send_attempts,t.job_id current_job,t.generation target_generation
+            select j.*,o.attempts send_attempts,t.job_id current_job,t.generation target_generation,
+              exists(select 1 from brief_job older where older.account=j.account and older.period=j.period
+                  and older.generation<j.generation and older.state='uncertain') previous_uncertain
             from brief_job j join brief_outbox o on o.job_id=j.job_id
             join brief_target t on t.account=j.account and t.period=j.period
             where j.job_id=? and j.account=?
@@ -166,7 +177,7 @@ class BriefJobs {
                 boolean success=state.equals("complete");
                 return new Status(job,window,scope.factsRevision,scope.accessRevision,state,
                     success?r.getString("result_text"):null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null,
-                    "uncertain".equals(r.getString("state")));
+                    "uncertain".equals(r.getString("state")),r.getBoolean("previous_uncertain"));
             },job,account);
         return row.stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }

@@ -18,15 +18,20 @@ const messages = {
 }
 type Scope = { window: string; factsRevision: string; accessRevision: string }
 type Job = Scope & { jobId: string; state: keyof typeof messages; billingUncertain?: boolean; result?: string; analyzedAt?: string }
+type Snapshot = { previousBillingUncertain?: boolean } & (Job | { jobId?: never; state?: never })
 
 export function BriefAnalysis({ generation, scope }: { generation: string; scope: Scope }) {
   const headers = { 'X-Session-Generation': generation, 'Content-Type': 'application/json' }
   const current = '/current?window=' + scope.window
-  async function read(path: string, init: RequestInit): Promise<Job | null> {
+  async function read(path: string, init: RequestInit): Promise<Snapshot | null> {
     const response = await fetch(endpoint + path, { ...init, headers, cache: 'no-store', redirect: 'error' })
     if (!response.ok) throw new Error(String(response.status))
     if (path === current && response.status === 204) return null
-    const job: Job = await response.json()
+    const job: Snapshot = await response.json()
+    if (!job.jobId) {
+      if (path === current && job.previousBillingUncertain) return { previousBillingUncertain: true }
+      throw new Error('409')
+    }
     if (job.window !== scope.window || job.factsRevision !== scope.factsRevision || job.accessRevision !== scope.accessRevision) {
       throw new Error('409')
     }
@@ -36,13 +41,13 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     mutationFn: () => read('/refresh', { method: 'POST', body: JSON.stringify(scope) }),
     gcTime: 0, retry: false,
   })
-  const path = request.data ? '/' + request.data.jobId : current
+  const path = request.data?.jobId ? '/' + request.data.jobId : current
   const status = useQuery({
     queryKey: [generation, 'brief-job', scope, path], gcTime: 0, retry: false,
     queryFn: ({ signal }) => read(path, { signal }),
     refetchOnWindowFocus: 'always',
     refetchInterval: query => {
-      if (!query.state.data) return false
+      if (!query.state.data?.jobId) return false
       const state = query.state.data.state
       if (state === 'dead' || state === 'uncertain' || state === 'failed' || state === 'stale' || state === 'cancelled') return false
       return state === 'delayed' || state === 'complete' ? 5000 : 1500
@@ -54,7 +59,8 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     gcTime: 0, retry: false,
   })
   const error = request.error ?? status.error
-  const job = error || request.isPending ? undefined : status.data ?? request.data
+  const snapshot = error || request.isPending ? undefined : status.data ?? request.data
+  const job = snapshot?.jobId ? snapshot : undefined
   const id = job?.jobId
   const waiting = !!job && ['pending', 'ready', 'waiting', 'running', 'delayed'].includes(job.state)
   const hint = request.isPending ? '正在提交…' : status.isPending ? '正在核对解读状态…' : error?.message === '409' ? messages.stale
@@ -72,6 +78,7 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
     </div>
     {cancel.isError && waiting && cancel.variables === id && <p role="alert">未确认取消，请核对任务状态。</p>}
     <div role="status" className="mt-1">
+      {snapshot?.previousBillingUncertain && <p>此前的解读请求结果不明，可能已计费。</p>}
       {job?.billingUncertain && job.state !== 'uncertain' && <p>{messages.uncertain}</p>}
       {job?.state === 'complete' && job.analyzedAt && job.result ? <>
         <p className="whitespace-pre-wrap break-words">{job.result}</p>
