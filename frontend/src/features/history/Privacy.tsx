@@ -23,9 +23,10 @@ type HistorySource<T> = {
   evidence: (source: T) => ReactNode
 }
 
-export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft, current, source }: {
+export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft, current, source, pagination }: {
   entries: Entry[]; disabled: boolean; open: (id: string) => void; draft?: boolean; current?: string
   source?: HistorySource<T>
+  pagination?: ReactNode
 }) {
   const [busy, wait] = useState(false)
   const [error, fail] = useState(false)
@@ -47,7 +48,7 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
     if (path) void linked.refetch()
   })
   const item = !linked.isError && linked.data && !deleted.includes(linked.data.id)
-    && entries.some(entry => entry.id === linked.data?.id) ? linked.data : undefined
+    && (pagination || entries.some(entry => entry.id === linked.data?.id)) ? linked.data : undefined
   const summary = item && source?.summarize(item)
   async function change(id?: string) {
     if (!path || busy) return
@@ -80,6 +81,7 @@ export function HistoryPicker<T extends Entry>({ entries, disabled, open, draft,
             }}>关联</Button>}
         </div>)}
       </div>
+      {pagination}
     </details>
     {error && <p role="alert">操作未确认，请核对历史来源及当前权限。</p>}
     {linked.isError && <p role="status">暂时无法核实关联来源。</p>}

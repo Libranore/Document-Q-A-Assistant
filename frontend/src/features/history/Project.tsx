@@ -46,14 +46,17 @@ function summarize(chat: Chat) {
   }
 }
 
-function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean) {
+function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean, parse?: (response: Response) => Promise<T>) {
   const { identity, project } = props
   const query = useQuery<T>({
     queryKey: [props.assistant ? 'assistant-history' : 'project-history', identity.account, identity.generation, project.id, path],
     enabled: !!path, gcTime: 0, retry: false,
     // History and finished answers are re-authorized periodically. Running chats use the subscription below.
     refetchInterval: query => query.state.data && live?.(query.state.data) ? false : 5000,
-    queryFn: async ({ signal }) => (await request(props, path!, signal)).json(),
+    queryFn: async ({ signal }) => {
+      const response = await request(props, path!, signal)
+      return parse ? parse(response) : response.json()
+    },
   })
   return { ...query, data: query.isError ? undefined : query.data }
 }
@@ -65,19 +68,29 @@ export function ProjectHistory(props: Props) {
   return <Workspace key={JSON.stringify([identity.account, identity.generation, project.id])} {...props} />
 }
 
+function useHistory(props: Props, offset = 0) {
+  return useRead<{ entries: Entry[]; next: number }>(props,
+    '/conversations?history=true' + (offset ? '&offset=' + offset : ''), undefined,
+    async response => ({ entries: await response.json(), next: Number(response.headers.get('X-History-Next')) }))
+}
+
 function VerifiedAssistant(props: Props & { assistant: ProjectAssistant }) {
   const { project, assistant } = props
-  const history = useRead<Entry[]>(props, '/conversations?history=true')
+  const history = useHistory(props)
   const listing = useRead<Listing>(props, '/repositories')
   const { host } = assistant
   const latest = useRef(assistant.draft)
   const draft = latest.current
-  const entries = history.data?.filter(entry => entry.question !== '所选资料不可读')
+  const entries = history.data?.entries.filter(entry => entry.question !== '所选资料不可读')
+  const offPage = entries && draft?.selected && !history.data?.entries.some(item => item.id === draft.selected)
+    ? draft.selected : undefined
+  const checked = useRead<Chat>(props, offPage && '/conversations/' + encodeURIComponent(offPage), active)
   const access = JSON.stringify(listing.data?.repositories.map(r => r.id).sort())
   const revoked = draft && (draft.access && draft.access !== access ||
-    draft.selected && !entries?.some(item => item.id === draft.selected))
+    draft.selected && (offPage ? checked.isError || checked.data?.question === '所选资料不可读'
+      : !entries?.some(item => item.id === draft.selected)))
   const invalid = history.isError || listing.isError
-  const ready = !!entries && !!listing.data
+  const ready = !!entries && !!listing.data && (!offPage || !checked.isPending)
   useLayoutEffect(() => {
     if (invalid || ready && revoked) {
       latest.current = { revision: project.membershipRevision }
@@ -90,12 +103,13 @@ function VerifiedAssistant(props: Props & { assistant: ProjectAssistant }) {
     : <p className="p-4" role="status">正在核实项目会话和仓库权限…</p>, host)
   const safe = revoked ? undefined : draft
   const selected = safe?.fresh ? undefined : safe?.selected ?? entries[0]?.id
-  return <Workspace key={JSON.stringify([access, history.data?.filter(e => e.question === '所选资料不可读').map(e => e.id)])}
+  return <Workspace key={JSON.stringify([access, revoked || false, history.data?.entries.filter(e => e.question === '所选资料不可读').map(e => e.id)])}
     {...props} assistant={{ ...assistant, save: value => { latest.current = value; assistant.save(value) }, draft: { ...safe, selected, revision: project.membershipRevision, access } }} />
 }
 
 function Workspace(props: Props) {
-  const history = useRead<Entry[]>(props, '/conversations?history=true')
+  const [offset, setOffset] = useState(0)
+  const history = useHistory(props, offset)
   const listing = useRead<Listing>(props, '/repositories')
   const { assistant } = props
   const [selected, select] = useState<string | undefined>(assistant?.draft?.selected)
@@ -110,7 +124,7 @@ function Workspace(props: Props) {
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
 
-  const entries = history.data ?? []
+  const entries = history.data?.entries ?? []
   const sources = listing.data?.repositories ?? []
   const unavailable = !!repository && repository !== '0' && !sources.some(r => String(r.id) === repository)
   const candidates = sources.filter(repo => choices.includes(repo.id))
@@ -260,17 +274,24 @@ function Workspace(props: Props) {
         void listing.refetch()
       } else if (result.id) {
         open(result.id)
-        void history.refetch()
+        setOffset(0)
+        if (!offset) void history.refetch()
       } else setError('未获取到会话，请查看历史后重试。')
     })
   }
 
   if (assistant && !assistant.host) return null
+  const pagination = (
+    <div className="flex gap-2">
+      {offset > 0 && <Button variant="ghost" onClick={() => setOffset(Math.max(0, offset - 20))}>较新会话</Button>}
+      {!!history.data?.next && <Button variant="ghost" onClick={() => setOffset(history.data!.next)}>较早会话</Button>}
+    </div>
+  )
   const content = (
     <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
       {assistant ? <>
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
-        <HistoryPicker<Chat> key={selected ?? 'new'} entries={entries.filter(item => item.question !== '所选资料不可读')}
+        <HistoryPicker<Chat> pagination={pagination} key={selected ?? 'new'} entries={entries.filter(item => item.question !== '所选资料不可读')}
           disabled={sending || !!queued} draft={!!context.fields.question} open={open} current={selected}
           source={current && !busy && current.question !== '所选资料不可读' ? {
             identity, path: '/api/projects/' + encodeURIComponent(project.id) + '/conversations/' + encodeURIComponent(current.id) + '/reference',
@@ -296,6 +317,7 @@ function Workspace(props: Props) {
             <span className="truncate">{item.question}</span>
           </Button>)}
         </div>
+        {pagination}
       </section>}
       <div className="min-w-0 space-y-4">
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}

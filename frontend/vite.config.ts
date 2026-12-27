@@ -19,6 +19,7 @@ const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
 const conversation = library + '/conversations/' + objectId
 const libraryRoutes = [
+  { path: '(?:/api/conversations/' + objectId + '|' + conversation + ')/reference', methods: ['GET', 'POST', 'DELETE'] },
   { path: library + '/decision-review(?:[?].*)?', methods: ['GET'] },
   { path: library + '/tasks(?:/sources|/' + objectId + '/scope)?', methods: ['GET'] },
   { path: library + '/tasks/(?:drafts|' + objectId + '/(?:start|copy))', methods: ['POST'] },
@@ -33,7 +34,7 @@ const libraryRoutes = [
   { path: '/api/projects/[a-f0-9-]{36}/tasks/[a-f0-9-]{36}/(transfer|cancel)', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '|' + conversation, methods: ['DELETE'] },
   { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
-  { path: library + '/(?:repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },
+  { path: library + '/(?:repositories|conversations(?:[?]history=true(?:&offset=[1-9][0-9]{0,9})?)?)', methods: ['GET'] },
   { path: conversation + '(?:/events|/evidence/[a-f0-9]{64}(?:[?]expand=true)?)?', methods: ['GET'] },
   { path: '/api/questions|' + library + '/questions[?]background=true|' + conversation + '/(?:resume|stop|retry)', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '/turns/' + objectId + '/stop', methods: ['POST'] },

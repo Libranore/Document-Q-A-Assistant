@@ -122,6 +122,14 @@ test('项目助手在 A 中关联 B，重开与追问保留出处，删除 B 只
   const other = await ask(request, '成员')
   const path = root + '/conversations/'
   const link = path + a.id + '/reference'
+  // The upstream history API pages titles. References must survive a page change.
+  await page.route('**/conversations?history=true*', async route => {
+    const response = await route.fetch()
+    const second = new URL(route.request().url()).searchParams.has('offset')
+    const headers = response.headers()
+    if (!second) headers['x-history-next'] = '20'
+    await route.fulfill({ response, headers, json: (await response.json()).filter(e => (e.id === b.id) === second) })
+  })
   expect((await api.post(link, { data: { source: other.id } })).status()).toBe(404)
   expect((await request.post(link, { data: { source: b.id } })).status()).toBe(404)
   expect((await api.post(link, { data: { source: b.id }, headers: { Origin: 'https://outside.invalid' } })).status()).toBe(403)
@@ -130,6 +138,7 @@ test('项目助手在 A 中关联 B，重开与追问保留出处，删除 B 只
   const draft = page.getByLabel('向助手提问')
   await draft.fill('保留 A 的草稿')
   await page.getByText('关联历史会话', { exact: true }).click()
+  await page.getByRole('button', { name: '较早会话' }).click({ timeout: 5000 })
   await page.getByRole('button', { name: '关联 ' + b.question, exact: true }).click({ timeout: 5000 })
   const linked = page.getByRole('region', { name: '关联的历史讨论' })
   await expect(linked).toContainText(b.question)
