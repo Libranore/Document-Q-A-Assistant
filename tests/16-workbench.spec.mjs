@@ -58,19 +58,41 @@ test('已加入范围、跨页和窗口隔离，查看只推进已展示空间�
   await page.getByRole('button',{name:'进入项目',exact:true}).click();
   await expect(page.getByRole('heading',{name:'项目动态'})).toHaveCount(1);
   await expect(page.getByRole('heading',{name:'我的交付动态'})).toHaveCount(0);
-  await page.getByRole('button',{name:'近七天'}).click();
+  const seen=[];
+  page.on('request',req=>{
+    if(req.url().endsWith(path+'/seen')) seen.push(req);
+  });
+  async function display(button) {
+    const loaded=page.waitForResponse(r=>{
+      const url=new URL(r.url());
+      return url.pathname===path && url.searchParams.get('project')===id && url.searchParams.get('window')==='week';
+    });
+    await button.click();
+    const {receipt}=await (await loaded).json();
+    const matching=()=>seen.filter(req=>req.postDataJSON().token===receipt.token);
+    await expect.poll(()=>matching().length).toBe(1);
+    expect((await matching()[0].response()).status()).toBe(200);
+    return matching;
+  }
+  const summarySeen=await display(page.getByRole('button',{name:'近七天'}));
   const metric=page.getByRole('button',{name:'近期资料 11'});
   const main=page.locator('main');
   await main.evaluate(node=>{node.scrollTop=120});
   const position=await main.evaluate(node=>node.scrollTop);
   expect(position).toBeGreaterThan(0);
-  await metric.click();
-  await page.getByRole('button',{name:'下一批动态'}).click();
+  const firstSeen=await display(metric);
+  const nextSeen=await display(page.getByRole('button',{name:'下一批动态'}));
   await expect(page.getByRole('list',{name:'指标明细'}).getByRole('listitem')).toHaveCount(1);
   await page.getByRole('button',{name:'返回项目指标'}).click();
   await expect(metric).toBeFocused();
   expect(await main.evaluate(node=>node.scrollTop)).toBe(position);
   await expect(page.getByRole('button',{name:'近七天'})).toHaveAttribute('aria-pressed','true');
+  // Allow the returned summary to paint and any scheduled receipt to be sent.
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+  for(const matching of [summarySeen,firstSeen,nextSeen]) {
+    expect(await Promise.all(matching().map(async req=>(await req.response()).status()))).toEqual([200]);
+  }
+  await expect(page.getByText(/查看时间未保存/)).toHaveCount(0);
   await api.delete(root+'/members/'+guest.account);
   expect((await request.get(path,{params:scope})).status()).toBe(404);
 });

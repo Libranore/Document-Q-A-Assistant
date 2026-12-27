@@ -81,11 +81,14 @@ export function ProjectActivity({ generation, project }: Scope) {
   const data = summary.isSuccess && summary.data.counts ? summary.data : undefined
   const receipt = section ? (data && detail.isSuccess && !detail.isFetching ? detail.data.receipt : undefined)
     : !summary.isFetching ? data?.receipt : undefined
+  // A summary stays mounted while detail receipts are consumed. Each receipt is single-use.
+  const acknowledged = useRef(new WeakSet<NonNullable<Snapshot['receipt']>>())
   useEffect(() => {
-    if (!receipt || !panel.current) return
+    if (!receipt || !panel.current || acknowledged.current.has(receipt)) return
     const controller = new AbortController()
     const frame = requestAnimationFrame(() => {
       if (document.visibilityState !== 'visible' || !panel.current) return
+      acknowledged.current.add(receipt)
       setFailed(false)
       void fetch(endpoint + '/seen', {
         method: 'POST', headers: { 'X-Session-Generation': generation, 'Content-Type': 'application/json' },
