@@ -17,7 +17,12 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 class Usage {
     private final DeliveryDatabase data;
     private final ObjectMapper json;
-    Usage(DeliveryDatabase data,ObjectMapper json) {
+    private final DeliveryTasks tasks;
+    private final ProjectQuestions questions;
+
+    Usage(DeliveryDatabase data,ObjectMapper json,DeliveryTasks tasks,ProjectQuestions questions) {
+        this.tasks=tasks;
+        this.questions=questions;
         this.data=data;
         this.json=json;
     }
@@ -108,7 +113,7 @@ class Usage {
     // Project questions have separate turn IDs. Resolve a follow-up only within
     // a currently joined project and an unbroken chain belonging to this account.
     private record Link(String project,String id) {}
-    private Map<Link,String> conversations(String account) {
+    private Map<Link,String> conversations(String account,HttpServletRequest request) {
         Map<Link,String> parents=new HashMap<>();
         data.db.query("""
             select c.project,c.id,c.payload from delivery_chat c join delivery_member m
@@ -117,6 +122,17 @@ class Usage {
             var parent=parse(r.getString(3)).path("followUp").path("previousId").asText(null);
             parents.put(new Link(r.getString(1),r.getString(2)),parent);
         },account);
+        // A live membership alone cannot establish access to the selected document or repository.
+        var allowed=new HashMap<String,Set<String>>();
+        for(var key:parents.keySet()) allowed.computeIfAbsent(key.project,project->{
+            var ids=new HashSet<String>();
+            try {
+                for(var row:questions.history(project,request))
+                    if(!"所选资料不可读".equals(row.question())) ids.add(row.id());
+            } catch(ResponseStatusException unavailable) {ids.clear();}
+            return ids;
+        });
+        parents.keySet().removeIf(key->!allowed.get(key.project).contains(key.id));
         return parents;
     }
     private static String root(Map<Link,String> parents,String project,String id) {
@@ -158,7 +174,8 @@ class Usage {
         var period=new Period(from,until);
         var totals=new Totals();
         var groups=new HashMap<Label,Totals>();
-        Map<Link,String> parents=group==Dimension.conversation?conversations(account):Map.of();
+        Map<Link,String> parents=group==Dimension.conversation?conversations(account,request):Map.of();
+        var visibleTasks=new HashMap<Link,Boolean>();
         // A worker killed after claiming the right to send cannot prove dispatch.
         // A persisted provider call takes precedence over this recovery marker.
         var uncertain=new HashSet<String>();
@@ -170,7 +187,15 @@ class Usage {
             JsonNode trace=parse(row.getString(2));
             String project=row.getString(3);
             String conversation=root(parents,project,row.getString(5));
-            var context=new Context(account,project,row.getString(4),conversation,row.getString(6));
+            String job=row.getString(6);
+            if(group==Dimension.task && job!=null && project!=null &&
+                !visibleTasks.computeIfAbsent(new Link(project,job),key->{
+                    try {
+                        var scope=tasks.readScope(key.project,key.id,account);
+                        return scope.target()!=null && !scope.repair();
+                    } catch(ResponseStatusException unavailable) {return false;}
+                })) job=null;
+            var context=new Context(account,project,row.getString(4),conversation,job);
             if(trace.path("calls").asInt()>0) uncertain.remove(context.job);
             boolean retry=row.getBoolean(7);
             totals.add(trace,recorded,period,retry);

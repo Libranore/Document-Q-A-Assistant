@@ -451,27 +451,30 @@ class DeliveryTasks {
     ScopeView scope(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return runs.execute("draft-scope",response,()->{
-            // Do not hold task or member locks while checking GitLab for the open editor.
-            String generation=connectionGeneration(project,account);
-            var task=loadTask(project,id,"");
-            var access=sync.verified(project,account,task.issueRepositoryId);
-            if(access==null) throw new ResponseStatusException(NOT_FOUND);
-            var target=task.target.at(access.repository());
-            var issue=sync.git.optional(access.token(),issuePath(target));
-            if(issue.path("iid").asInt()!=target.issue()) throw new ResponseStatusException(NOT_FOUND);
-            var picks=target.mr()==0?task.picks:List.of(new MergeRequestId(access.id(),target.mr()));
-            var visible=readableMerges(project,account,picks);
-            var current=currentSources(project,account,generation);
-            if(!current.contains(new DraftSource(access.id(),access.repository()))) throw new ResponseStatusException(NOT_FOUND);
-            visible.removeIf(m->!current.contains(new DraftSource(m.repositoryId,m.repository)));
-            boolean partial=visible.size()!=picks.size();
-            boolean repair=partial && task.status()==Status.DRAFT && task.owner.equals(account);
-            Target filtered=partial ? (repair ? new Target(target.repository(),target.issue(),0,
-                target.environment(),target.configuration()) : null) : target;
-            return new ScopeView(id,task.owner,task.status(),task.draftVersion,filtered==null?null:access.id(),
-                filtered,visible,repair,partial?null:task.sha);
-        });
+        return runs.execute("draft-scope",response,()->readScope(project,id,account));
+    }
+
+    ScopeView readScope(String project,String id,String account) {
+        projects.require(project,account);
+        // Do not hold task or member locks while checking GitLab for the open editor.
+        String generation=connectionGeneration(project,account);
+        var task=loadTask(project,id,"");
+        var access=sync.verified(project,account,task.issueRepositoryId);
+        if(access==null) throw new ResponseStatusException(NOT_FOUND);
+        var target=task.target.at(access.repository());
+        var issue=sync.git.optional(access.token(),issuePath(target));
+        if(issue.path("iid").asInt()!=target.issue()) throw new ResponseStatusException(NOT_FOUND);
+        var picks=target.mr()==0?task.picks:List.of(new MergeRequestId(access.id(),target.mr()));
+        var visible=readableMerges(project,account,picks);
+        var current=currentSources(project,account,generation);
+        if(!current.contains(new DraftSource(access.id(),access.repository()))) throw new ResponseStatusException(NOT_FOUND);
+        visible.removeIf(m->!current.contains(new DraftSource(m.repositoryId,m.repository)));
+        boolean partial=visible.size()!=picks.size();
+        boolean repair=partial && task.status()==Status.DRAFT && task.owner.equals(account);
+        Target filtered=partial ? (repair ? new Target(target.repository(),target.issue(),0,
+            target.environment(),target.configuration()) : null) : target;
+        return new ScopeView(id,task.owner,task.status(),task.draftVersion,filtered==null?null:access.id(),
+            filtered,visible,repair,partial?null:task.sha);
     }
 
     private View checkedDraftWrite(HttpServletRequest request,String project,String account,

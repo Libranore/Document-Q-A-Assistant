@@ -163,6 +163,10 @@ test('个人用量按实际外发统计，超时、未知费用与已知估算�
       calls: 1, tokens: 37, costMicros: 74, cacheHits: 1,
     } })
     expect(byTask.totals.calls).toBe(sent)
+    expect((await api.delete(tasks + '/connection')).ok()).toBe(true)
+    const inaccessible = await read(api, '?group=task')
+    expect(inaccessible.totals.calls).toBe(sent)
+    expect(JSON.stringify(inaccessible)).not.toContain(task.id)
     const slow = await ask('支付超时')
     const retry = await api.post(base + '/api/questions', { data: {
       question: '支付超时', manualIds: [id], conversationId: slow[0].conversationId, retryOf: slow[0].turnId,
