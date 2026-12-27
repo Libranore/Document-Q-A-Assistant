@@ -3,10 +3,18 @@ const node = (tag,text) => Object.assign(document.createElement(tag),{textConten
 const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
-let account, migrating=false, owner=false;
+let account, generation, migrating=false, owner=false;
 async function api(url, method='GET', data, headers={}) {
+  if(generation) headers={...headers,'X-Session-Generation':generation};
   const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
+  if(response.status===409 && generation) {
+    const current=await fetch('/api/account-session',{cache:'no-store'});
+    if(!current.ok || (await current.json()).generation!==generation) {
+      reloadSession();
+      throw new Error('账号已切换');
+    }
+  }
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
   const result=text && JSON.parse(text);
@@ -118,7 +126,7 @@ async function unfinished() {
   }));
 }
 async function start() {
-  try { account=(await api('/api/account-session')).account; }
+  try { ({account,generation}=await api('/api/account-session')); }
   catch(error) { if(error.status!==401) throw error; $('auth').hidden=false; return; }
   $('identity').textContent=account; $('session').hidden=false;
   if(!id && params.has('account')) {

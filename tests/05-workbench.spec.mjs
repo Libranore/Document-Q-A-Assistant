@@ -118,3 +118,21 @@ for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(
   await unbind();
   await expect(panel).toContainText('尚未绑定');
 });
+
+test('旧页在会话切换后不能解绑同版本的另一账号',async({page})=>{
+  const bind=async id=>{
+    await register(page.request);
+    expect((await page.request.post('/api/gitlab/token',{data:{token:'pat-'+id}})).ok()).toBe(true);
+  };
+  await bind(8270);
+  await page.goto('/projects.html?account');
+  await expect(page.locator('#oauthState')).toContainText('@reader8270');
+  await page.request.delete('/api/account-session');
+  await bind(8271);
+  page.on('dialog',dialog=>dialog.accept());
+  const stale=page.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
+  await page.locator('#unbind').click();
+  expect((await stale).status()).toBe(409);
+  await expect(page.locator('#oauthState')).toContainText('@reader8271');
+  expect((await (await page.request.get('/api/gitlab')).json()).gitlab.id).toBe(8271);
+});
