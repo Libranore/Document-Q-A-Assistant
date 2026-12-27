@@ -269,20 +269,23 @@ class ProjectQuestions {
     // The old endpoint lists only unfinished runs. A history title must not expose
     // a repository the current viewer can no longer read, even before opening the chat.
     @GetMapping(value="/conversations",params="history=true")
-    List<InquiryRuns.Entry> history(@PathVariable String id,HttpServletRequest request) {
+    List<InquiryRuns.Entry> history(@PathVariable String id,@RequestParam(defaultValue="0") int offset,
+                                     HttpServletRequest request,HttpServletResponse response) {
+        if(offset<0) throw new ResponseStatusException(BAD_REQUEST);
+        final int pageSize=20;
         String account=Accounts.current(request);
         projects.require(id,account);
-        record Title(String key,String question,JsonNode payload,String cutoff) {
-            // Legacy conversations only stored the effective evidence date.
-            Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
-        }
+        record Title(String key,String question,JsonNode payload) {}
         var rows=data.db.query("""
-            select id,question,payload,cutoff from delivery_chat where project=? and account=? order by id
+            select id,question,payload from delivery_chat c left join delivery_chat_order o on o.chat=c.id
+            where project=? and account=?
+            order by coalesce(o.asked_at,cast(c.cutoff as timestamp with time zone)) desc,id limit ? offset ?
             """,(r,i)->new Title(r.getString(1),r.getString(2),
-                sync.decode(r.getString(3),new TypeReference<JsonNode>(){}),r.getString(4)),id,account);
+                sync.decode(r.getString(3),new TypeReference<JsonNode>(){})),id,account,pageSize+1,offset);
         if(rows.isEmpty()) return List.of();
         var readable=readableRepositories(id,account);
-        return rows.stream().sorted(Comparator.comparing(Title::askedAt).reversed()).map(row->new InquiryRuns.Entry(row.key(),
+        if(rows.size()>pageSize) response.setHeader("X-History-Next",Long.toString((long)offset+pageSize));
+        return rows.stream().limit(pageSize).map(row->new InquiryRuns.Entry(row.key(),
             title(row.question(),row.payload(),readable))).toList();
     }
 

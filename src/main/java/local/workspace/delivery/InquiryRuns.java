@@ -54,6 +54,8 @@ class InquiryRuns {
         var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp);
         data.tx.executeWithoutResult(tx->{
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
+            data.db.update("insert into delivery_chat_order(chat,asked_at) values(?,?)",
+                key,java.time.OffsetDateTime.parse(followUp.askedAt()));
             data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources',?,'等待查证')",
                 key,followUp.historical()?at.toString():"current",background?"waiting":"paused");
         });

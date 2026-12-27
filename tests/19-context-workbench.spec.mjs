@@ -212,3 +212,20 @@ test('追问只增加小业务仍保留历史截止日期和分支，允许显�
   expect(changed.scope).toContain('2024-01-20')
   expect(changed.scope).not.toContain('release')
 })
+
+test('分页按提问时刻排序，历史截止日期不能把当前会话推到末页', async ({ request }) => {
+  test.setTimeout(90000)
+  await register(request)
+  const root = await create(request, '跨页记录')
+  const ids = []
+  for (let i = 0; i < 21; i++) {
+    const row = await post(request, root + '/questions', { question, asOf: i === 20 ? '2024-01-10' : '2024-01-20' })
+    ids.unshift(row.id)
+  }
+  const path = root + '/conversations?history=true'
+  const page = await request.get(path)
+  expect((await page.json()).map(e => e.id)).toEqual(ids.slice(0, 20))
+  expect(page.headers()['x-history-next']).toBe('20')
+  expect((await (await request.get(path + '&offset=20')).json()).map(e => e.id)).toEqual(ids.slice(20))
+  expect((await request.get(root + '/conversations/' + ids[20])).status()).toBe(200)
+})
