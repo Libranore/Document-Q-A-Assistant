@@ -2,6 +2,7 @@ import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Landscape } from '@/ui/Landscape'
+import { Repositories } from '@/features/repositories/Repositories'
 import { Badge } from '@/ui/Brand'
 import { type Space, useWorkspace } from './session'
 
@@ -52,6 +53,7 @@ export function Overview(space: Space) {
       <div className="content">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
           <h1>{current ? '项目概览' : '工作概览'}</h1>
+          {current && <div className="ml-auto"><Repositories project={current} identity={identity} /></div>}
           <span className="flex items-center gap-2 text-[13px] text-muted"><CalendarDays size={16} />{date}</span>
         </div>
         <div className="landscape grid min-h-40 content-center gap-3 px-6 py-5">

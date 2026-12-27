@@ -130,7 +130,7 @@ class RepositorySync {
     // The original oauth flag distinguishes a reference to the personal binding from a legacy project secret.
     void invalidatePersonalConnections(String account) {
         data.db.update("""
-            update delivery_repository_sync set generation=?,healthy=false where account=? and
+            update delivery_repository_sync set generation=?,healthy=false,sync_failed=false where account=? and
             (repository_id<>(select repository_id from delivery_project where id=delivery_repository_sync.project)
             or project in (select project from delivery_connection where account=? and oauth=true))
             """,UUID.randomUUID().toString(),account,account);
@@ -170,14 +170,18 @@ class RepositorySync {
         return status(id,account);
     }
     private void resetSources(String id,String account) {
-        data.db.update("update delivery_repository_sync set healthy=false,generation=? where project=? and account=?",
+        data.db.update("update delivery_repository_sync set healthy=false,sync_failed=false,generation=? where project=? and account=?",
             UUID.randomUUID().toString(),id,account);
     }
     void unavailable(String id,String account,Access access) {
+        markUnavailable(id,account,access,false);
+    }
+    private void markUnavailable(String id,String account,Access access,boolean failed) {
         data.tx.executeWithoutResult(tx->{
             if(data.db.update("""
-                update delivery_repository_sync set healthy=false where project=? and account=? and instance=? and repository_id=? and generation=?
-                """,id,account,git.host,access.id(),access.generation)==1 && access.primary)
+                update delivery_repository_sync set healthy=false,sync_failed=(sync_failed or ?)
+                where project=? and account=? and instance=? and repository_id=? and generation=?
+                """,failed,id,account,git.host,access.id(),access.generation)==1 && access.primary)
                 data.db.update("update delivery_connection set healthy=false where project=? and account=?",id,account);
         });
     }
@@ -376,7 +380,7 @@ class RepositorySync {
             return Boolean.TRUE.equals(data.tx.execute(tx->{
                 String now=Instant.now().toString();
                 if(data.db.update("""
-                    update delivery_repository_sync set generation=?,healthy=true,last_success=?
+                    update delivery_repository_sync set generation=?,healthy=true,sync_failed=false,last_success=?
                     where project=? and account=? and instance=? and repository_id=? and generation=?
                     """,UUID.randomUUID().toString(),now,id,account,git.host,access.id(),access.generation)==0) return false;
                 if(access.primary) data.db.update("update delivery_connection set healthy=true,last_success=? where project=? and account=?",now,id,account);
@@ -396,7 +400,7 @@ class RepositorySync {
                 return true;
             }));
         } catch(RuntimeException e) {
-            unavailable(id,account,access);
+            markUnavailable(id,account,access,true);
             if(propagateToolErrors && e instanceof ResponseStatusException failure && failure.getStatusCode().is5xxServerError()) throw failure;
             return false;
         }

@@ -113,3 +113,25 @@ test('单人模式不接管交付基线，空多人库启动后只迁移一次',
   await team.boot(request);
   expect(team.sql(`select count(*) from "delivery_flyway_history" where "version"='1' and "success"`)).toMatch(/\n1\r?\n/);
 });
+
+test('同步失败列归 Flyway 管理，空库与旧库重启保留失败状态',async({request},info)=>{
+  test.setTimeout(150000);
+  for(const kind of ['empty','old','failed']) {
+    const {sql,boot}=database(info,kind);
+    if(kind!=='empty') {
+      sql(legacySchema+legacyTasks+`
+        insert into delivery_member values('p','owner',true);
+        insert into delivery_connection(project,account,credential,healthy,generation) values('p','owner','synthetic',false,'g');
+        insert into delivery_repository(project,instance,repository_id,path) values('p','local',31,'team/frontend');
+        insert into delivery_repository_sync(project,account,instance,repository_id,generation) values('p','owner','local',31,'g');`);
+      if(kind==='failed') sql(`alter table delivery_repository_sync add column if not exists sync_failed boolean default false not null;
+        update delivery_repository_sync set sync_failed=true`);
+    }
+    await boot(request);
+    await boot(request);
+    if(process.env.SYNC_UPGRADE_NEXT_JAR) await boot(request,{MANUAL_TEST_JAR:resolve(process.env.SYNC_UPGRADE_NEXT_JAR)});
+    expect(sql(`select count(*) from "delivery_flyway_history" where "script"='R__repository_sync_failure.sql' and "success"`)).toMatch(/\n1\r?\n/);
+    if(kind!=='empty') expect(sql('select sync_failed from delivery_repository_sync where project=\'p\''))
+      .toMatch(kind==='failed'?/\nTRUE\r?\n/i:/\nFALSE\r?\n/i);
+  }
+});
