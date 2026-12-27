@@ -84,7 +84,16 @@ class WorkbenchSummary {
             scope+=" and t.id=?";
             args.add(task);
         }
-        var joined=project==null?memberships(account):List.of();
+        List<List<String>> joined=project==null?memberships(account):List.of();
+        if(project==null) {
+            // A project joined and left during this request is absent from both
+            // membership reads. Exclude it from the window count as well as the page.
+            if(joined.isEmpty()) scope+=" and 1=0";
+            else {
+                scope+=" and m.project in ("+String.join(",",Collections.nCopies(joined.size(),"?"))+")";
+                joined.forEach(member->args.add(member.get(0)));
+            }
+        }
         String partition=EvidenceSearch.digest(sync.encode(List.of(account,scope,args,joined,request.getSession(false).getAttribute("generation"))));
         String after="";
         if(cursor!=null) {
