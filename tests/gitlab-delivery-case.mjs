@@ -26,7 +26,7 @@ export function deliveryCase(url,token,send){
   const manual=note(12,'交付测试\n'+JSON.stringify({sha:current,environment:prod,scenario,result:'pass'}));
   const notes=[note(11,'今晚先上线，明天补测。')];
   if(stage==='alternative') notes.push(manual);
-  const jobs=stage==='explained'?[81,82,83]:stage==='conflict'?[81,82]:stage==='failed'?[81]:stage==='new' && repo.includes('reviewed')?[84]:stage==='passed'?[82]:[80];
+  const jobs=stage==='explained'?[81,82,83]:stage==='conflict'?[81,82]:stage==='failed'?[81]:stage==='new' && repo.includes('reviewed')?[84]:stage==='passed' || stage==='new' && repo.includes('pinned-')?[82]:[80];
   const file={blob_id:'a'.repeat(40),content:Buffer.from((repo.includes('wrongheading')?'# 沙箱\n':'')+required+'\n保存记录。'+(partial?'\n退款最多重试 2 次。\n写入审计记录。':'')).toString('base64')};
   const versions=[{id:1,head_commit_sha:current,created_at:'2026-03-01T00:00:00Z'}];
   if(sha===next) versions.push({id:2,head_commit_sha:next,created_at:'2026-03-03T00:00:00Z'});

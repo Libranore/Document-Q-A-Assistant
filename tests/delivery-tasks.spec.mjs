@@ -50,6 +50,28 @@ function confirmation(task) {
   const {revision,sha}=task.snapshots.at(-1);
   return {responsibilityVersion:task.responsibilityVersion,revision,sha};
 }
+test('完成指定历史提交立即显示当前版本提示，并与详情回读一致',async({page})=>{
+  const api=page.request;
+  for(const hasNewTask of [false,true]) {
+    const f=await fixture(page,'pinned');
+    await f.stage('new');
+    await post(api,f.root+'/sync',{});
+    const sha='c'.repeat(40);
+    const selected=await post(api,f.root+'/tasks',{issue:17,mr:8,environment:'production',sha});
+    expect(selected.snapshots.at(-1).sha).toBe(sha);
+    if(hasNewTask) expect((await f.create(api)).snapshots.at(-1).sha).toBe('d'.repeat(40));
+    const url=f.root+'/tasks/'+selected.id;
+    const data=confirmation(selected);
+    expect((await post(api,url+'/read',data)).canComplete).toBe(true);
+    const done=await post(api,url+'/complete',data);
+    const reopened=await (await api.get(url)).json();
+    expect(reopened.versionStatus).toBe(hasNewTask?'新版已有核对任务':'当前版本待核对');
+    expect(done.versionStatus).toBe(reopened.versionStatus);
+    expect(done.snapshots.at(-1).sha).toBe(sha);
+    expect(done.completed).toBe(true);
+  }
+});
+
 test('创建、刷新与预取都不记录阅读，负责人显式阅读后另行确认一次',async({page})=>{
   const f=await fixture(page,'explicit'),api=page.request;
   await f.stage('passed');

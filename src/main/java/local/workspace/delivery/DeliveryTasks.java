@@ -516,10 +516,11 @@ class DeliveryTasks {
                     if(view==null) return null;
                 }
                 var expected=confirmation.versions;
+                String observed=null;
                 if(!task.needsMultiReport() && !view.mergeRequests.isEmpty()) {
                     // A selected historical SHA can differ from the head seen before gathering evidence.
                     var merge=view.mergeRequests.get(0);
-                    String observed=data.db.queryForObject("select observed_head from delivery_task where id=?",String.class,id);
+                    observed=data.db.queryForObject("select observed_head from delivery_task where id=?",String.class,id);
                     expected=List.of(new TestedVersion(merge.repositoryId,merge.mr,observed));
                 }
                 if(!currentVersions(project,account,view.mergeRequests,expected)) {
@@ -535,8 +536,9 @@ class DeliveryTasks {
                 // Keep the state and audit (and future outbox entry) in this same transaction.
                 data.db.update("update delivery_task set completed=true where id=?",task.id);
                 event(task.id,"完成",account,account);
+                String status=observed==null?"":singleVersionStatus(project,task,view.target,view.latest().sha,observed);
                 return new View(id,task.creator,account,true,new Reading(task.responsibilityVersion,true,false,false),
-                    false,false,"",events(task),view.snapshots,Status.COMPLETED,view.target,null,view.sha,view.issueRepositoryId,view.mergeRequests);
+                    false,false,status,events(task),view.snapshots,Status.COMPLETED,view.target,null,view.sha,view.issueRepositoryId,view.mergeRequests);
             });
             // A rejected command still commits newly discovered evidence.
             if(confirmed==null) throw new StaleReport();
@@ -665,19 +667,21 @@ class DeliveryTasks {
         var snapshots=visible?stored.stream().map(s->project(s,t,reader.atSnapshot(s.report))).toList():List.<Snapshot>of();
         var latest=snapshots.isEmpty()?null:snapshots.get(snapshots.size()-1);
         boolean completed=task.completed;
-        String status="";
-        if(visible && completed && !stored.get(stored.size()-1).report.sha().equals(merge.path("sha").asText()))
-            status="当前版本待核对";
-        if(!status.isEmpty() && data.db.queryForObject("""
-            select count(*) from delivery_task where project=? and repository=? and ticket=? and mr=? and environment=?
-            and cancellation_reason is null and configuration=? and id<>? and target_sha=? and exists(select 1 from delivery_task_snapshot s where s.task=delivery_task.id)
-            """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),t.configuration(),task.id,merge.path("sha").asText())>0)
-            status="新版已有核对任务";
+        String status=visible && completed && latest!=null?
+            singleVersionStatus(project,task,t,latest.sha,merge.path("sha").asText()):"";
         return new View(task.id,task.creator,task.owner,completed,task.reading(account,visible,latest),
             active && membership.creator().equals(account),
             task.canCancel(account,membership.creator()),status,events(task),snapshots,
             task.status(),visible?t:null,null,visible && !snapshots.isEmpty()?snapshots.get(snapshots.size()-1).sha:null,
             visible?access.id():null,merges);
+    }
+    private String singleVersionStatus(String project,Task task,Target t,String reviewed,String head) {
+        if(reviewed.equals(head)) return "";
+        boolean tracked=data.db.queryForObject("""
+            select count(*) from delivery_task where project=? and repository=? and ticket=? and mr=? and environment=?
+            and cancellation_reason is null and configuration=? and id<>? and target_sha=? and exists(select 1 from delivery_task_snapshot s where s.task=delivery_task.id)
+            """,Integer.class,project,t.repository(),t.issue(),t.mr(),t.environment(),t.configuration(),task.id,head)>0;
+        return tracked?"新版已有核对任务":"当前版本待核对";
     }
     private boolean currentVersions(String project,String account,List<SelectedMerge> merges,List<TestedVersion> versions) {
         for(var merge:merges) {
