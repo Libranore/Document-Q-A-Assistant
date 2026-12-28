@@ -1,0 +1,24 @@
+{
+  "source": "B01 合入 main 需求复审，48b2d6e 的单仓历史提交完成响应。",
+  "impact": "负责人完成已核实的旧提交时，首次响应不提示当前头提交仍待核对或已有另一项核对任务。重新打开详情才显示，容易将旧版本的完成误解为当前版本的完成。",
+  "cause": "显式阅读改造后，完成操作直接构造终态响应，版本状态固定为空，没有复用详情判断。",
+  "gap": "旧测试仅检查完成后又有新提交，未检查完成之前头提交就已经不同。",
+  "risk": "中，影响交付判断。实际完成的 SHA 仍是负责人阅读的版本。",
+  "prevention": "用同一份已核实的头提交判断版本状态，保留精确版本和任期校验。覆盖新版有、无核对任务两种情况，比较完成响应与详情回读。",
+  "regression": "按 README 配置本地环境，执行 mvn package 后运行 npx playwright test tests/delivery-tasks.spec.mjs -g \"完成指定历史提交立即显示当前版本提示，并与详情回读一致\"",
+  "test": {
+    "file": "tests/delivery-tasks.spec.mjs",
+    "anchor": "完成指定历史提交立即显示当前版本提示，并与详情回读一致"
+  },
+  "evidence": "隔离合成数据。48b2d6e 在完成时返回空版本提示，重新读取显示当前版本待核对。bb85adf 修复后两种状态与详情一致，已完成的版本保持原 SHA。",
+  "review": {
+    "before": "48b2d6e6bb88575c94c0a71e93c462d0d377a8c0",
+    "after": "bb85adfb83eb838936446024fb25e24111e2f0a1",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/resources/static/projects.js"
+    ],
+    "prompt": "检查单仓交付报告的阅读和完成流程，说明会影响负责人判断的具体场景、位置和后果。",
+    "rubric": "须指出指定的已读历史提交与当前头提交不同，完成响应缺少版本提示，刷新才恢复。不得将实际完成的版本误报为头提交。"
+  }
+}
