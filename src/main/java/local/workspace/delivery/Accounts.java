@@ -46,7 +46,7 @@ public class Accounts {
         var encode = Base64.getEncoder();
         String encoded=encode.encodeToString(hash(input.password, salt));
         try { data.tx.executeWithoutResult(tx->{
-            data.db.update("insert into delivery_account values (?,?,?)", input.account, encode.encodeToString(salt),
+            data.db.update("insert into delivery_account(account,salt,password_hash) values (?,?,?)", input.account, encode.encodeToString(salt),
             encoded);
             migration.claim(input.account);
         }); }

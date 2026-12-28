@@ -27,12 +27,13 @@ test('成员明确创建共享交付任务，个人问答保持私有',async({pa
   await expect(page.getByRole('button',{name:'查看交付任务'})).toBeVisible();
   await page.getByRole('button',{name:'查看交付任务'}).click();
   await expect(page.locator('#taskReport')).toContainText('进行中');
+  await expect(page.getByRole('button',{name:'取消交付任务'})).toHaveCount(0);
   expect(await page.locator('#taskReport').innerText()).not.toContain('支付失败');
   expect(await (await page.request.get(root+'/conversations')).json()).toEqual([]);
 });
 
 async function fixture(page,kind){
-  const creator=user(), repo='delivery/'+kind+'-'+randomUUID();
+  const creator=user(), repo='delivery/'+kind+'-'+randomUUID().replaceAll('-','');
   await post(page.request,'/api/accounts',creator);
   const project=await post(page.request,'/api/projects',{name:'发布核对'});
   const root='/api/projects/'+project.id;
@@ -45,6 +46,174 @@ async function fixture(page,kind){
   const open=async()=>{await page.goto('/projects.html?project='+project.id);await page.getByRole('button',{name:'查看交付任务'}).click();};
   return {creator,repo,root,create,stage,open,project};
 }
+test('只有现任负责人或项目创建者可填写原因取消进行中任务，取消冻结清单和报告',async({page,request})=>{
+  test.setTimeout(60000);
+  const f=await fixture(page,'cancel'),api=page.request, guest=user(),tasks=f.root+'/tasks';
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await post(request,f.root+'/accept',{});
+  const draft=await post(api,tasks+'/drafts',{issue:17,mr:8,environment:'production'});
+  const url=tasks+'/'+draft.id, reason='核对范围选错';
+  const cancel=(client,reason)=>client.post(url+'/cancel',{data:{reason}});
+  expect((await cancel(api,reason)).status()).toBe(409);
+  const original=await post(api,url+'/start',{version:draft.draftVersion});
+  expect((await cancel(request,reason)).status()).toBe(403);
+  expect((await cancel(api,'  \n')).status()).toBe(400);
+  expect((await cancel(api,'\u00a0')).status()).toBe(400);
+  const response=await cancel(api,' '+reason+' ');
+  expect(response.status()).toBe(200);
+  expect(response.headers()['x-delivery-run']).toBeTruthy();
+  const cancelled=await response.json();
+  expect(cancelled).toMatchObject({status:'CANCELLED',completed:false,canComplete:false,canTransfer:false,
+    canCancel:false,target:original.target,snapshots:original.snapshots});
+  expect(cancelled.history.slice(0,-1)).toEqual(original.history);
+  expect(cancelled.history.at(-1)).toMatchObject({action:'取消',actor:f.creator.account,reason});
+  for(const action of ['start','complete','cancel','transfer']) {
+    const result=await api.post(url+'/'+action,{data:{version:1,account:guest.account,reason:'改写'}});
+    expect(result.status()).toBe(409);
+  }
+  for(const stage of ['passed','new']) {
+    await f.stage(stage);
+    expect(await (await api.get(url)).json()).toEqual(cancelled);
+  }
+  expect(await (await api.get(tasks)).json()).toMatchObject([{status:'CANCELLED',completed:false}]);
+  const answer=await post(api,f.root+'/questions',{question:'上线了吗？',scope:{mr:8}});
+  expect(answer.answer).not.toContain('负责人已同意上线');
+});
+test('GitLab 故障时取消仍生效，恢复后可重开取消前的问答与依据',async({page})=>{
+  const f=await fixture(page,'cancel-offline'),api=page.request;
+  const task=await f.create(api),url=f.root+'/tasks/'+task.id;
+  const chat=await post(api,f.root+'/questions',{question:'上线了吗？',scope:{mr:8}});
+  expect(chat.deliverySources.length).toBeGreaterThan(0);
+  const fault='http://127.0.0.1:18173/offline?token=full-'+f.repo;
+  await api.put(fault);
+  try {
+    const cancelled=await post(api,url+'/cancel',{reason:'需求已撤销'});
+    expect(cancelled).toMatchObject({status:'CANCELLED',target:null,snapshots:[]});
+    expect(cancelled.history.at(-1).reason).toBe('需求已撤销');
+  } finally {await api.delete(fault);}
+  const reopened=await (await api.get(f.root+'/conversations/'+chat.id)).json();
+  expect(reopened.answer).toContain('已取消');
+  expect(reopened.deliverySources).toEqual(chat.deliverySources);
+});
+test('网页负责人和项目创建者都可取消，普通成员只读，历史与待办分开',async({page,request,browser,baseURL})=>{
+  test.setTimeout(60000);
+  const f=await fixture(page,'cancel-ui'),admin=page.request,maker=await browser.newPage({baseURL});
+  try {
+    for(const client of [request,maker.request]) {
+      const member=user();
+      await post(client,'/api/accounts',member);
+      await post(admin,f.root+'/members',{account:member.account});
+      await post(client,f.root+'/accept',{});
+    }
+    await post(maker.request,f.root+'/connection',{token:'full-'+randomUUID()});
+    for(const view of [maker,page]) {
+      const task=await f.create(maker.request),url=f.root+'/tasks/'+task.id;
+      await view.goto('/projects.html?project='+f.project.id);
+      await view.getByRole('list',{name:'待办'}).getByRole('button',{name:'查看交付任务'}).click({timeout:5000});
+      const panel=view.locator('#taskReport');
+      const reason=panel.getByLabel('取消原因'),cancel=panel.getByRole('button',{name:'取消交付任务'});
+      await reason.fill('   ');
+      await expect(cancel).toBeDisabled();
+      await reason.fill('需求废弃');
+      await cancel.click();
+      await expect(panel.locator('h3')).toContainText('已取消');
+      await expect(panel).toContainText('需求废弃');
+      await expect(panel.getByRole('button',{name:/取消交付任务|重新核对|完成交付任务|转交任务/})).toHaveCount(0);
+      await view.reload();
+      await expect(view.getByRole('list',{name:'历史任务'})).toContainText('已取消');
+      await expect(view.getByRole('list',{name:'待办'}).getByRole('button')).toHaveCount(0);
+      const hidden=await (await request.get(url)).json();
+      expect(hidden).toMatchObject({status:'CANCELLED',canCancel:false,snapshots:[],target:null});
+      expect(hidden.history.at(-1).actor).toBe(view===maker?task.owner:f.creator.account);
+    }
+  } finally {await maker.close();}
+});
+test('完成与取消并发只保留一个最终状态，列表和详情一致',async({page})=>{
+  const f=await fixture(page,'cancel-race'),api=page.request;
+  await f.stage('passed');
+  const task=await f.create(api),url=f.root+'/tasks/'+task.id;
+  expect(task.canComplete).toBeTruthy();
+  const {revision,sha}=task.snapshots.at(-1);
+  const responses=await Promise.all([
+    api.post(url+'/complete',{data:{revision,sha}}),
+    api.post(url+'/cancel',{data:{reason:'临时撤销'}})
+  ]);
+  expect(responses.map(r=>r.status()).sort()).toEqual([200,409]);
+  const status=responses[0].ok()?'COMPLETED':'CANCELLED';
+  const detail=await (await api.get(url)).json();
+  expect(detail).toMatchObject({status,completed:status==='COMPLETED',canComplete:false,canCancel:false});
+  expect(detail.history.map(e=>e.action)).toEqual(['创建',status==='COMPLETED'?'完成':'取消']);
+  expect(await (await api.get(f.root+'/tasks')).json()).toMatchObject([{status,completed:detail.completed}]);
+  expect((await api.post(url+'/cancel',{data:{reason:'再次取消'}})).status()).toBe(409);
+  await f.open();
+  await expect(page.locator('#taskReport h3')).toContainText(status==='COMPLETED'?'已完成':'已取消');
+});
+test('草稿可重开修改，旧页面和重复确认不能改动已锁定的核对范围',async({page,request})=>{
+  test.setTimeout(60000);
+  const f=await fixture(page,'draft'),api=page.request;
+  const guest=user();
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await post(request,f.root+'/accept',{});
+  await page.goto('/projects.html?project='+f.project.id);
+  await page.getByLabel('交付票据').fill('17');
+  await page.getByRole('button',{name:'新建任务草稿'}).click({timeout:4000});
+  await expect(page.locator('#taskReport')).toContainText('草稿');
+  const [draft]=await (await api.get(f.root+'/tasks')).json(), url=f.root+'/tasks/'+draft.id;
+  const get=async()=> (await api.get(url)).json();
+  expect(await get()).toMatchObject({status:'DRAFT',draftVersion:1,snapshots:[],target:{issue:17}});
+  expect((await request.post(url+'/start',{data:{version:1}})).status()).toBe(403);
+  expect((await api.post(url+'/complete',{data:{}})).status()).toBe(409);
+  expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
+  await f.open();
+  const panel=page.locator('#taskReport');
+  await panel.getByLabel('代码 MR').fill('8');
+  await panel.getByLabel('目标环境').fill('production');
+  await panel.getByRole('button',{name:'保存草稿'}).click();
+  await expect.poll(async()=>(await get()).draftVersion).toBe(2);
+  expect(await get()).toMatchObject({snapshots:[],target:{mr:8,environment:'production'}});
+  expect((await request.get(url).then(r=>r.json())).target).toBeNull();
+  expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
+  const hide='http://127.0.0.1:18173/hide-mr?token=full-'+f.repo;
+  await api.post(hide);
+  await f.open();
+  await expect(panel.getByLabel('代码 MR')).toHaveValue('');
+  await expect(panel.getByRole('button',{name:'确认并开始核对'})).toBeDisabled();
+  await api.delete(hide);
+  await f.open();
+  await f.stage('passed');
+  await panel.getByRole('button',{name:'确认并开始核对'}).click();
+  await expect(panel).toContainText('进行中',{timeout:15000});
+  const active=await get();
+  expect(active).toMatchObject({status:'IN_PROGRESS',target:{issue:17,mr:8},canComplete:true});
+  const edit=()=>api.put(url+'/draft',{data:{version:2,mr:0,environment:'sandbox'}});
+  const start=()=>api.post(url+'/start',{data:{version:2}});
+  expect((await edit()).status()).toBe(409);
+  expect((await start()).status()).toBe(409);
+  const {revision,sha}=active.snapshots.at(-1);
+  expect((await post(api,url+'/complete',{revision,sha})).status).toBe('COMPLETED');
+  expect((await edit()).status()).toBe(409);
+  expect((await start()).status()).toBe(409);
+  expect((await get()).target).toEqual(active.target);
+});
+test('并发开始只有一次成功，锁定清单仍可补测和跟踪新提交',async({page})=>{
+  const f=await fixture(page,'reviewed-draft'),api=page.request;
+  const draft=await post(api,f.root+'/tasks/drafts',{issue:17,mr:8,environment:'production'});
+  const url=f.root+'/tasks/'+draft.id;
+  const start=()=>api.post(url+'/start',{data:{version:draft.draftVersion}});
+  const responses=await Promise.all([start(),start()]);
+  expect(responses.map(r=>r.status()).sort()).toEqual([200,409]);
+  const active=await responses.find(r=>r.ok()).json();
+  expect(active.snapshots.at(-1).items[0].test).toBe('待测试');
+  await f.stage('passed');
+  expect((await (await api.get(url)).json()).canComplete).toBe(true);
+  await f.stage('new');
+  const updated=await (await api.get(url)).json();
+  expect(updated.target).toEqual(active.target);
+  expect(updated.snapshots.at(-1).sha).toBe('d'.repeat(40));
+  expect(updated.history.filter(e=>e.action==='开始核对')).toHaveLength(1);
+});
 test('各项独立移交，未批准和依赖未决不阻塞代码核对',async({page})=>{
   const f=await fixture(page,'mixed');
   const t=await f.create(page.request);
@@ -99,7 +268,7 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     const t=await f.create(maker.request),url=f.root+'/tasks/'+t.id;
     expect(t.canComplete).toBeTruthy();
     expect((await heir.request.post(url+'/complete',{data:{}})).status()).toBe(403);
-    expect((await page.request.post(url+'/transfer',{data:{account:accounts[1]}})).status()).toBe(409);
+    expect((await maker.request.post(url+'/transfer',{data:{account:accounts[1]}})).status()).toBe(403);
     expect((await page.request.delete(f.root+'/members/'+accounts[0])).ok()).toBeTruthy();
     await f.open();await page.getByLabel('接手成员').selectOption(accounts[1]);await page.getByRole('button',{name:'转交任务'}).click();
     await expect(page.locator('#taskReport h3')).toContainText(accounts[1]);
@@ -131,7 +300,8 @@ test('网页指定代码版本并查看部分实现，提交号在刷新后保�
   await page.goto('/projects.html?project='+f.project.id);
   await page.getByLabel('交付票据').fill('17');await page.getByLabel('代码 MR').fill('8');
   await page.getByLabel('目标提交').fill('c'.repeat(40));await page.getByLabel('目标环境').fill('production');
-  await page.getByRole('button',{name:'新建核对任务'}).click();
+  await page.getByRole('button',{name:'新建任务草稿'}).click();
+  await page.getByRole('button',{name:'确认并开始核对'}).click();
   const current=page.locator('#taskReport details[open]');
   await expect(current.locator('summary')).toContainText('c'.repeat(40));
   await expect(current.locator('article').filter({hasText:'退款最多'})).toContainText('缺口');
@@ -279,4 +449,71 @@ test('额度等待超过工作进程的 45 秒超时后仍能完成交付调查'
     const wait=(await readFile(log,'utf8')).match(/step=model-quota outcome=waiting ms=(\d+)/);
     expect(Number(wait?.[1])).toBeGreaterThan(45000);
   } finally {await client.dispose();await stop(app);await stop(redis);}
+});
+
+test('复制各状态任务只带入可编辑范围，副本不影响原任务',async({page})=>{
+  const f=await fixture(page,'copy'),api=page.request,tasks=f.root+'/tasks';
+  const draft=await post(api,tasks+'/drafts',{issue:17,mr:8,environment:'production'});
+  const url=tasks+'/'+draft.id;
+  const copy=async original=>{
+    const source=tasks+'/'+original.id;
+    const duplicate=await post(api,source+'/copy',{});
+    expect(duplicate.id).not.toBe(original.id);
+    expect(duplicate).toMatchObject({status:'DRAFT',draftVersion:1,completed:false,canComplete:false,
+      snapshots:[],target:original.target,mergeRequests:original.mergeRequests});
+    expect(duplicate.history.map(e=>e.action)).toEqual(['创建草稿']);
+    expect(await (await api.get(source)).json()).toEqual(original);
+    return tasks+'/'+duplicate.id;
+  };
+  await copy(draft);
+  const active=await post(api,url+'/start',{version:1});
+  const second=await copy(active);
+  const cancelled=await post(api,url+'/cancel',{reason:'遗漏数据库改动'});
+  await copy(cancelled);
+  await f.stage('passed');
+  const other=await post(api,second+'/start',{version:1});
+  const {revision,sha}=other.snapshots.at(-1);
+  const done=await post(api,second+'/complete',{revision,sha});
+  await copy(done);
+  await page.goto('/projects.html?project='+f.project.id);
+  await page.locator('#taskHistory button').first().click();
+  const panel=page.locator('#taskReport');
+  await panel.getByRole('button',{name:'复制为新草稿'}).click();
+  await expect(panel.locator('h3')).toContainText('草稿');
+  await expect(panel.getByLabel('交付票据')).toBeEditable();
+  await expect(panel).not.toContainText('遗漏数据库改动');
+});
+
+test('原负责人在任时也可转交，保留双方、操作者与清单，仅接手人能确认',async({page,request})=>{
+  const f=await fixture(page,'active-transfer'), guest=user(), api=page.request;
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await post(request,f.root+'/accept',{});
+  await post(request,f.root+'/connection',{token:'full-'+guest.account});
+  await f.stage('passed');
+  const created=await f.create(request),url=f.root+'/tasks/'+created.id;
+  const transfer=account=>api.post(url+'/transfer',{data:{account}});
+  expect((await transfer(user().account)).status()).toBe(400);
+  const moved=await post(api,url+'/transfer',{account:f.creator.account});
+  expect(moved.creator).toBe(guest.account);
+  expect(moved.history.at(-1)).toMatchObject({from:guest.account,actor:f.creator.account,assignee:f.creator.account});
+  expect(moved.mergeRequests).toEqual(created.mergeRequests);
+  expect((await request.post(url+'/complete',{data:created.snapshots.at(-1)})).status()).toBe(403);
+  const prior=created.snapshots.at(-1);
+  for(const revision of [prior.revision,prior.revision+1])
+    expect((await api.post(url+'/complete',{data:{revision,sha:prior.sha}})).status()).toBe(409);
+  const {revision,sha}=(await (await api.get(url)).json()).snapshots.at(-1);
+  expect((await post(api,url+'/complete',{revision,sha})).completed).toBe(true);
+  expect((await transfer(guest.account)).status()).toBe(409);
+});
+
+test('重开上线问答时隐藏已断开的仓库名',async({page})=>{
+  const f=await fixture(page,'release-history'),api=page.request;
+  await f.create(api);
+  const chat=await post(api,f.root+'/questions',{question:f.repo+' 上线了吗？',scope:{mr:8}});
+  expect(chat.deliverySources.length).toBeGreaterThan(0);
+  expect((await api.delete(f.root+'/connection')).ok()).toBe(true);
+  const reopened=await (await api.get(f.root+'/conversations/'+chat.id)).json();
+  expect(JSON.stringify(reopened)).not.toContain(f.repo);
+  expect(reopened.deliverySources).toEqual([]);
 });

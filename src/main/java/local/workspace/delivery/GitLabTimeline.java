@@ -11,6 +11,7 @@ class GitLabTimeline {
     private final GitLab git;
     GitLabTimeline(GitLab git) { this.git=git; }
     static String notice(String body) {
+        if(body.strip().matches("(?s)^修改建议[：:].+")) return "suggestion";
         if(body.strip().matches("(?s)^(采纳理由|采纳原因|决定理由)[：:].+")) return "adoption";
         if(body.strip().matches("(?s)^(讨论意见|讨论|建议|个人意见)[：:].+")) return "discussion";
         String decision="";
@@ -22,7 +23,7 @@ class GitLabTimeline {
         }
         return decision;
     }
-    History load(String repository,String token,Integer changedMr) {
+    History load(String repository,GitLab.Token token,Integer changedMr) {
         var versions=new ArrayList<Version>();
         var reviews=new ArrayList<Review>();
         var merges=changedMr==null ? git.list(token,GitLab.project(repository)+"/merge_requests?scope=all&state=all")
@@ -64,23 +65,26 @@ class GitLabTimeline {
             // Check the head around the rule read. Current rules are evidence only from observation time.
             var head=git.get(token,mr);
             JsonNode state=git.optional(token,mr+"/approval_state");
-            var rules=state.path("rules");
-            var mandatory=new ArrayList<JsonNode>();
-            rules.forEach(r->{if(r.path("approvals_required").asInt()>0) mandatory.add(r);});
-            if(!mandatory.isEmpty() && mandatory.stream().allMatch(r->r.path("approved").isBoolean())) {
-                String sha=head.required("sha").asText();
-                if(!sha.equals(git.get(token,mr).path("sha").asText())) continue;
-                boolean approved=mandatory.stream().allMatch(r->r.get("approved").asBoolean());
-                var actors=new TreeSet<String>();
-                var labels=new ArrayList<String>();
-                for(var r:mandatory) {
-                    r.path("approved_by").forEach(u->actors.add(u.path("username").asText()));
-                    labels.add(r.path("name").asText()+" "+r.path("approved_by").size()+"/"+r.get("approvals_required").asInt());
-                }
-                reviews.add(new Review(iid,Instant.now(),sha,approved?"rules_met":"rules_pending",
-                    String.join("、",actors),"",String.join("；",labels)));
-            }
+            var rule=ruleReview(iid,head.path("sha").asText(),state);
+            if(rule!=null && rule.sha().equals(git.get(token,mr).path("sha").asText())) reviews.add(rule);
         }
         return new History(versions,reviews);
+    }
+    static Review ruleReview(int iid,String sha,JsonNode state) {
+        var rules=state.path("rules");
+        var mandatory=new ArrayList<JsonNode>();
+        rules.forEach(r->{if(r.path("approvals_required").asInt()>0) mandatory.add(r);});
+        if(!mandatory.isEmpty() && mandatory.stream().allMatch(r->r.path("approved").isBoolean())) {
+            boolean approved=mandatory.stream().allMatch(r->r.get("approved").asBoolean());
+            var actors=new TreeSet<String>();
+            var labels=new ArrayList<String>();
+            for(var r:mandatory) {
+                r.path("approved_by").forEach(u->actors.add(u.path("username").asText()));
+                labels.add(r.path("name").asText()+" "+r.path("approved_by").size()+"/"+r.get("approvals_required").asInt());
+            }
+            return new Review(iid,Instant.now(),sha,approved?"rules_met":"rules_pending",
+                String.join("、",actors),"",String.join("；",labels));
+        }
+        return null;
     }
 }

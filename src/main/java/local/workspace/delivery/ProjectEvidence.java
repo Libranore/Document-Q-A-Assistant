@@ -12,11 +12,14 @@ import static org.springframework.http.HttpStatus.*;
 @Component
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectEvidence {
-    record Scope(String branch,Integer mr,Integer issue,String business) {
+    record Scope(String branch,Integer mr,Integer issue,String business,Long repositoryId,String path) {
+        Scope(String branch,Integer mr,Integer issue,String business) {this(branch,mr,issue,business,null,null);}
+        Scope in(long id) {return new Scope(branch,mr,issue,business,id,path);}
         static final Scope ALL=new Scope("",null,null,"");
         String label() {
             var parts=new ArrayList<String>();
             if(branch!=null && !branch.isBlank()) parts.add("分支 "+branch);
+            if(path!=null) parts.add(path);
             if(mr!=null) parts.add("MR !"+mr);
             if(issue!=null) parts.add("票据 #"+issue);
             if(business!=null && !business.isBlank()) parts.add("小业务 "+business);
@@ -24,7 +27,8 @@ class ProjectEvidence {
         }
         boolean accepts(Document doc) {
             var context=doc.context();
-            return (branch==null || branch.isBlank() || branch.equals(context.branch()) || branch.equals(context.target()))
+            return (path==null || doc.ref().path().equals(path) || doc.ref().path().endsWith("/"+path))
+                && (branch==null || branch.isBlank() || branch.equals(context.branch()) || branch.equals(context.target()))
                 && (mr==null || (!local(doc.ref()) && !ticket(doc.ref()) && mr==doc.ref().mr()))
                 && (issue==null || context.issues().contains(issue))
                 && (business==null || business.isBlank() || context.modules().contains(business));
@@ -44,7 +48,8 @@ class ProjectEvidence {
             doc.context().passage(ref.start()),heading);
     }
     record Business(String module,String name,boolean excluded) {}
-    record Sources(List<Document> documents,boolean online,List<String> roots) {
+    record Sources(List<Document> documents,boolean online,List<String> roots,Map<String,Long> repositories,boolean partial) {
+        Sources(List<Document> documents,boolean online,List<String> roots) {this(documents,online,roots,Map.of(),false);}
         Sources(List<Document> documents,boolean online) { this(documents,online,List.of()); }
         String visibility() {return online?"个人手册、项目共享文档及本人可读 GitLab 资料":"个人手册和项目共享文档（GitLab 未连接或不可读）";}
     }
@@ -58,31 +63,70 @@ class ProjectEvidence {
     }
     static boolean local(Reference ref) {return ref.kind()==SourceKind.SHARED || ref.kind()==SourceKind.PERSONAL;}
     static boolean ticket(Reference ref) {return ref.kind()==SourceKind.ISSUE;}
-    Sources sources(String project,String account,Instant at,Reference pinned) {
-        projects.require(project,account);
-        var docs=new ArrayList<Document>();
-        if(pinned==null || pinned.repository().equals("shared")) docs.addAll(library.readable(project,at,pinned));
-        if(pinned==null || pinned.repository().equals("personal")) docs.addAll(library.personal(account,at,pinned));
-        if(pinned!=null && local(pinned)) return new Sources(docs,false);
-        var access=sync.access(project,account);
-        if(access==null || !sync.status(project,account).connected()) return new Sources(docs,false);
-        String root=GitLab.project(access.repository());
-        try {
-            if(sync.git.optional(access.token(),root).isNull()) {sync.unavailable(project,account,access);return new Sources(docs,false);}
-            var remote=new ArrayList<Document>();
-            if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path()));
-            if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
-            var roots=sync.git.optionalList(access.token(),root+"/repository/tree").stream()
-                .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
-            var current=sync.access(project,account);
-            if(current==null || !current.token().equals(access.token()) || !current.repository().equals(access.repository())) return new Sources(docs,false);
-            docs.addAll(remote);
-            return new Sources(docs,true,roots);
-        } catch(ResponseStatusException e) {
-            if(e.getStatusCode()==NOT_FOUND) throw e;
-            sync.unavailable(project,account,access);
-            return new Sources(docs,false);
+    record Selection(boolean local,Set<Long> ids) {
+        static final Selection ALL=new Selection(true,null);
+        boolean includes(long id) {return ids==null || ids.contains(id);}
+        static Selection parse(Set<String> values) {
+            if(values==null || values.isEmpty()) return ALL;
+            var numbers=new LinkedHashSet<Long>();
+            for(var value:values) {
+                if(value.equals("local")) continue;
+                try {
+                    long number=Long.parseLong(value);
+                    if(number<=0) throw new ResponseStatusException(BAD_REQUEST);
+                    numbers.add(number);
+                } catch(NumberFormatException e) {throw new ResponseStatusException(BAD_REQUEST);}
+            }
+            return new Selection(values.contains("local"),numbers);
         }
+    }
+    Sources questionSources(String project,String account,Instant at,Scope scope) {
+        if(scope==null || scope.repositoryId==null) return sources(project,account,at,null,Selection.ALL);
+        if(scope.repositoryId==0) return sources(project,account,at,null,new Selection(true,Set.of()));
+        return sources(project,account,at,null,new Selection(false,Set.of(scope.repositoryId)));
+    }
+    Sources sources(String project,String account,Instant at,Reference pinned) {
+        return sources(project,account,at,pinned,Selection.ALL);
+    }
+    Sources searchable(String project,String account) {
+        return sources(project,account,Instant.now(),null,Selection.ALL);
+    }
+    Sources sources(String project,String account,Instant at,Reference pinned,Selection selection) {
+        projects.require(project,account);
+        boolean includeLocal=selection.local;
+        var docs=new ArrayList<Document>();
+        if(includeLocal && (pinned==null || pinned.repository().equals("shared"))) docs.addAll(library.readable(project,at,pinned));
+        if(includeLocal && (pinned==null || pinned.repository().equals("personal"))) docs.addAll(library.personal(account,at,pinned));
+        if(selection.ids!=null && selection.ids.isEmpty() || pinned!=null && local(pinned)) return new Sources(docs,false);
+        var roots=new TreeSet<String>();
+        var readable=new LinkedHashMap<String,Long>();
+        var associated=sync.associated(project,account);
+        for(long number:associated) {
+            if(!selection.includes(number)) continue;
+            RepositorySync.Access access=null;
+            try {
+                access=sync.access(project,account,number);
+                if(access==null || !access.healthy()) continue;
+                if(pinned!=null && !pinned.repository().isEmpty() &&
+                    (pinned.repositoryId()!=null?pinned.repositoryId()!=number:!pinned.repository().equals(access.repository()))) continue;
+                String root=GitLab.project(access.repository());
+                var remote=new ArrayList<Document>();
+                if(pinned==null || !ticket(pinned)) remote.addAll(history.documents(project,account,at,pinned==null?null:pinned.path(),access));
+                if(pinned==null || ticket(pinned)) remote.addAll(issues.readable(project,account,access,at,pinned,remote));
+                var modules=sync.git.optionalList(access.token(),root+"/repository/tree").stream()
+                    .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
+                var current=sync.verified(project,account,number);
+                if(current==null || !current.healthy() || !current.token().equals(access.token())) continue;
+                docs.addAll(remote);
+                roots.addAll(modules);
+                readable.put(access.repository(),number);
+            } catch(ResponseStatusException e) {
+                if(e.getStatusCode()==NOT_FOUND) throw e;
+                if(access!=null) sync.unavailable(project,account,access);
+            }
+        }
+        int expected=selection.ids==null?associated.size():selection.ids.size();
+        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,readable.size()<expected);
     }
     List<Business> businesses(String project,Sources sources) {
         var modules=new TreeSet<String>(sources.roots);
@@ -130,7 +174,7 @@ class ProjectEvidence {
     void edit(String project,String account,Business edit) {
         projects.owner(project,account);
         if(edit.module==null || edit.name==null || edit.name.isBlank() || edit.name.length()>120) throw new ResponseStatusException(BAD_REQUEST);
-        if(businesses(project,sources(project,account,Instant.now(),null)).stream().noneMatch(b->b.module.equals(edit.module))) throw new ResponseStatusException(NOT_FOUND);
+        if(businesses(project,searchable(project,account)).stream().noneMatch(b->b.module.equals(edit.module))) throw new ResponseStatusException(NOT_FOUND);
         library.data.tx.executeWithoutResult(tx->{
             library.data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
             library.data.db.update("delete from delivery_business where project=? and module=?",project,edit.module);

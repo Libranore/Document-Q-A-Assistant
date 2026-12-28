@@ -7,20 +7,34 @@
 <form id="auth" hidden><label>账号 <input name="account" required maxlength="64" autocomplete="username"></label>
 <label>密码 <input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>
 <button value="login">登录</button> <button value="register">注册</button></form>
-<div id="session" hidden><span id="identity"></span> <button id="logout">退出账号</button></div>
+<div id="session" hidden><span id="identity"></span> · <a href="/projects.html?account">个人中心</a> <button id="logout">退出账号</button></div>
+<section id="settings" hidden><h2>账号设置</h2><h3>GitLab 绑定</h3><p>授权可在你加入的项目中使用，仓库资料按你的 GitLab 权限读取。</p></section>
 <section id="home" hidden><form id="create"><label>项目名称 <input name="name" required maxlength="120"></label><button>创建项目</button></form><ul id="list"></ul></section>
 <section id="project" hidden><section id="owner" hidden><h2>项目成员</h2><ul id="members"></ul>
 <form id="invite"><label>受邀账号 <input name="account" required></label><button>邀请成员</button></form></section>
-<section id="repository"><h2>GitLab 仓库</h2><p id="connectionState"></p>
-<form id="link" hidden><label>仓库路径 <input name="repository" placeholder="group/project" required></label><button>关联仓库</button></form>
-<p id="hook" hidden></p><form id="connect" hidden><label>个人只读令牌 <input name="token" type="password" autocomplete="off" required></label><button>连接我的 GitLab</button></form>
+<section id="repository"><h2>GitLab 仓库</h2><div id="binding"><p id="oauthState" role="status"></p><button id="authorize" hidden>连接 GitLab</button> <button id="unbind" hidden>解绑 GitLab</button>
+<details id="advanced"><summary>高级选项 · 个人访问令牌</summary>
+<p>请使用本人拥有 read_api 权限的只读令牌。切换后，所有使用个人授权的项目都会改用新凭据。</p>
+<form id="connect" autocomplete="off"><label>个人只读令牌 <input name="token" type="password" maxlength="2048" autocomplete="off" required></label><button>使用个人令牌</button></form>
+</details></div><p id="connectionState"></p>
+<ul id="sources" hidden></ul><p id="partial" hidden>部分资料不可用</p>
+<button id="chooseRepositories" hidden>选择仓库</button>
+<form id="link" hidden><fieldset><legend>选择本人可读的 GitLab 仓库</legend><div id="candidates"></div></fieldset>
+<button type="submit">关联所选仓库</button> <button id="cancelLink" type="button">取消</button></form>
+<p id="hook" hidden></p>
 <button id="sync" hidden>立即同步</button> <button id="disconnect" hidden>断开我的连接</button></section>
 <section><h2>交付任务</h2><form id="newTask">
+<label>需求仓库 <select name="issueRepositoryId"></select></label>
 <label>交付票据 <input type="number" min="1" name="issue" required></label>
-<label>代码 MR <input type="number" min="1" name="mr" required></label>
+<div class="suggestions" aria-live="polite"></div>
+<label>MR 所属仓库 <select name="mrRepositoryId"></select></label>
+<label>代码 MR <input type="number" min="1" name="mr"></label>
+<button type="button" class="addMerge">添加 MR</button><ul class="mergeList"></ul>
 <label>目标提交 <input name="sha" placeholder="默认 MR 最新提交"></label>
-<label>目标环境 <input name="environment" required></label><label>测试配置 <input name="configuration" maxlength="120" placeholder="可选"></label><button>新建核对任务</button></form>
-<ul id="taskList"></ul><section id="taskReport" aria-live="polite"></section></section>
+<label>目标环境 <input name="environment" maxlength="120"></label><label>测试配置 <input name="configuration" maxlength="120" placeholder="可选"></label><button type="submit">新建任务草稿</button></form>
+<h3>待办</h3><ul id="taskList" aria-label="待办"></ul><p id="noTasks" hidden>暂无待办任务</p>
+<section id="archive" hidden><h3>历史任务</h3><ul id="taskHistory" aria-label="历史任务"></ul></section>
+<section id="taskReport" aria-live="polite"></section></section>
 <section><h2>项目资料</h2><form id="folderForm"><label>新文件夹 <input name="name" required maxlength="120"></label><button>创建文件夹</button></form>
 <form id="upload"><label>存放文件夹 <select name="folder" id="uploadFolder"></select></label>
 <label>项目 Markdown <input name="file" type="file" accept=".md,.markdown" required></label><button>上传共享文档</button></form>
@@ -29,7 +43,9 @@
 <section><h2>查找依据</h2><label>分支 <input id="branch"></label> <label>合并请求编号 <input id="mr" type="number" min="1"></label>
 <label>票据编号 <input id="issue" type="number" min="1"></label> <label>小业务 <select id="business" aria-label="小业务"></select></label>
 <div id="businessEdits"></div><ul id="decisions"></ul>
-<form id="search"><label>检索词 <input name="q" required maxlength="500"></label><button>搜索资料</button></form>
+<form id="search"><fieldset><legend>资料来源（不选时搜索全部可用资料）</legend>
+<label><input type="checkbox" name="source" value="local">本地资料</label> <span id="searchSources"></span>
+</fieldset><label>检索截至日期 <input name="asOf" type="date"></label> <label>检索词 <input name="q" required maxlength="500"></label><button>搜索资料</button></form>
 <p id="searchState"></p><ul id="matches"></ul><section id="preview"></section></section><h2>个人问答</h2><ul id="unfinished" aria-label="待继续的问题"></ul><section id="conversation"></section>
-<form id="ask"><label>你的问题 <input name="question" required maxlength="500"></label>
+<form id="ask"><label>问答仓库 <select id="askRepository"><option value="">自动定位</option></select></label><label>你的问题 <input name="question" required maxlength="500"></label>
 <label>查询日期 <input type="date" name="asOf"></label><button>发送问题</button> <button type="button" id="newConversation" hidden>新对话</button></form></section></main></body></html>

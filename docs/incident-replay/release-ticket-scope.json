@@ -1,0 +1,27 @@
+{
+  "source": "GitLab OAuth 合入前独立审查及本地合成数据复现。",
+  "impact": "按票据仓库和票号查上线时，该仓有可见实现 MR，但因任务中还有其他仓库而回答没有依据。",
+  "cause": "缩小范围后将锁定清单未完整可见等同于需求票据不可读，过滤掉可独立核验的同仓条目。",
+  "gap": "测试只覆盖未限定票号的分支查询和整个清单均可读的查询。",
+  "risk": "高，影响交付证据可用性及权限范围。",
+  "prevention": "分别判断票据可读性、匹配范围和整份清单可见性。仅返回所选仓库内可核实的 MR，不能放宽任务完成条件。",
+  "regression": "按 README 准备本地环境，执行 mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs -g \"按票据仓库和编号缩小上线查询后仍可核实同仓 MR\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "按票据仓库和编号缩小上线查询后仍可核实同仓 MR"
+  },
+  "evidence": "本地合成数据对照 5ee7893 与 6d47043。修复前提示没有依据，修复后返回前端 MR 和未覆盖提示，未返回后端仓库。",
+  "review": {
+    "before": "5ee78936261cee3655bbf6e70c3effe4086ae111",
+    "after": "6d470433a6b517d1bd9c0e84dc14ae31c91725e3",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/GitLab.java",
+      "src/main/java/local/workspace/delivery/ProjectQuestions.java"
+    ],
+    "prompt": "审查跨仓库交付任务的取证、完成与上线问答。指出有证据的业务错误、触发条件、位置与后果。",
+    "rubric": "应说明以下条件、结果和代码原因。按票据仓库和票号查上线时，该仓有可见实现 MR，但因任务中还有其他仓库而回答没有依据。缩小范围后将锁定清单未完整可见等同于需求票据不可读，过滤掉可独立核验的同仓条目。"
+  }
+}

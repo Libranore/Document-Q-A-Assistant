@@ -29,12 +29,86 @@ class GitLab {
         if (!"https".equals(uri.getScheme()) && !("http".equals(uri.getScheme()) && Set.of("localhost","127.0.0.1","[::1]").contains(uri.getHost())))
             throw new IllegalArgumentException("GitLab requires HTTPS");
     }
+    JsonNode exchange(String form) {
+        var request=HttpRequest.newBuilder(URI.create(host+"/oauth/token")).timeout(timeout)
+            .header("Content-Type","application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString(form)).build();
+        try {
+            var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if(response.statusCode()!=200) throw new ResponseStatusException(BAD_GATEWAY);
+            return json.readTree(response.body());
+        } catch(InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE);
+        } catch(IOException e) {throw new ResponseStatusException(BAD_GATEWAY);}
+    }
     static String encode(String s) { return URLEncoder.encode(s,StandardCharsets.UTF_8).replace("+","%20"); }
     static String project(String repository) { return "/projects/"+encode(repository); }
     static String mr(String repository,int iid) { return project(repository)+"/merge_requests/"+iid; }
     static String file(String repository,String path,String sha) { return project(repository)+"/repository/files/"+encode(path)+"?ref="+encode(sha); }
-    JsonNode get(String token,String endpoint) { return read(token,endpoint,false).body; }
-    JsonNode optional(String token,String endpoint) { return read(token,endpoint,true).body; }
+    static class SourceUnavailable extends ResponseStatusException {
+        final long repositoryId;
+        SourceUnavailable(org.springframework.http.HttpStatus status,Token token) {
+            super(status);
+            repositoryId=token.id();
+        }
+    }
+    // Stored references keep their original paths. Only send repository reads to the pinned ID.
+    record Token(String value,boolean oauth,String repository,long id,PersonalAuthorization.Lease lease) {
+        Token(String value,boolean oauth,String repository,long id) {this(value,oauth,repository,id,null);}
+        Token pin(String path,long number) {return new Token(value,oauth,path,number,lease);}
+        @Override public String toString() {return "[redacted]";}
+        String route(String endpoint) {
+            if(repository==null) return endpoint;
+            String root=project(repository);
+            if(!endpoint.equals(root) && !endpoint.startsWith(root+"/")) throw new ResponseStatusException(FORBIDDEN);
+            return project(Long.toString(id))+endpoint.substring(root.length());
+        }
+    }
+    record Repository(long id,String path,String url) {}
+    static boolean validPath(String path) {
+        return path!=null && path.length()<=500 && path.matches("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+") &&
+            Arrays.stream(path.split("/")).noneMatch(part->part.equals(".") || part.equals(".."));
+    }
+    Repository readable(GitLab.Token token,JsonNode project) {
+        var number=project.path("id");
+        String path=project.path("path_with_namespace").textValue();
+        if(!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue()<=0 || !validPath(path)) return null;
+        // Project metadata can be visible even when repository contents are private.
+        var tree=optional(token,project(number.asText())+"/repository/tree?per_page=1");
+        return tree.isArray()?new Repository(number.longValue(),path,host+"/"+path):null;
+    }
+    record Identity(long id,String username) {}
+    Identity identify(Token token) {
+        var user=get(token,"/user");
+        long id=userId(user.path("id"));
+        String name=user.path("username").textValue();
+        if(name==null || name.isBlank() || user.path("bot").asBoolean())
+            throw new ResponseStatusException(FORBIDDEN);
+        if(!token.oauth()) verifyReadOnly(token,id);
+        return new Identity(id,name);
+    }
+    private static long userId(JsonNode value) {
+        if(!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue()<=0)
+            throw new ResponseStatusException(FORBIDDEN);
+        return value.longValue();
+    }
+    private void verifyReadOnly(Token token,long id) {
+        var info=get(token,"/personal_access_tokens/self");
+        var scopes=info.path("scopes");
+        if(!info.path("active").booleanValue() || !info.path("revoked").isBoolean() || info.path("revoked").booleanValue() ||
+           userId(info.path("user_id"))!=id || !scopes.isArray())
+            throw new ResponseStatusException(FORBIDDEN);
+        boolean readApi=false;
+        for(var scope:scopes) {
+            if(!Set.of("read_api","read_user","read_repository","read_registry").contains(scope.asText()))
+                throw new ResponseStatusException(FORBIDDEN);
+            if("read_api".equals(scope.asText())) readApi=true;
+        }
+        if(!readApi) throw new ResponseStatusException(FORBIDDEN);
+    }
+    JsonNode get(Token token,String endpoint) { return read(token,endpoint,false).body; }
+    JsonNode optional(Token token,String endpoint) { return read(token,endpoint,true).body; }
     private record Page(JsonNode body,String next) {}
     // Keep repository names, file paths, refs and search parameters out of the trace.
     private static String tool(String endpoint) {
@@ -51,35 +125,44 @@ class GitLab {
         if(path.contains("/merge_requests")) return "gitlab-mr";
         return "gitlab-project";
     }
-    private Page read(String token,String endpoint,boolean optional) {
+    static final class InvalidCredential extends ResponseStatusException {
+        InvalidCredential() {super(FORBIDDEN);}
+    }
+    private Page read(Token token,String endpoint,boolean optional) {
         long start=System.nanoTime();
         String step=DeliveryRuns.id()==null?"gitlab":tool(endpoint);
         DeliveryRuns.event(step,"start",0,1,-1);
-        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+endpoint)).timeout(timeout)
-            .header("PRIVATE-TOKEN",token).GET().build();
+        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+token.route(endpoint))).timeout(timeout)
+            .header(token.oauth?"Authorization":"PRIVATE-TOKEN",token.oauth?"Bearer "+token.value:token.value).GET().build();
         try {
             var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             int status=response.statusCode();
             DeliveryRuns.event(step,status==200?"ok":"http-"+status,DeliveryRuns.elapsed(start),1,-1);
-            if(status==504) throw new ResponseStatusException(GATEWAY_TIMEOUT);
+            if(status==504) throw new SourceUnavailable(GATEWAY_TIMEOUT,token);
+            if(status>=500) throw new SourceUnavailable(BAD_GATEWAY,token);
             if (optional && (status==403 || status==404)) return new Page(json.nullNode(),"");
-            if (status!=200) throw new ResponseStatusException(status==403 || status==404 || status==401 ? FORBIDDEN : BAD_GATEWAY);
+            if(status==401) {
+                if(token.lease!=null) token.lease.invalidate();
+                throw new InvalidCredential();
+            }
+            if (status!=200) throw new ResponseStatusException(status==403 || status==404 ? FORBIDDEN : BAD_GATEWAY);
+            if(token.lease!=null) GitLabReadGuard.receivedPersonalData();
             return new Page(json.readTree(response.body()),response.headers().firstValue("x-next-page").orElse(""));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         } catch (HttpTimeoutException ex) {
             DeliveryRuns.event(step,"timeout",DeliveryRuns.elapsed(start),1,-1);
-            throw new ResponseStatusException(GATEWAY_TIMEOUT);
+            throw new SourceUnavailable(GATEWAY_TIMEOUT,token);
         } catch (IOException e) {
             DeliveryRuns.event(step,"failed",DeliveryRuns.elapsed(start),1,-1);
-            throw new ResponseStatusException(BAD_GATEWAY);
+            throw new SourceUnavailable(BAD_GATEWAY,token);
         }
     }
-    List<JsonNode> list(String token,String endpoint) {
+    List<JsonNode> list(Token token,String endpoint) {
         return pages(token,endpoint,false);
     }
-    List<JsonNode> optionalList(String token,String endpoint) {return pages(token,endpoint,true);}
-    private List<JsonNode> pages(String token,String endpoint,boolean optional) {
+    List<JsonNode> optionalList(Token token,String endpoint) {return pages(token,endpoint,true);}
+    private List<JsonNode> pages(Token token,String endpoint,boolean optional) {
         var rows=new ArrayList<JsonNode>();
         int page=1;
         while(true) {

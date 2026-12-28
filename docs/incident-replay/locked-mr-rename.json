@@ -1,0 +1,26 @@
+{
+  "source": "GitLab OAuth 合入前独立审查及本地合成数据复现。",
+  "impact": "仓库改名后原票据正文仍使用旧路径，已锁定的同一 MR 被当作清单缺项，负责人无法完成。",
+  "cause": "只用当前路径解释票据中的 MR 名，忽略已由锁定清单和快照确认的同一身份。",
+  "gap": "初次测试替身在改名时一并更新了票据正文。",
+  "risk": "高，影响交付证据可用性及权限范围。",
+  "prevention": "保留未修改的原票据作回归。历史别名仅可关联仍在清单中的仓库 ID 和 MR，冲突名称不得替换原仓库。",
+  "regression": "按 README 准备本地环境，执行 mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs -g \"在办任务的仓库改名后可重新核实测试，证据只指向同一 ID 的现路径\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "在办任务的仓库改名后可重新核实测试，证据只指向同一 ID 的现路径"
+  },
+  "evidence": "本地合成数据对照 5ee7893 与 6d47043。旧票据下在办任务不可完成。修复后保持原有版本和独立条目，回滚仍受旧失败约束。",
+  "review": {
+    "before": "5ee78936261cee3655bbf6e70c3effe4086ae111",
+    "after": "6d470433a6b517d1bd9c0e84dc14ae31c91725e3",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/GitLab.java"
+    ],
+    "prompt": "审查跨仓库交付任务的取证、完成与上线问答。指出有证据的业务错误、触发条件、位置与后果。",
+    "rubric": "应说明以下条件、结果和代码原因。仓库改名后原票据正文仍使用旧路径，已锁定的同一 MR 被当作清单缺项，负责人无法完成。只用当前路径解释票据中的 MR 名，忽略已由锁定清单和快照确认的同一身份。"
+  }
+}

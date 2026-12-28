@@ -77,7 +77,7 @@ test('同一组正式与沙箱依据经过检索、业务、分支、时点、�
     const token='full-'+randomUUID(),limitedToken='limited-'+randomUUID();
     await post(page.request,root+'/connection',{token});await post(limited.request,root+'/connection',{token:limitedToken});
     for(const [iid,day] of [[1,'02'],[2,'02'],[3,'11'],[4,'19']]) {
-      const event={object_kind:'merge_request',project:{path_with_namespace:'team/collab'},user:{username:'lead'},
+      const event={object_kind:'merge_request',project:{id:12,path_with_namespace:'team/collab'},user:{username:'lead'},
         object_attributes:{iid,action:'approved',actioned_at:'2026-03-'+day+'T08:00:00Z',last_commit:{id:String(iid).repeat(40)}}};
       expect((await page.request.post(root+'/gitlab-events',{data:event,headers:{'X-Gitlab-Token':link.hookSecret}})).ok()).toBe(true);
     }
@@ -181,7 +181,7 @@ test('审批覆盖业务主体、附加动作与次数，原对话可追问理�
   const link=await post(client,root+'/repository',{repository:'team/collab'});
   await post(client,root+'/connection',{token:'full-'+randomUUID()});
   for(const iid of [1,2]){
-    const data={object_kind:'merge_request',project:{path_with_namespace:'team/collab'},user:{username:'lead'},
+    const data={object_kind:'merge_request',project:{id:12,path_with_namespace:'team/collab'},user:{username:'lead'},
       object_attributes:{iid,action:'approved',actioned_at:'2026-03-02T08:00:00Z',last_commit:{id:String(iid).repeat(40)}}};
     expect((await client.post(root+'/gitlab-events',{data,headers:{'X-Gitlab-Token':link.hookSecret}})).ok()).toBeTruthy();
   }

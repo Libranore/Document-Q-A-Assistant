@@ -31,11 +31,14 @@ class IssueEvidence {
     List<Version> load(RepositorySync.Access access) {
         return numbers(access).stream().map(i->current(access,i)).filter(Objects::nonNull).toList();
     }
+    private String archiveKey(RepositorySync.Access access) {
+        return access.referenceId()==null?access.repository():"gitlab:"+access.referenceId();
+    }
     void archive(String project,String account,RepositorySync.Access access,Version v) {
         data.db.update("""
             insert into delivery_issue_version(project,account,repository,iid,object_id,revision,occurred,title,body)
             values(?,?,?,?,?,?,?,?,?) on conflict do nothing
-            """,project,account,access.repository(),v.iid,v.object,v.revision,Timestamp.from(v.updated),v.title,v.body);
+            """,project,account,archiveKey(access),v.iid,v.object,v.revision,Timestamp.from(v.updated),v.title,v.body);
     }
     List<Document> readable(String project,String account,RepositorySync.Access access,Instant cutoff,Reference pinned,List<Document> merges) {
         var numbers=pinned==null?numbers(access):List.of(pinned.sourceNumber());
@@ -44,7 +47,7 @@ class IssueEvidence {
             var versionNow=current(access,iid);
             if(versionNow==null) continue;
             archive(project,account,access,versionNow);
-            var args=new ArrayList<Object>(List.of(project,account,access.repository(),iid,versionNow.object,Timestamp.from(cutoff)));
+            var args=new ArrayList<Object>(List.of(project,account,archiveKey(access),iid,versionNow.object,Timestamp.from(cutoff)));
             String version="";
             if(pinned!=null) {version=" and revision=?";args.add(pinned.sha());}
             var modules=new TreeSet<String>();
@@ -55,7 +58,7 @@ class IssueEvidence {
                 select revision,occurred,title,body from delivery_issue_version where project=? and account=? and repository=?
                 and iid=? and object_id=? and occurred<=?
                 """+version+" order by occurred desc limit 1",(r,i)->{
-                    var ref=Reference.issue(access.repository(),iid,r.getString(1),"#"+iid+" "+r.getString(3),r.getTimestamp(2).toInstant());
+                    var ref=Reference.issue(access.repository(),access.referenceId(),iid,r.getString(1),"#"+iid+" "+r.getString(3),r.getTimestamp(2).toInstant());
                     return new Document(ref,r.getString(4).isBlank()?r.getString(3):r.getString(4),List.of(),url,url,context);
                 },args.toArray()));
         }
