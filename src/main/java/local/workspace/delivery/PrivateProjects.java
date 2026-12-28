@@ -14,15 +14,17 @@ import static org.springframework.http.HttpStatus.*;
 class PrivateProjects {
     private final DeliveryDatabase data;
     PrivateProjects(DeliveryDatabase data) { this.data = data; }
-    record Project(String id, String name, String creator, boolean accepted) {}
+    record Project(String id, String name, String creator, boolean accepted, String membershipRevision) {}
     record Name(String name) {}
     record Member(String account, boolean accepted) {}
     static final String SELECT = """
-        select p.id,p.name,p.creator,m.accepted from delivery_project p join delivery_member m on m.project=p.id
+        select p.id,p.name,p.creator,m.accepted,coalesce(v.revision,'initial')
+        from delivery_project p join delivery_member m on m.project=p.id
+        left join delivery_membership_revision v on v.project=m.project and v.account=m.account
         where m.account=?
         """;
     private List<Project> projects(String sql, Object... args) {
-        return data.db.query(SELECT + sql, (r,i) -> new Project(r.getString(1), r.getString(2), r.getString(3), r.getBoolean(4)), args);
+        return data.db.query(SELECT + sql, (r,i) -> new Project(r.getString(1), r.getString(2), r.getString(3), r.getBoolean(4),r.getString(5)), args);
     }
     Project require(String id, String account) {
         return projects(" and p.id=? and m.accepted=true", account, id).stream().findFirst()
@@ -52,9 +54,14 @@ class PrivateProjects {
         owner(id, Accounts.current(request));
         if (data.db.queryForList("select account from delivery_account where account=?",String.class,member.account()).isEmpty())
             throw new ResponseStatusException(NOT_FOUND);
-        try { data.db.update("insert into delivery_member values(?,?,false)", id,member.account()); }
-        catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
-        return new Member(member.account(),false);
+        return data.tx.execute(tx -> {
+            try { data.db.update("insert into delivery_member values(?,?,false)", id,member.account()); }
+            catch (DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
+            String revision=UUID.randomUUID().toString();
+            data.db.update("insert into delivery_membership_revision(project,account,revision) values(?,?,?)",
+                id,member.account(),revision);
+            return new Member(member.account(),false);
+        });
     }
     @PostMapping(value="/{id}/accept", consumes="application/json") Project accept(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);

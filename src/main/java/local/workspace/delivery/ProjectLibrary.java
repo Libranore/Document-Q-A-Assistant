@@ -60,12 +60,20 @@ class ProjectLibrary {
     // A shared manual can have gaps. Never infer other versions from its highest number.
     @GetMapping("/documents/{doc}/versions")
     List<Published> versions(@PathVariable String id,@PathVariable String doc,HttpServletRequest request) {
-        member(id,request);
+        String account=Accounts.current(request);
+        Object login=request.getSession(false).getAttribute("generation");
+        String revision=projects.require(id,account).membershipRevision();
         var rows=data.db.query("""
             select v.number,v.filename from delivery_document_version v
-            join delivery_document d on d.id=v.document where d.project=? and d.id=?
+            join delivery_document d on d.id=v.document
+            join delivery_member m on m.project=d.project and m.account=? and m.accepted=true
+            left join delivery_membership_revision r on r.project=m.project and r.account=m.account
+            where d.project=? and d.id=? and coalesce(r.revision,'initial')=?
             order by v.number desc
-            """,(r,i)->new Published(r.getInt(1),r.getString(2)),id,doc);
+            """,(r,i)->new Published(r.getInt(1),r.getString(2)),account,id,doc,revision);
+        if(!account.equals(Accounts.current(request)) || !Objects.equals(login,request.getSession(false).getAttribute("generation"))
+            || !revision.equals(projects.require(id,account).membershipRevision()))
+            throw new ResponseStatusException(CONFLICT);
         if(rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
         return rows;
     }

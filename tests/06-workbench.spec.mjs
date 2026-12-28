@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, writeFileSync } from 'node:fs';
+import { delimiter, resolve } from 'node:path';
+import { startApp, stop } from './runtime-app.mjs';
+import { startRedis } from './redis-server.mjs';
 
 async function post(api,url,data) {
   const response=await api.post(url,{data});
@@ -54,6 +59,62 @@ test('只公开选定的改名版与原文，不泄露私人首版文件名、�
 });
 
 const button=(page,name)=>page.getByRole('button',{name,exact:true});
+
+test('版本查询首次验权后移除或重邀成员，旧响应不返回新版文件名和版本号',async({playwright},info)=>{
+  test.setTimeout(90000);
+  const jar=info.outputPath('barrier.jar'), classes='BOOT-INF/classes';
+  copyFileSync(resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar'),jar);
+  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:info.outputDir,windowsHide:true});
+  run('jar','xf',jar,'BOOT-INF/lib',classes);
+  run('javac','-encoding','UTF-8','-cp',classes+delimiter+'BOOT-INF/lib/*','-d',classes,resolve('tests/VersionBarrier.java'));
+  run('jar','uf',jar,classes+'/local/workspace/delivery/VersionBarrier.class');
+  const redis=startRedis(18864);
+  const app=startApp(18863,18864,{MANUAL_TEST_JAR:jar,VERSION_BARRIER:info.outputDir,
+    DELIVERY_JDBC_URL:'jdbc:h2:mem:versions;MODE=PostgreSQL;DB_CLOSE_DELAY=-1'});
+  const baseURL='http://127.0.0.1:18863';
+  const owner=await playwright.request.newContext({baseURL});
+  const reader=await playwright.request.newContext({baseURL});
+  try {
+    await expect.poll(async()=> (await owner.get('/projects.html').catch(()=>null))?.status(),{timeout:30000}).toBe(200);
+    await register(owner);
+    const {account}=await register(reader);
+    const root='/api/projects/'+(await post(owner,'/api/projects',{name:'并发撤权'})).id;
+    const join=async()=>{
+      await post(owner,root+'/members',{account});
+      await post(reader,root+'/accept',{});
+    };
+    await join();
+    const manual=await upload(owner,null,'已发布.md','第一版');
+    const publish=version=>post(owner,root+'/shares',{manual,version});
+    const url=root+'/documents/'+(await publish(1)).id+'/versions';
+    await upload(owner,manual,'保持私有.md','第二版');
+    for(const [step,version] of [['removed',3],['rejoined',4]]) {
+      const filename='移除后发布'+version+'.md';
+      await upload(owner,manual,filename,'合成资料');
+      const pending=reader.get(url,{headers:{'X-Test-Barrier':step}});
+      try {
+        await expect.poll(()=>existsSync(info.outputPath(step+'.ready'))).toBe(true);
+        expect((await owner.delete(root+'/members/'+account)).ok()).toBe(true);
+        await publish(version);
+        if(step==='rejoined') await join();
+      } finally {writeFileSync(info.outputPath(step+'.release'),'')}
+      const response=await pending;
+      expect.soft(response.status()).toBe(step==='removed'?404:409);
+      expect.soft(await response.text()).not.toMatch(/"number"|"filename"|移除后发布/);
+      if(step==='removed') await join();
+      for(const api of [owner,reader]) {
+        const rows=await (await api.get(url)).json();
+        expect(rows[0]).toEqual({number:version,filename});
+        expect(rows.map(row=>row.number)).toEqual(version===3?[3,1]:[4,3,1]);
+      }
+    }
+  } finally {
+    await owner.dispose();
+    await reader.dispose();
+    await stop(app);
+    await stop(redis);
+  }
+});
 
 test('工作台指定版本共享、归档与项目目录整理，失去成员资格时遮蔽原文',async({page,request},info)=>{
   test.setTimeout(60000);
