@@ -3,6 +3,7 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const deepReads = new Map()
 const toolReads = []
 const selectedReads = []
 const failures=new Set(),revoked=new Set(),updates=new Set();
@@ -30,6 +31,12 @@ createServer(async(req,res)=>{
     const target=url.searchParams.has('duringReview')?delayedNotes:integrationNotes;
     target.set(Number(url.searchParams.get('user')),rows);
     return send({});
+  }
+  if (url.pathname === '/deep') {
+    const key = url.searchParams.get('token')
+    if (req.method === 'PUT') deepReads.set(key, { held: true, reads: [] })
+    if (req.method === 'DELETE') deepReads.get(key).held = false
+    return send(deepReads.get(key))
   }
   if(url.pathname==='/health') return send({});
   if(url.pathname==='/offline') {
@@ -161,9 +168,30 @@ createServer(async(req,res)=>{
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if (userId === 9929 && updates.has('9929/timeout') && url.pathname.endsWith('/repository/tree')) return send({}, 504)
   if(match && !allowed(projectPath)) return send({},403);
-  if(([921,922,923,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if(((userId >= 25001 && userId <= 25009) || [921,922,923,9836,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
+    const run = deepReads.get(token)
+    if (run && id === 21) {
+      if (path === '/issues/52') {
+        run.reads.push('issue')
+        return send({ iid: 52, id: 57, project_id: 21, updated_at: date(1),
+          title: '支付', description: '- [ ] 联调失败后最多重试 5 次。' })
+      }
+      if (path === '/merge_requests/52') {
+        run.reads.push('mr')
+        while (run.held && !res.destroyed) await new Promise(resolve => setTimeout(resolve, 20))
+        if (userId === 25004) return send({}, 503)
+        if (userId === 25006) return send({}, 504)
+        return send({ iid: 52, sha: code, source_branch: 'pay' })
+      }
+      if (path === '/pipelines') {
+        run.reads.push('tests-' + url.searchParams.get('sha'))
+        if (userId === 25007) res.setHeader('x-next-page', '2')
+        return send([{ id: 1, sha: second }, { id: 3, sha: code }])
+      }
+      if (path.startsWith('/pipelines/') || path.startsWith('/jobs/')) run.reads.push(path)
+    }
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};

@@ -183,7 +183,13 @@ class DecisionInquiry {
             this(previousId,query,previousEnvironment,reason,historical,java.time.Instant.now().toString());
         }
     }
-    record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp) {
+    record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp,String depth,DeepInvestigation.Findings findings) {
+        Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp,String depth) {
+            this(plan,answer,scope,followUp,depth,null);
+        }
+        Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp) {
+            this(plan,answer,scope,followUp,null);
+        }
         Investigation(Plan plan,ApprovalHistory.Answer answer) {this(plan,answer,ProjectEvidence.Scope.ALL,null);}
         String query(String question) {return followUp==null?question:followUp.query;}
     }

@@ -35,14 +35,15 @@ class InquiryRuns {
     private final CandidateSearch search;
     private final ApprovalHistory history;
     private final DecisionInquiry worker;
+    private final DeepInvestigation deep;
     private final int budget;
     private final ModelTrace traces;
     InquiryRuns(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,ProjectEvidence evidence,
-                CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,ModelTrace traces,
+                CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,ModelTrace traces,DeepInvestigation deep,
                 @Value("${delivery.inquiry-step-budget:3}") int budget,
                 @Value("${delivery.inquiry-lease-ms:90000}") long leaseMs) {
         if(leaseMs<1000) throw new IllegalArgumentException("delivery.inquiry-lease-ms must be at least 1000");
-        this.traces=traces;
+        this.traces=traces; this.deep=deep;
         this.leaseMs=leaseMs;
         if(budget<1) throw new IllegalArgumentException("delivery.inquiry-step-budget must be positive");
         this.data=data;this.projects=projects;this.sync=sync;this.evidence=evidence;
@@ -92,10 +93,10 @@ class InquiryRuns {
         return List.copyOf(deleted);
     }
 
-    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial) {
+    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial,String depth) {
         String key=UUID.randomUUID().toString();
         var plan=new Plan("",EvidenceSearch.environment(followUp.query()),followUp.reason()?"reason":"decision");
-        var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp);
+        var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp,depth);
         data.tx.executeWithoutResult(tx->{
             guardParent(project,account,followUp.previousId());
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
@@ -142,7 +143,7 @@ class InquiryRuns {
             var old = result.followUp();
             var follow = new FollowUp(key,result.query(original.question),old == null ? "" : old.previousEnvironment(),
                 old != null && old.reason(),!"current".equals(original.timeScope));
-            var next = create(project,account,original.question,original.at,result.scope(),follow,true,result.answer().partial());
+            var next = create(project,account,original.question,original.at,result.scope(),follow,true,result.answer().partial(),result.depth());
             data.db.update("insert into delivery_inquiry_event(chat,event_id,description,payload) values(?,'retry','',?)",key,next);
             return next;
         });
@@ -179,7 +180,22 @@ class InquiryRuns {
         try {
             var initial=loadCheckpoint(key,project,account);
             var scope=initial.result.scope();
-            boolean quick=QuickLookup.quick(initial.result.query(initial.question));
+            if(DeepInvestigation.delivery(initial.result)) {
+                if(attempt.claim().containsKey("skip")) return;
+                attempt.trace.stage("deep-investigation");
+                var findings=deep.investigate(project,account,scope,initial.result.plan().scope(),n->{
+                    projects.require(project,account);
+                    charge(key,token,n);
+                },attempt::renew);
+                attempt.trace.stage(findings.sha()==null?"deep-incomplete":"deep-tests");
+                attempt.answer=new Answer("",List.of(),!findings.gap().isEmpty() || findings.tests().isEmpty());
+                save(project,account,key,token,"done",new Investigation(initial.result.plan(),attempt.answer,
+                    scope,initial.result.followUp(),"deep",findings));
+                attempt.phase="done";
+                outcome="complete";
+                return;
+            }
+            boolean quick="quick".equals(initial.result.depth()) || QuickLookup.quick(initial.result.query(initial.question));
             var connection=quick || scope!=null && (scope.strict() || Objects.equals(scope.repositoryId(),0L))?null:sync.initialize(project,account);
             if(connection!=null && (connection.connected() || connection.gitlab()!=null && !connection.paused() && !connection.expired()
                     && connection.associated())) {
@@ -291,18 +307,18 @@ class InquiryRuns {
                 new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true);
             if(ranked.metrics().hit()) trace.stage("candidate-cache-hit");
             var hits=ranked.hits();
-            boolean quick=QuickLookup.quick(query);
+            boolean quick="quick".equals(checkpoint.result.depth()) || QuickLookup.quick(query);
             if(quick) trace.stage("quick-lookup");
             boolean partial=phase.equals("sources") && sources.online() && !quick;
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
-                history.answer(query,plan,hits,checkpoint.at);
+                history.investigate(query,plan,hits,checkpoint.at,scope,checkpoint.result.depth());
             String notice=ranked.notice().isBlank()?this.answer.keywordNotice():ranked.notice();
             if(!ranked.notice().isBlank()) trace.stage("keyword-incomplete");
             answer=new Answer(answer.text(),answer.citations(),sources.partial() || this.answer.partial(),notice);
             Phase next=Phase.read(tool.next());
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);
             phase=phase.equals("sources") && !sources.online()?"done":next.code();
-            save(project,account,key,token,phase,new Investigation(plan,answer,scope,follow));
+            save(project,account,key,token,phase,new Investigation(plan,answer,scope,follow,checkpoint.result.depth()));
             this.answer=answer;
             trace.stage(tool.phase());
             remaining--;

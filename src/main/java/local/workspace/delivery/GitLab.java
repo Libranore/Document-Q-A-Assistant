@@ -125,7 +125,7 @@ class GitLab {
         long start=System.nanoTime();
         String step=DeliveryRuns.id()==null?"gitlab":tool(endpoint);
         DeliveryRuns.event(step,"start",0,1,-1);
-        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+token.route(endpoint))).timeout(QuestionTools.remaining(timeout))
+        var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+token.route(endpoint))).timeout(DeepInvestigation.beforeRead(QuestionTools.remaining(timeout)))
             .header(token.oauth?"Authorization":"PRIVATE-TOKEN",token.oauth?"Bearer "+token.value:token.value).GET().build();
         try {
             var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

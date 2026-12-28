@@ -1,3 +1,4 @@
+import { ConfirmDepth, Depth, type Estimate } from './Depth'
 import { Materials, type Selection } from './Materials'
 import { HistoryPicker, Privacy, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
@@ -12,7 +13,7 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 type Props = { identity: Identity; project: Project; assistant?: ProjectAssistant }
 type Entry = { id: string; question: string }
 type Chat = Entry & {
-  scope: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
+  scope: string; depth?: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
   citations?: { repository?: string; href: string; path: string; sha: string; label: string; quote: string }[]
   run?: { status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
   deliverySources?: { url: string; quote: string; digest: string }[]
@@ -102,6 +103,8 @@ function Workspace(props: Props) {
   const [selected, select] = useState<string | undefined>(assistant?.draft?.selected)
   const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected), active)
   const [repository, setRepository] = useState(assistant?.draft?.fields?.repository ?? '')
+  const [estimate, setEstimate] = useState<Estimate>()
+  const filters = useRef<HTMLDetailsElement>(null)
   const [choices, setChoices] = useState<number[]>([])
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
@@ -130,6 +133,7 @@ function Workspace(props: Props) {
     if (!revoked || !requested) return
     pending.current?.abort()
     queue(undefined)
+    setEstimate(undefined)
     context.clear()
     context.setMaterials({ mode: requested.mode, pages: [], merges: [] })
     setChoices([])
@@ -200,6 +204,7 @@ function Workspace(props: Props) {
   }
 
   function open(id?: string) {
+    setEstimate(undefined)
     context.clear()
     assistant?.remember(id)
     queue(undefined)
@@ -246,12 +251,27 @@ function Workspace(props: Props) {
       question, conversationId: selected ?? null, asOf: field('asOf'),
       scope: Object.values(resolved.scope).some(value => value !== '' && value !== null) ? resolved.scope : null,
     }
-    if (busy && selected) {
-      if (action === 'queue') queue({ after: selected, status: 'complete', body })
-      else stop(body)
-      return
+    function dispatch(depth: string) {
+      setEstimate(undefined)
+      const request = { ...body, ...(depth === 'auto' ? {} : { depth }), ...(depth === 'deep' ? { confirmed: true } : {}) }
+      if (busy && selected) {
+        if (action === 'queue') queue({ after: selected, status: 'complete', body: request })
+        else stop(request)
+      } else ask(request)
     }
-    ask(body)
+    const depth = field('depth')
+    const s = body.scope
+    if (depth === 'deep' || depth === 'auto' && (s?.issue || /#\d/.test(question)) &&
+      (s?.mr || /!\d/.test(question)) && /交付|测试|验收/.test(question)) {
+      const range = [s?.repositoryId === 0 ? '本地资料' : sources.find(r => r.id === s?.repositoryId)?.path,
+        s?.issue && '#' + s.issue, s?.mr && '!' + s.mr, s?.branch, s?.business, body.asOf,
+        selection && (selection.mode === 'strict' ? '仅选材' : '优先选材'),
+        ...selection?.merges.map(m => m.repositoryId + ' !' + m.mr + ' · ' + m.sha) ?? [],
+        ...selection?.pages.map(p => p.document + ' V' + p.version) ?? [],
+        !selection && current?.scope].filter(Boolean).join(' · ') || '本项目可读资料'
+      return setEstimate({ question, range, submit: dispatch })
+    }
+    dispatch(depth)
   }
 
   function stop(next?: QuestionBody) {
@@ -264,10 +284,20 @@ function Workspace(props: Props) {
 
   function retry() {
     if (!selected) return
-    void submit('/conversations/' + encodeURIComponent(selected) + '/retry', {}, result => {
-      if (result.id) open(result.id)
-      void history.refetch()
-    })
+    const again = (confirmed: boolean) => void submit('/conversations/' + encodeURIComponent(selected) + '/retry',
+      { confirmed }, result => {
+        if (result.id) open(result.id)
+        void history.refetch()
+      })
+    if (current?.depth !== 'deep') return again(false)
+    setEstimate({ question: current.question, range: current.scope, submit: depth => {
+      setEstimate(undefined)
+      if (depth === 'deep') again(true)
+      else {
+        const request = { question: current.question, depth, asOf: '', scope: null, conversationId: selected }
+        ask(request)
+      }
+    } })
   }
 
   useEffect(() => {
@@ -370,6 +400,13 @@ function Workspace(props: Props) {
               onClick={() => open(current.previousId)}>查看上一轮</Button>}
           </article>
         )}
+        {estimate && <ConfirmDepth estimate={estimate} close={narrow => {
+          setEstimate(undefined)
+          if (narrow && filters.current) {
+            filters.current.open = true
+            filters.current.scrollIntoView?.({ block: 'center' })
+          }
+        }} />}
         {error && <p role="alert">{error}</p>}
         {queued && <p role="status">已排队，当前轮次结束后发送。
           <Button variant="link" onClick={() => queue(undefined)}>取消排队</Button></p>}
@@ -394,7 +431,8 @@ function Workspace(props: Props) {
               </div>
               {(listing.isError || listing.data?.partial) &&
                 <p className="text-sm text-muted">部分仓库暂不可读，仍可查询本地资料。</p>}
-              <details>
+              <Depth initial={context.fields.depth} />
+              <details ref={filters}>
                 <summary className="cursor-pointer text-sm text-link">限定查证范围</summary>
                 <div className="mt-2 grid gap-3 @md:grid-cols-2">
                   <label>分支<input name="branch" defaultValue={context.fields.branch} /></label>
