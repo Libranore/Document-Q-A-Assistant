@@ -119,6 +119,73 @@ for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(
   await expect(panel).toContainText('尚未绑定');
 });
 
+test('旧项目页换绑冲突后清空旧原文和检索结果，保留新身份及可读来源',async({page,request})=>{
+  const user={account:'preview-'+randomUUID(),password:'synthetic-password'};
+  expect((await request.post('/api/accounts',{data:user})).ok()).toBe(true);
+  expect((await page.request.post('/api/account-session',{data:user})).ok()).toBe(true);
+  const bind=n=>request.post('/api/gitlab/token',{data:{token:'pat-'+n}});
+  expect((await bind(955)).ok()).toBe(true);
+  const {id}=await (await request.post('/api/projects',{data:{name:'预览换绑'}})).json();
+  const root='/api/projects/'+id;
+  expect((await request.post(root+'/repositories',{data:{repositoryIds:[31,21]}})).ok()).toBe(true);
+  const sync=async()=>expect((await request.post(root+'/sync',{data:{}})).ok()).toBe(true);
+  await sync();
+  page.on('dialog',dialog=>dialog.accept());
+  await page.goto('/projects.html?project='+id);
+  const panel=page.locator('#oauthState'), matches=page.locator('#matches'), preview=page.locator('#preview');
+  await expect(panel).toContainText('@reader955');
+  const search=async()=>{
+    await page.locator('#search input[name=q]').fill('重试');
+    await page.locator('#search button').click();
+    await expect(matches).toContainText('team/frontend');
+  };
+  await search();
+  await matches.getByRole('button',{name:/team\/pay/}).first().click();
+  await expect(preview).toContainText('team/pay');
+  const tab=await page.context().newPage();
+  await tab.goto(page.url());
+  await expect(tab.locator('#oauthState')).toContainText('@reader955');
+  await tab.locator('#search input[name=q]').fill('重试');
+  await tab.locator('#search button').click();
+  const hit=tab.locator('#matches').getByRole('button',{name:/team\/pay/}).first();
+  await expect(hit).toBeVisible();
+  const {hits}=await (await request.get(root+'/search?q=重试&source=21')).json();
+  const url=new URL(hits[0].href,page.url());
+  let release, ready;
+  const held=new Promise(resolve=>{release=resolve});
+  const loaded=new Promise(resolve=>{ready=resolve});
+  await tab.route(u=>u.pathname===url.pathname,async route=>{
+    const response=await route.fetch();
+    ready(response.status());
+    await held;
+    await route.fulfill({response});
+  },{times:1});
+  await hit.click();
+  expect(await loaded).toBe(200);
+  expect((await request.delete('/api/gitlab')).ok()).toBe(true);
+  const revoke='http://127.0.0.1:18173/source-state?user=956&repo=21&mode=revoke';
+  expect((await request.post(revoke)).ok()).toBe(true);
+  try {
+    expect((await bind(956)).ok()).toBe(true);
+    await sync();
+    const stale=page.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
+    await page.locator('#unbind').click();
+    expect((await stale).status()).toBe(409);
+    await expect(panel).toContainText('@reader956');
+    expect((await (await request.get('/api/gitlab')).json()).gitlab.id).toBe(956);
+    await expect(preview).toBeEmpty();
+    await expect(matches).toBeEmpty();
+    await expect(tab.locator('#oauthState')).toContainText('@reader956');
+    release();
+    await expect(tab.locator('#preview')).toBeEmpty();
+    await expect(tab.locator('#matches')).toBeEmpty();
+    await search();
+    await expect(matches).not.toContainText('team/pay');
+    await matches.getByRole('button',{name:/team\/frontend/}).first().click();
+    await expect(preview).toContainText('team/frontend');
+  } finally {release();await tab.close();await request.delete(revoke)}
+});
+
 test('旧页在会话切换后不能解绑同版本的另一账号',async({page})=>{
   const bind=async id=>{
     await register(page.request);

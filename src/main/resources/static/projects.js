@@ -9,8 +9,9 @@ async function api(url, method='GET', data, headers={}) {
   const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
   if(response.status===409 && generation) {
-    const current=await fetch('/api/account-session',{cache:'no-store'});
-    if(!current.ok || (await current.json()).generation!==generation) {
+    if(id && headers['X-GitLab-Revision']!=null) document.documentElement.hidden=true;
+    const current=await fetch('/api/account-session',{cache:'no-store'}).then(r=>r.ok && r.json()).catch(()=>null);
+    if(current?.generation!==generation) {
       reloadSession();
       throw new Error('账号已切换');
     }
@@ -204,10 +205,22 @@ function renderDoc(doc) {
 }
 let bindingRevision;
 async function changeBinding(url,method,data) {
+  const expected=bindingRevision;
   try {
-    return await api(url,method,data,{'X-GitLab-Revision':bindingRevision});
+    return await api(url,method,data,{'X-GitLab-Revision':expected});
   } catch(error) {
     if(error.status===409) {
+      if(id) {
+        // A rejected migration can also return 409 without changing the current identity.
+        const current=await api(path+'/connection').catch(()=>null);
+        if(expected!=null && current?.bindingRevision===expected && bindingRevision===expected) {
+          document.documentElement.hidden=false;
+        } else {
+          bindingChanges.postMessage('invalidate');
+          reloadSession();
+        }
+        throw error;
+      }
       bindingRevision=undefined;
       $('oauthState').textContent='';
       $('unbind').hidden=true;
