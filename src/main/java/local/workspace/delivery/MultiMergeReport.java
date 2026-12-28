@@ -68,6 +68,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 m.repositoryId()==ticket.access.id() && m.mr()==d.ref().mr())).toList();
         var request=new Ticket(target,ticket.access.token(),issue,docs,requirements);
         var parts=new ArrayList<Part>();
+        var failures=new HashMap<MergeRequestId,Set<TestResult>>();
         for(var entry:readers.entrySet()) {
             var m=entry.getKey();
             var reader=entry.getValue();
@@ -80,6 +81,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
                 history.ticketReader=ticket;
                 return history.forReview(part.report);
             }).orElse(null);
+            if(previous!=null) for(var test:previous.tests())
+                if(test.outcome().equals("fail")) failures.computeIfAbsent(m.id(),k->new HashSet<>()).add(test);
             // Only the ticket can narrow the initial mapping. Editing an MR cannot remove a failing check.
             var scenarios=new LinkedHashSet<String>();
             prior.stream().filter(p->p.merge.id().equals(m.id())).forEach(p->scenarios.addAll(p.scenarios));
@@ -95,11 +98,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         var expected=new HashMap<String,Set<TestedVersion>>();
         for(var part:parts) for(String scenario:part.scenarios)
             expected.computeIfAbsent(scenario,k->new HashSet<>()).add(part.version());
-        var failures=new HashMap<SelectedMerge,Set<TestResult>>();
-        for(var part:prior) for(var test:part.report.tests())
-            if(test.outcome().equals("fail")) failures.computeIfAbsent(part.merge,k->new HashSet<>()).add(test);
         return parts.stream().map(p->p.relevantTests(target,expected,readers.get(p.merge),
-            failures.getOrDefault(p.merge,Set.of()))).toList();
+            failures.getOrDefault(p.merge.id(),Set.of()))).toList();
     }
 
     private GitLabTimeline.Review approval(Reader reader,SelectedMerge m,String sha) {

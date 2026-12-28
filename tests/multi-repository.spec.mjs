@@ -552,6 +552,23 @@ test('在办任务的仓库改名后可重新核实测试，证据只指向同�
   expect(current.canComplete).toBe(true);
 });
 
+test('仓库改名并切换版本后回滚，原组合的 CI 联调失败仍阻止完成',async({page})=>{
+  const {api,root,url,tests}=await versionedTask(page,957);
+  await api.post(state(957,'failed-ci','update'));
+  expect((await get(api,url)).snapshots.at(-1).items[1].integrationTest).toBe('结果矛盾');
+  await api.delete(state(957,'failed-ci','update'));
+  await api.post(state(957,'rename','update'));
+  await api.post(state(957,21,'update'));
+  await post(api,root+'/repositories',{repositoryIds:[31]});
+  await tests([retest]);
+  expect((await get(api,url)).canComplete).toBe(true);
+  await api.delete(state(957,21,'update'));
+  const back=await get(api,url);
+  expect(back.snapshots.at(-1).versions).toEqual(original);
+  expect((await api.post(url+'/complete',{data:back.snapshots.at(-1)})).status()).toBe(409);
+  expect(back.canComplete).toBe(false);
+});
+
 async function inviteReviewer(api,root,member,user) {
   const account='reviewer-'+randomUUID();
   await post(member,'/api/accounts',{account,password:'member-pass'});

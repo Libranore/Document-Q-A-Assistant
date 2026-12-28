@@ -202,6 +202,7 @@ createServer(async(req,res)=>{
         if(pair && id===31 && !updates.has(key)) results.push({...results[1],versions:[
           {repositoryId:31,mr:12,sha:first},{repositoryId:21,mr:12,sha:second}
         ]});
+        if(id===31 && updates.has(userId+'/failed-ci')) results.push({...results.at(-1),result:'fail'});
         return send(results);
       }
     }
