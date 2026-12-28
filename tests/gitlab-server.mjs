@@ -149,7 +149,14 @@ createServer(async(req,res)=>{
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
+    if(id===21 && ((!path && failures.has(userId+'/metadata')) ||
+        (path==='/repository/tree' && failures.has(userId+'/tree')))) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
+    if(userId===961 && id===31) {
+      const deployment={id:42,iid:42,sha,status:'success',environment:{id:1,name:'production'}};
+      if(path==='/deployments') return send([deployment]);
+      if(path==='/deployments/42') return send(deployment);
+    }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
     if(userId>=940 || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';

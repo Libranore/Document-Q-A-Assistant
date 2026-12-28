@@ -123,7 +123,8 @@ class DeliveryTasks {
         }
     }
     record MergeDeployment(TestedVersion version,String repository,List<Source> evidence) {}
-    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges) {
+    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges,
+                     String recordedPath) {
         AnswerRef {merges=merges==null?List.of():List.copyOf(merges);}
     }
     private Set<MergeRequestId> matchingMerges(String project,String account,ProjectEvidence.Scope scope) {
@@ -189,7 +190,7 @@ class DeliveryTasks {
                 var access=sync.access(project,account,task.issueRepositoryId);
                 if(access!=null)
                     result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,
-                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of()));
+                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of(),access.repository()));
                 return;
             }
             var deployments=new ArrayList<MergeDeployment>();
@@ -200,7 +201,7 @@ class DeliveryTasks {
                 var target=task.target.at(access.repository());
                 deployments.add(new MergeDeployment(version,access.repository(),investigation.deployments(target,access.token(),version.sha())));
             }
-            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments));
+            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments,null));
         });
         return new ReleaseLookup(result,reads.partial(result.isEmpty()));
     }
@@ -221,7 +222,8 @@ class DeliveryTasks {
                     continue;
                 }
                 var access=sync.access(project,account,task.issueRepositoryId);
-                var reader=new Reader(project,account,access,task.target.repository());
+                // A deployment can be queried under a later name, even for a frozen report.
+                var reader=new Reader(project,account,access,ref.recordedPath==null?task.target.repository():ref.recordedPath);
                 var deployments=reader.citations(ref.deployments);
                 if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
                 lines.add(s.environment+" · "+s.sha);

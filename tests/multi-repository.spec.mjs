@@ -526,7 +526,7 @@ test('上线问答隔离单仓 MR 故障，历史对话也只展示可核实的�
   const ask=scope=>post(api,root+'/questions',{question:'上线了吗？',scope});
   const before=await ask({});
   expect(before.answer).toContain(retest.scenario);
-  for(const endpoint of [21,'approval','deployment']) {
+  for(const endpoint of [21,'approval','deployment','metadata','tree']) {
     await api.post(state(955,endpoint,'fail'));
     const chats=[await ask({repositoryId:31,mr:12}),await ask({})];
     if(endpoint!=='deployment') chats.push(await get(api,root+'/conversations/'+before.id));
@@ -630,6 +630,7 @@ test('单仓在办任务改名后再改回，历次快照均按同一仓库重�
   const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId:31,issue:12,mr:12,environment:'production'});
   const url=root+'/tasks/'+draft.id;
   await post(api,url+'/start',{version:1});
+  let chat;
   for(const renamed of [true,false]) {
     const toggle=state(961,'rename','update');
     if(renamed) await api.post(toggle); else await api.delete(toggle);
@@ -639,6 +640,10 @@ test('单仓在办任务改名后再改回，历次快照均按同一仓库重�
     const view=await response.json();
     expect(view.snapshots.at(-1).items[0].test).toBe('通过');
     expect(JSON.stringify(view.snapshots)).not.toContain(renamed?'team/frontend':'team/renamed');
+    chat=renamed?await post(api,root+'/questions',{question:'上线了吗？'}):await get(api,root+'/conversations/'+chat.id);
+    expect(chat.answer).toContain('已上线');
+    const path=renamed?'team/renamed':'team/frontend';
+    expect(chat.deliverySources.some(s=>s.url.includes(path+'/-/environments/1/deployments/42'))).toBe(true);
   }
 });
 

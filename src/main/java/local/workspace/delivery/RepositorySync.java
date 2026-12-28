@@ -323,7 +323,9 @@ class RepositorySync {
                 "select generation from delivery_connection where project=? and account=? and paused=false",
                 String.class,id,account).stream().findFirst().orElse(null))) return null;
         try {
-            var repo=git.readable(credential,git.optional(credential,GitLab.project(number.toString())));
+            // Metadata and tree checks must carry the same repository ID as subsequent evidence reads.
+            var byId=credential.pin(number.toString(),number);
+            var repo=git.readable(byId,git.optional(byId,GitLab.project(number.toString())));
             if(repo!=null && repo.id()==number && repo.path().equals(path)) return state(id,account,token,primary);
         } catch(ResponseStatusException e) {
             unavailable(id,account,source);
