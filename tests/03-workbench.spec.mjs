@@ -154,6 +154,62 @@ test('仅用可见版本解释核对进度、阻塞，终态不引入后续提�
   } finally { await api.delete(update); }
 });
 
+test('项目概览重邀后拒绝旧游标和旧访问版本，允许新游标',async({page,request})=>{
+  test.setTimeout(90000);
+  const owner=page.request;
+  const {id,root,summary}=await fixture(owner,9911);
+  const {account}=await login(request);
+  const join=async()=>{
+    await post(owner,root+'/members',{account});
+    await post(request,root+'/accept');
+  };
+  await join();
+  for(let i=0;i<50;i++) await post(owner,root+'/tasks/drafts',{issueRepositoryId:32,issue:12,environment:'test'});
+  const project=overview+'?project='+id;
+  const first=async()=> (await (await request.get(project)).json()).sections.tasks;
+  const more=cursor=>request.get(project+'&cursor='+cursor);
+  const access=async()=> (await (await request.get(summary+'/access')).json()).accessRevision;
+  const before=await first(), previous=await access();
+  expect(before.count).toBe(51);
+  expect((await (await request.get(summary)).json()).accessRevision).toBe(previous);
+  expect((await (await more(before.nextCursor)).json()).sections.tasks.items).toHaveLength(1);
+  expect((await owner.delete(root+'/members/'+account)).ok()).toBe(true);
+  expect((await more(before.nextCursor)).status()).toBe(404);
+  await join();
+  expect([400,409]).toContain((await more(before.nextCursor)).status());
+  const current=await first();
+  expect(current.nextCursor).not.toBe(before.nextCursor);
+  expect((await (await more(current.nextCursor)).json()).sections.tasks.items).toHaveLength(1);
+  const now=await access();
+  expect(now).not.toBe(previous);
+  expect((await (await request.get(summary)).json()).accessRevision).toBe(now);
+});
+
+test('摘要读取期间移除并重邀成员时丢弃在途响应',async({page,request})=>{
+  const owner=page.request;
+  const {root,summary}=await fixture(owner,9912);
+  const {account}=await login(request);
+  const join=async()=>{
+    await post(owner,root+'/members',{account});
+    await post(request,root+'/accept');
+  };
+  await join();
+  await post(request,'/api/gitlab/token',{token:'pat-9913'});
+  await post(request,root+'/sync');
+  const barrier=gitlab+'/hold-task-tool?token=pat-9913';
+  await request.put(barrier);
+  const reading=request.get(summary);
+  try {
+    await expect.poll(async()=> (await (await request.get(barrier)).json()).reading).toBe(true);
+    expect((await owner.delete(root+'/members/'+account)).ok()).toBe(true);
+    await join();
+  } finally { await request.delete(barrier); }
+  const stale=await reading;
+  expect(stale.status()).toBe(409);
+  expect(await stale.text()).not.toMatch(/"sections"|"accessRevision"|team\//);
+  expect((await request.get(summary)).status()).toBe(200);
+});
+
 test('分页游标不能跨项目或跨会话复用',async({page})=>{
   const api=page.request;
   await login(api);
