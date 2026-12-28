@@ -124,6 +124,46 @@ test('创建项目、邀请并接受，移除后两个已打开的页面与历�
   }
 });
 
+test('跨设备移除成员后旧项目页清空项目和预览，迟到原文不能恢复，重邀后可以重读', async ({ page, request }) => {
+  await register(request);
+  const { account } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '跨设备资料库' } })).json();
+  const path = projects + '/' + id;
+  const join = async () => {
+    expect((await request.post(path + '/members', { data: { account } })).ok()).toBe(true);
+    expect((await page.request.post(path + '/accept', { data: {} })).ok()).toBe(true);
+    await page.goto('/projects.html?project=' + id);
+    await expect(page.locator('#title')).toHaveText('跨设备资料库');
+    await expect(page.locator('#documents')).toContainText('共享条款.md');
+    await button(page, '查看文档').click();
+    await expect(page.locator('#preview')).toContainText('仅项目可见的条款');
+  };
+  expect((await request.post(path + '/documents', {
+    data: { filename: '共享条款.md', text: '仅项目可见的条款' },
+  })).ok()).toBe(true);
+  await join();
+  let release, ready;
+  const held = new Promise(resolve => { release = resolve });
+  const loaded = new Promise(resolve => { ready = resolve });
+  await page.route('**/documents/*/versions/1', async route => {
+    const response = await route.fetch();
+    ready(response.status());
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await button(page, '查看文档').click();
+    expect(await loaded).toBe(200);
+    expect((await request.delete(path + '/members/' + account)).ok()).toBe(true);
+    expect((await page.request.get(path + '/documents')).status()).toBe(404);
+    await expect(page.locator('body')).not.toContainText(/跨设备资料库|共享条款|仅项目可见的条款/, { timeout: 10000 });
+    release();
+    await expect(page.getByRole('alert')).toContainText('无法访问该项目');
+    await expect(page.locator('body')).not.toContainText(/跨设备资料库|共享条款|仅项目可见的条款/);
+    await join();
+  } finally { release() }
+});
+
 test('旧项目页的撤回和接受只对所见邀请生效', async ({ page, request, browser, baseURL }) => {
   await register(page.request);
   const {account} = await register(request);

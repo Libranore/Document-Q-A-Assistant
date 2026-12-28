@@ -4,9 +4,10 @@ const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
 let account, generation, migrating=false, owner=false;
+const projectAccess=new AbortController();
 async function api(url, method='GET', data, headers={}) {
   if(generation) headers={...headers,'X-Session-Generation':generation};
-  const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
+  const response = await fetch(url,{method, signal:projectAccess.signal, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
   if(response.status===409 && generation) {
     const current=await fetch('/api/account-session',{cache:'no-store'});
@@ -17,11 +18,13 @@ async function api(url, method='GET', data, headers={}) {
   }
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
+  projectAccess.signal.throwIfAborted();
   const result=text && JSON.parse(text);
   if(runId && result) result.runId=runId;
   return result;
 }
 function fail(error) {
+  if(projectAccess.signal.aborted) return;
   $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。请重新打开并核对最新内容。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
   if(error.runId) $('error').textContent+=' 运行标识 '+error.runId;
 }
@@ -108,6 +111,7 @@ function showChat(chat) {
     if(['running','waiting'].includes(chat.run.status)) {
       const url=path+'/conversations/'+chat.id;
       const stream=new EventSource(url+'/events');
+      projectAccess.signal.addEventListener('abort',()=>stream.close(),{once:true});
       const version=[chat.run.status,chat.run.completed.length,chat.run.calls].join('-');
       stream.addEventListener('progress',async event=>{
         if(!article.isConnected) {stream.close();return;}
@@ -137,6 +141,30 @@ async function unfinished() {
     const item=node('li','');item.append(link);return item;
   }));
 }
+// A removal on another device cannot reach this tab's BroadcastChannel.
+function watchMembership(revision) {
+  let checking=false;
+  async function check() {
+    if(checking || projectAccess.signal.aborted) return;
+    checking=true;
+    try {
+      const response=await fetch(path,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(4000),
+        headers:{'X-Session-Generation':generation}});
+      if(response.ok && (await response.json()).membershipRevision===revision) return;
+    } catch { /* An unconfirmed membership cannot keep a preview visible. */ }
+    finally { checking=false; }
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange',check);
+    projectAccess.abort();
+    const message=node('p','无法访问该项目，请重新核对成员资格或连接。');
+    message.setAttribute('role','alert');
+    const home=node('a','返回项目列表');
+    home.href='/projects.html';
+    document.body.replaceChildren(message,home);
+  }
+  const timer=setInterval(check,3000);
+  document.addEventListener('visibilitychange',check);
+}
 async function start() {
   try { ({account,generation}=await api('/api/account-session')); }
   catch(error) { if(error.status!==401) throw error; $('auth').hidden=false; return; }
@@ -150,6 +178,7 @@ async function start() {
   }
   if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
   const project=await api(path);
+  watchMembership(project.membershipRevision);
   if(params.has('evidence')) {
     const source=path+'/conversations/'+encodeURIComponent(params.get('conversation'))+'/evidence/'+encodeURIComponent(params.get('evidence'));
     const view=await api(source);
