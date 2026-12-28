@@ -29,25 +29,36 @@ class CandidateSearch {
     private final URI redis;
     private final boolean enabled;
     private final KeywordIndex keywords;
+    private final SemanticIndex semantic;
     private final PrivateProjects projects;
     private final ProjectLibrary library;
 
     CandidateSearch(EvidenceSearch search,DeliveryDatabase data,ObjectMapper json,
                     @Value("${delivery.redis-url:redis://127.0.0.1:6379/0}") URI redis,
                     @Value("${delivery.search-cache:true}") boolean enabled,KeywordIndex keywords,
-                    PrivateProjects projects,ProjectLibrary library) {
+                    PrivateProjects projects,ProjectLibrary library,SemanticIndex semantic) {
+        this.semantic=semantic;
         this.keywords=keywords;this.projects=projects;this.library=library;
         this.search=search;this.data=data;this.json=json;this.redis=redis;this.enabled=enabled;
     }
+    String config() {return semantic.config();}
+
     private static int redisTimeout() {
         return Math.max(1,(int)QuestionTools.remaining(java.time.Duration.ofMillis(300)).toMillis());
     }
     Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
         QuestionTools.checkDeadline();
-        if(keywords.enabled() && docs.stream().anyMatch(doc->doc.ref().kind()==SourceKind.SHARED)) {
+        if((keywords.enabled() || semantic.enabled()) && docs.stream().anyMatch(doc->doc.ref().kind()==SourceKind.SHARED)) {
             long start=System.nanoTime();
             var membership=projects.require(scope.project,scope.member);
-            var candidates=keywords.candidates(question,docs,scope);
+            var candidates=keywords.enabled()?keywords.candidates(question,docs,scope):new KeywordIndex.Candidates(docs,"");
+            var hits=KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,()->search.rank(question,plan,docs,scope.filters));
+            String notice=candidates.notice();
+            if(hits.isEmpty() && semantic.enabled()) {
+                var extra=semantic.locate(question,plan,docs,scope);
+                hits=extra.hits();
+                notice+=extra.notice();
+            }
             QuestionTools.checkDeadline();
             // Re-open the exact originals after external I/O. Do not trust source fields from ES.
             for(var doc:docs) {
@@ -57,10 +68,9 @@ class CandidateSearch {
                 if(current.size()!=1 || !ref.sameVersion(current.get(0).ref()) || !doc.text().equals(current.get(0).text()))
                     throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
             }
-            var hits=KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,()->search.rank(question,plan,docs,scope.filters));
             if(!membership.equals(projects.require(scope.project,scope.member)))
                 throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
-            return new Result(hits,new Metrics(false,1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),candidates.notice());
+            return new Result(hits,new Metrics(false,1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),notice);
         }
         long start=System.nanoTime();
         if(enabled && cache) {
