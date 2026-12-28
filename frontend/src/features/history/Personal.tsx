@@ -1,3 +1,4 @@
+import { Organization } from './Organization'
 import { HistoryPicker, Privacy, personalSummary, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -308,19 +309,14 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
       {!assistant && <section aria-label="个人问答历史" className="min-w-0">
         <Button variant="outline" className="w-full" disabled={!!pending || !!queued || savingStop} onClick={() => open()}><Plus size={16} />新对话</Button>
         <h2 className="mt-5 mb-2 font-medium">历史问答</h2>
-        <div className="grid max-h-48 gap-1 overflow-auto lg:max-h-[60vh]">
-          {entries.isError ? <p role="alert">无法获取会话</p>
-            : entries.data?.map(entry =>
-              <Button key={entry.id} variant="ghost" disabled={!!pending || !!queued || savingStop} aria-pressed={id === entry.id}
-                className="min-w-0 justify-start text-left aria-pressed:bg-tint aria-pressed:text-link" onClick={() => open(entry.id)}>
-                <span className="truncate">{entry.question}</span>
-              </Button>)}
-          {!entries.isError && !entries.data?.length && !entries.isPending && <p className="text-sm text-muted">暂无历史问答</p>}
-        </div>
+        {entries.isError ? <p role="alert">无法获取会话</p>
+          : <Organization identity={identity} entries={entries.data ?? []} selected={id}
+            disabled={!!pending || !!queued || savingStop} open={open} />}
+        {!entries.isError && !entries.data?.length && !entries.isPending && <p className="text-sm text-muted">暂无历史问答</p>}
       </section>}
       <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
         {assistant && <Button variant="outline" size="sm" disabled={busy || !!queued || !!text} onClick={() => open()}>新对话</Button>}
-        {assistant && <HistoryPicker entries={entries.isError ? [] : entries.data ?? []}
+        {assistant && <HistoryPicker identity={identity} entries={entries.isError ? [] : entries.data ?? []}
           disabled={busy || !!queued || savingStop || !!text} open={open} />}
         {focused && <Privacy key={focused} id={focused} identity={identity}
           summary={turns.length ? personalSummary(turns) : undefined} />}

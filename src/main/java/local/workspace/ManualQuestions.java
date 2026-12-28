@@ -80,6 +80,12 @@ class ManualQuestions {
     @GetMapping("/conversations")
     List<Conversations.Entry> list() { return conversations.list(); }
 
+    @PostMapping(value="/conversations/{id}/organization", consumes="application/json")
+    @ResponseStatus(NO_CONTENT)
+    void organize(@PathVariable UUID id, @RequestBody local.workspace.delivery.ConversationOrganization.Change change) {
+        conversations.organize(id, change);
+    }
+
     @DeleteMapping("/conversations/{id}")
     @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
     void delete(@PathVariable UUID id) { conversations.delete(id); }

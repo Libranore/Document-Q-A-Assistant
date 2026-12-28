@@ -32,6 +32,7 @@ const libraryRoutes = [
   { path: '/api/workbench/todos/[a-f0-9-]{36}/[a-f0-9-]{36}', methods: ['POST'] },
   { path: '/api/workbench/projects/[a-f0-9-]{36}/responsibility', methods: ['GET'] },
   { path: '/api/projects/[a-f0-9-]{36}/tasks/[a-f0-9-]{36}/(transfer|cancel)', methods: ['POST'] },
+  { path: '(?:/api/conversations/' + objectId + '|' + conversation + ')/organization', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '|' + conversation, methods: ['DELETE'] },
   { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
   { path: library + '/(?:materials|repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },

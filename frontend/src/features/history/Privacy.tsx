@@ -4,6 +4,7 @@ import { Button } from '@/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import type { Identity } from '@/transport/api'
 import type { Entry, Turn } from './api'
+import { Organization } from './Organization'
 
 const channel = 'private-history-removed'
 export function useRemoval(onRemove: (ids: string[]) => void) {
@@ -16,20 +17,14 @@ export function useRemoval(onRemove: (ids: string[]) => void) {
   }, [onRemove])
 }
 
-export function HistoryPicker({ entries, disabled, open }: {
-  entries: Entry[]; disabled: boolean; open: (id: string) => void
+export function HistoryPicker(props: {
+  identity: Identity; project?: string; entries: Entry[]; disabled: boolean; open: (id: string) => void
 }) {
   return <details className="my-2 text-sm">
     <summary className="cursor-pointer text-link">关联历史会话</summary>
     <p className="my-2 text-muted">选择本人历史继续追问，将切换到该会话。</p>
-    <div className="grid max-h-44 overflow-auto">
-      {!entries.length && <p>暂无可读历史</p>}
-      {entries.map(item => <Button key={item.id} variant="ghost" disabled={disabled}
-        className="min-w-0 justify-start" onClick={event => {
-          event.currentTarget.closest('details')?.removeAttribute('open')
-          open(item.id)
-        }}><span className="truncate">{item.question}</span></Button>)}
-    </div>
+    <Organization {...props} compact />
+    {!props.entries.length && <p>暂无可读历史</p>}
   </details>
 }
 

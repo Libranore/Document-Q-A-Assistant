@@ -52,8 +52,11 @@ class ProjectQuestions {
     private final DeliveryTasks tasks;
     private final DeliveryRuns deliveryRuns;
     private final ModelTrace traces;
-    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns,ModelTrace traces,DeepInvestigation deep) {
+    private final OrganizationMapper organizations;
+    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns,ModelTrace traces,
+                     DeepInvestigation deep,OrganizationMapper organizations) {
         this.deep=deep;
+        this.organizations=organizations;
         this.traces=traces;
         this.deliveryRuns=deliveryRuns;
         this.tasks=tasks;
@@ -356,21 +359,116 @@ class ProjectQuestions {
     // The old endpoint lists only unfinished runs. A history title must not expose
     // a repository the current viewer can no longer read, even before opening the chat.
     @GetMapping(value="/conversations",params="history=true")
-    List<InquiryRuns.Entry> history(@PathVariable String id,HttpServletRequest request) {
+    List<HistoryEntry> history(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.require(id,account);
-        record Title(String key,String question,JsonNode payload,String cutoff) {
-            // Legacy conversations only stored the effective evidence date.
-            Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
-        }
-        var rows=data.db.query("""
-            select id,question,payload,cutoff from delivery_chat where project=? and account=? order by id
-            """,(r,i)->new Title(r.getString(1),r.getString(2),
-                sync.decode(r.getString(3),new TypeReference<JsonNode>(){}),r.getString(4)),id,account);
-        if(rows.isEmpty()) return List.of();
+        if (!Boolean.TRUE.equals(data.db.queryForObject(
+            "select exists(select 1 from delivery_chat where project=? and account=?)",Boolean.class,id,account)))
+            return List.of();
         var readable=readableRepositories(id,account);
-        return rows.stream().sorted(Comparator.comparing(Title::askedAt).reversed()).map(row->new InquiryRuns.Entry(row.key(),
-            title(id,row.question(),row.payload(),readable))).toList();
+        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+            .map(item -> item.organization().revision()==0 ? new HistoryEntry(item.id(),item.question(),null) : item)
+            .toList();
+    }
+
+    record HistoryEntry(String id,String question,
+        @JsonInclude(JsonInclude.Include.NON_NULL) ConversationOrganization organization) {}
+
+    @PostMapping(value="/conversations/{key}/organization",consumes="application/json")
+    @ResponseStatus(NO_CONTENT)
+    void organize(@PathVariable String id,@PathVariable String key,@RequestBody ConversationOrganization.Change change,
+                  HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(id,account);
+        var readable=readableRepositories(id,account);
+        var sources=taskSources(id,account);
+        data.tx.executeWithoutResult(tx -> {
+            // Match repository detachment's lock order. Do not hold either lock during remote reads.
+            data.db.queryForObject("select gitlab_revision from delivery_account where account=? for update",Long.class,account);
+            GitLabReadGuard.requireCurrent(request,sync.personal,account);
+            runs.guardParent(id,account,key);
+            readable.keySet().retainAll(sync.repositories(id));
+            var current=authorizedHistory(id,account,readable,sources).stream()
+                .filter(row -> row.id().equals(key) && row.organization().root()!=null)
+                .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND)).organization();
+            var next=current.apply(change);
+            if(next==current) return;
+            if(next.title()!=null && !visibleNames(next.title(),readable)) throw new ResponseStatusException(BAD_REQUEST);
+            if(current.revision()==0) organizations.create(next);
+            else if(organizations.update(next)!=1) throw new ResponseStatusException(CONFLICT);
+        });
+    }
+
+    private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
+        Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
+        String parent() { return payload.path("followUp").path("previousId").asText(null); }
+    }
+
+    // Deployment questions can reference a task without naming a repository in the scope.
+    // Verify its issue and every merge once per request, before taking any write locks.
+    private Map<String,Set<Long>> taskSources(String id,String account) {
+        var keys=new HashSet<String>();
+        data.db.query("""
+            select payload from delivery_chat where project=? and account=? and payload like '%"deliveryTasks"%'
+            """,row -> {
+                var payload=sync.decode(row.getString(1),new TypeReference<JsonNode>(){});
+                for(var ref:payload.path("deliveryTasks")) keys.add(ref.path("task").asText());
+            },id,account);
+        var sources=new HashMap<String,Set<Long>>();
+        for(String key:keys) {
+            try {
+                var scope=tasks.readScope(id,key,account);
+                if(scope.target()==null || scope.repair() || scope.issueRepositoryId()==null) continue;
+                var repositories=new HashSet<Long>();
+                repositories.add(scope.issueRepositoryId());
+                for(var merge:scope.mergeRequests()) repositories.add(merge.repositoryId());
+                sources.put(key,repositories);
+            } catch(ResponseStatusException denied) { /* The dependent history stays hidden. */ }
+        }
+        projects.require(id,account);
+        return sources;
+    }
+
+    private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,
+                                                 Map<String,Set<Long>> sources) {
+        var rows=data.db.query("""
+            select c.id,c.question,c.payload,c.cutoff,o.title,o.favorite,o.revision
+            from delivery_chat c left join conversation_organization o on o.root=c.id
+            where c.project=? and c.account=? order by c.id
+            """,(r,i)->new Title(r.getString(1),r.getString(2),
+                sync.decode(r.getString(3),new TypeReference<JsonNode>(){}),r.getString(4),
+                new ConversationOrganization(r.getString(1),r.getString(5),r.getBoolean(6),r.getInt(7))),id,account);
+        // A custom name may describe any turn. Reveal it only if the entire chain is readable.
+        var index=new HashMap<String,Title>();
+        rows.forEach(row -> index.put(row.key(),row));
+        var roots=new HashMap<String,Title>();
+        var blocked=new HashSet<String>();
+        var titles=new HashMap<String,String>();
+        for(var row:rows) {
+            var path=new LinkedHashSet<String>();
+            Title root=row;
+            while(root!=null && root.parent()!=null) {
+                if(roots.containsKey(root.key())) { root=roots.get(root.key()); break; }
+                if(!path.add(root.key())) { root=null; break; }
+                root=index.get(root.parent());
+            }
+            path.add(row.key());
+            for(String key:path) roots.put(key,root);
+            String text=title(id,row.question(),row.payload(),readable);
+            for(var ref:row.payload().path("deliveryTasks")) {
+                var required=sources.get(ref.path("task").asText());
+                if(required==null || !readable.keySet().containsAll(required)) text="所选资料不可读";
+            }
+            titles.put(row.key(),text);
+            if(root!=null && ("所选资料不可读".equals(text) || row.organization().title()!=null &&
+                !visibleNames(row.organization().title(),readable))) blocked.add(root.key());
+        }
+        var hidden=new ConversationOrganization(null,null,false,0);
+        return rows.stream().sorted(Comparator.comparing(Title::askedAt).reversed()).map(row -> {
+            Title root=roots.get(row.key());
+            return new HistoryEntry(row.key(),titles.get(row.key()),
+                root==null || blocked.contains(root.key()) ? hidden : root.organization());
+        }).toList();
     }
 
     Map<Long,String> readableRepositories(String id,String account) {

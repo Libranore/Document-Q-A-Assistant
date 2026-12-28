@@ -1,5 +1,6 @@
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
 import { Materials, type Selection } from './Materials'
+import { Organization } from './Organization'
 import { HistoryPicker, Privacy, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { usePageContext, type ProjectAssistant, type PageRef, type ProjectQueue, type QuestionBody } from './ContextPanel'
@@ -326,7 +327,7 @@ function Workspace(props: Props) {
     <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
       {assistant ? <>
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
-        <HistoryPicker entries={entries.filter(item => item.question !== '所选资料不可读')}
+        <HistoryPicker identity={identity} project={project.id} entries={entries.filter(item => item.question !== '所选资料不可读')}
           disabled={sending || !!queued || !!context.fields.question} open={open} />
         {!selection && !sending && !queued && context.controls}
       </> : <section aria-label="项目问答历史" className="min-w-0">
@@ -337,13 +338,8 @@ function Workspace(props: Props) {
         {history.isPending ? <p role="status">正在读取…</p>
           : history.isError ? <p role="alert">暂时无法读取历史。</p>
           : !entries.length && <p className="text-muted">暂无历史问题。</p>}
-        <div className="grid max-h-48 gap-1 overflow-auto lg:max-h-[60vh]">
-          {entries.map(item => <Button key={item.id} variant="ghost" disabled={sending || !!queued}
-            aria-current={item.id === selected} className="min-w-0 justify-start text-left aria-current:bg-tint aria-current:text-link"
-            onClick={() => open(item.id)}>
-            <span className="truncate">{item.question}</span>
-          </Button>)}
-        </div>
+        {!history.isError && <Organization identity={identity} project={project.id} entries={entries}
+          selected={selected} disabled={sending || !!queued} open={open} />}
       </section>}
       <div className="min-w-0 space-y-4">
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
