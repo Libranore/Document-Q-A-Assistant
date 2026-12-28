@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListChecks } from 'lucide-react'
 import { useWorkspace, type Space } from '@/app/session'
@@ -17,23 +17,17 @@ const key = (item: Item) => [item.task, item.role, item.cycle].join('/')
 const filters = { all: '全部', today: '今天', overdue: '逾期', pending: '待确认', completed: '已完成' }
 const endpoint = '/api/workbench/todos'
 
-function Confirmation({ item, generation }: { item: Item; generation: string }) {
-  const result = useQuery({
-    queryKey: [generation, 'todo-confirmation', item.project, item.task, item.plan?.term],
-    gcTime: 0, retry: false,
-    queryFn: async ({ signal }): Promise<Page> => {
-      const response = await fetch(endpoint + '/' + item.project + '/' + item.task, {
-        headers: { 'X-Session-Generation': generation }, signal, cache: 'no-store', redirect: 'error',
-      })
-      if (!response.ok) throw new Error()
-      return response.json()
-    },
-  })
-  if (result.isFetching) return <p role="status">正在核对确认职责…</p>
-  const current = result.isSuccess && result.data.items.find(row => !row.closed && row.account === item.account)
-  return <p role="status">{current && current.cycle
-    ? `核实优先级 ${current.priority} · ${current.reason}`
-    : '确认依据尚未核实，请打开完整报告。'}</p>
+async function confirmation(item: Item, generation: string, signal: AbortSignal) {
+  const unknown = '确认依据尚未核实，请打开完整报告。'
+  try {
+    const response = await fetch(endpoint + '/' + item.project + '/' + item.task, {
+      headers: { 'X-Session-Generation': generation }, signal, cache: 'no-store', redirect: 'error',
+    })
+    if (!response.ok) return unknown
+    const data: Page = await response.json()
+    const current = data.items.find(row => !row.closed && row.role === 'confirm' && row.task === item.task && row.account === item.account)
+    return current?.cycle ? `核实优先级 ${current.priority} · ${current.reason}` : unknown
+  } catch { return unknown }
 }
 
 export function Todos({ identity, joined }: Space) {
@@ -47,6 +41,7 @@ export function Todos({ identity, joined }: Space) {
   const headers = { 'X-Session-Generation': identity.generation }
   const list = useQuery({
     queryKey: [identity.generation, 'todos', joined.map(p => p.id), params], refetchInterval: 8000,
+    enabled: !preview, gcTime: 0,
     queryFn: async ({ signal }): Promise<Page> => {
       const res = await fetch(endpoint + '?' + new URLSearchParams(params),
         { headers, signal, cache: 'no-store', redirect: 'error' })
@@ -66,6 +61,15 @@ export function Todos({ identity, joined }: Space) {
   const names = new Map(joined.map(p => [p.id, p.name]))
   const rows = list.isSuccess && Array.isArray(list.data.items) ? list.data.items.filter(i => names.has(i.project)) : []
   const current = rows.find(i => key(i) === selected) ?? rows[0]
+  const canVerify = current?.role === 'confirm' && !current.closed && current.account === identity.account
+  useEffect(() => {
+    if (preview && (!current || key(current) !== preview)) show('')
+  }, [preview, current])
+  function setOpen(open: boolean) {
+    if (open) void client.cancelQueries({ queryKey: [identity.generation, 'todos'] })
+    show(open ? key(current) : '')
+    if (!open && canVerify) void client.resetQueries({ queryKey: [identity.generation, 'todos'] })
+  }
   async function assign(item: Item, form: HTMLFormElement) {
     if (saving) return
     save(true)
@@ -112,8 +116,8 @@ export function Todos({ identity, joined }: Space) {
             }}>查看确认职责，逐项核实</Button>}
         </> : '暂无符合条件的待办'}</div> : <>
           <p className="mb-3 text-xs text-muted">{list.data.count} 项 · {list.data.zone}
-            {list.data.coverage === 'partial' && ' · 列表按本地职责和期限排序，打开单项核对交付风险'}</p>
-          <div className="grid gap-4 lg:grid-cols-2">
+            {list.data.coverage === 'partial' && ' · 未核实项按职责和期限排序，打开单项核对交付风险'}</p>
+          <div className={`grid gap-4 lg:grid-cols-2 ${preview && canVerify ? 'invisible' : ''}`}>
             <div>{[false, true].map(vacant => <div key={String(vacant)}>
               {vacant && rows.some(i => i.unassigned) && <h3 className="mt-3">待分配</h3>}
               {rows.filter(i => i.unassigned === vacant).map(i =>
@@ -128,14 +132,13 @@ export function Todos({ identity, joined }: Space) {
               <p>{current.status} · {current.reason}</p>
               <p>{current.unassigned ? '待分配' : current.account} · {current.due || '无截止时间'}</p>
               {current.at && <p className="text-muted">来源时间 {new Date(current.at).toLocaleString('zh-CN', { timeZone: list.data.zone })}</p>}
-              <Dialog key={key(current)} open={preview === key(current)} onOpenChange={open => show(open ? key(current) : '')}>
+              <Dialog key={key(current)} open={preview === key(current)} onOpenChange={setOpen}>
                 <DialogTrigger asChild><Button>核对本项交付</Button></DialogTrigger>
                 <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px]">
                   <DialogTitle>交付依据</DialogTitle>
-                  {current.role === 'confirm' && !current.closed && current.account === identity.account &&
-                    <Confirmation item={current} generation={identity.generation} />}
                   <TaskDetails task={{ projectId: current.project, taskId: current.task }} generation={identity.generation}
-                    revision={key(current)} projectName={names.get(current.project)!} setOpen={open => show(open ? key(current) : '')} />
+                    verify={canVerify ? signal => confirmation(current, identity.generation, signal) : undefined}
+                    revision={key(current)} projectName={names.get(current.project)!} setOpen={setOpen} />
                 </DialogContent>
               </Dialog>
               <Button variant="link" onClick={() => go(current.project)}>前往项目</Button>

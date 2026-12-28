@@ -19,9 +19,10 @@ type Facts = {
   sections: { tasks: Section<Task> & { count?: number; nextCursor?: string | null }; evidence: Section<Evidence> }
 }
 
-type Query = { generation: string; project?: string; task?: string; revision?: string; cursor?: string }
+type Verify = (signal: AbortSignal) => Promise<string>
+type Query = { generation: string; project?: string; task?: string; revision?: string; cursor?: string; verify?: Verify }
 
-function useFacts({ generation, project, task, revision, cursor }: Query) {
+function useFacts({ generation, project, task, revision, cursor, verify }: Query) {
   const params = new URLSearchParams()
   if (project) params.set('project', project)
   if (cursor) params.set('cursor', cursor)
@@ -29,15 +30,20 @@ function useFacts({ generation, project, task, revision, cursor }: Query) {
     ? '/projects/' + encodeURIComponent(project) + '/tasks/' + encodeURIComponent(task) + '/summary'
     : '/overview' + (params.size ? '?' + params : '')
   return useQuery({
-    queryKey: [generation, project ?? 'me', 'workbench', task ?? 'overview', revision, cursor],
-    queryFn: async ({ signal }): Promise<Facts> => {
-      const response = await fetch('/api/workbench' + path, {
-        signal, headers: { 'X-Session-Generation': generation }, cache: 'no-store', redirect: 'error',
-      })
+    queryKey: [generation, project ?? 'me', 'workbench', task ?? 'overview', revision, cursor, !!verify],
+    gcTime: verify ? 0 : undefined,
+    queryFn: async ({ signal }): Promise<Facts & { confirmation?: string }> => {
+      // A refresh must mask both results and discard them together if the drawer changes.
+      const [response, confirmation] = await Promise.all([
+        fetch('/api/workbench' + path, {
+          signal, headers: { 'X-Session-Generation': generation }, cache: 'no-store', redirect: 'error',
+        }),
+        verify?.(signal),
+      ])
       if (!response.ok) throw new RequestError(response.status)
       const facts: Facts = await response.json()
       if (!facts.sections?.tasks || !facts.sections.evidence) throw new Error('无法核实任务摘要')
-      return facts
+      return { ...facts, confirmation }
     },
   })
 }
@@ -48,8 +54,10 @@ function time(at: string | null) {
 
 type Preview = { task: Task; generation: string; revision: string; projectName: string }
 
-export function TaskDetails({ task, generation, revision, projectName, setOpen }: Omit<Preview, 'task'> & { task: Pick<Task, 'projectId' | 'taskId'>; setOpen: (open: boolean) => void }) {
-  const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
+export function TaskDetails({ task, generation, revision, projectName, setOpen, verify }: Omit<Preview, 'task'> & {
+  task: Pick<Task, 'projectId' | 'taskId'>; setOpen: (open: boolean) => void; verify?: Verify
+}) {
+  const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision, verify })
   const access = result.data?.accessRevision
   const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
   const check = useQuery({
@@ -86,6 +94,7 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
   const { evidence } = result.data.sections
   return (
     <>
+      {result.data.confirmation && <p role="status">{result.data.confirmation}</p>}
       <p className="mt-3 font-medium">{projectName} · 交付任务 {task.taskId.slice(0, 8)}</p>
       <p className="mt-1 text-sm text-muted">截至 {time(result.data.asOf)} · 仅预览，不记录正式阅读</p>
       <div className="my-5 rounded-xl bg-sidebar p-4">

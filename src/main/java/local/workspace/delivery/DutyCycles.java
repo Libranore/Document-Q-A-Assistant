@@ -7,14 +7,24 @@ import static local.workspace.delivery.DeliveryTasks.*;
 final class DutyCycles {
     private DutyCycles() {}
 
-    static Map<String,Map<Long,String>> authorized(DeliveryDatabase data,RepositorySync sync,String account) {
+    // Report bindings survive a normal sync. A short-lived list verification also needs
+    // the exact source generation that was checked, without changing stored access keys.
+    record Sources(Map<String,Map<Long,String>> bindings,Map<String,Map<Long,String>> generations) {
+        String binding(String project,String ids) {return access(bindings.get(project),ids);}
+        String generation(String project,String ids) {return access(generations.get(project),ids);}
+    }
+    static Sources authorized(DeliveryDatabase data,RepositorySync sync,String account) {
         var identity=sync.personal.readVersion(account);
-        if(identity.expired()) return Map.of();
+        if(identity.expired()) return new Sources(Map.of(),Map.of());
         var keys=new HashMap<String,Map<Long,String>>();
+        var generations=new HashMap<String,Map<Long,String>>();
         data.db.query("""
-            select p.id,c.generation,r.repository_id,s.healthy,r.path
+            select p.id,c.generation,r.repository_id,s.generation,r.path,b.expires_at,
+              exists(select 1 from delivery_repository_change x where x.project=p.id
+                and x.instance=r.instance and x.repository_id=r.repository_id)
             from delivery_project p join delivery_member m on m.project=p.id and m.accepted=true
             join delivery_connection c on c.project=p.id and c.account=m.account and c.paused=false
+            left join delivery_gitlab_binding b on b.account=m.account and b.instance=p.gitlab_host
             join delivery_repository r on r.project=p.id and r.instance=p.gitlab_host and r.attached=true
             join delivery_repository_sync s on s.project=p.id and s.account=m.account
               and s.instance=r.instance and s.repository_id=r.repository_id
@@ -22,9 +32,11 @@ final class DutyCycles {
             """,r->{
                 String key=r.getString(2)+"/"+identity.revision()+"/"+r.getLong(3)+"/"+r.getString(5);
                 keys.computeIfAbsent(r.getString(1),k->new TreeMap<>()).put(r.getLong(3),key);
+                Long expiry=r.getObject(6,Long.class);
+                if(!r.getBoolean(7) && (expiry==null || expiry>java.time.Instant.now().getEpochSecond()))
+                    generations.computeIfAbsent(r.getString(1),k->new TreeMap<>()).put(r.getLong(3),r.getString(4));
             },account,sync.git.host);
-
-        return keys;
+        return new Sources(keys,generations);
     }
 
     static String access(Map<Long,String> links,String ids) {
@@ -49,7 +61,7 @@ final class DutyCycles {
         view.mergeRequests().forEach(merge->sources.add(merge.repositoryId()));
         if(sources.isEmpty()) return;
         String ids=String.join(",",sources.stream().map(String::valueOf).toList());
-        String access=access(authorized(data,sync,view.owner()).get(project),ids);
+        String access=authorized(data,sync,view.owner()).binding(project,ids);
         if(access==null) {
             data.db.update("update delivery_duty_cycle set access_key='' where task=? and checked_by=?",view.id(),view.owner());
             return;

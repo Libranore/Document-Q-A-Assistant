@@ -17,6 +17,7 @@ class WorkbenchTodos {
     private final RepositorySync sync;
     private final DeliveryTasks reports;
     private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
+    private final TodoVerifications verifications=new TodoVerifications();
 
     WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,DeliveryTasks reports) {
         this.reports=reports;
@@ -95,10 +96,15 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
+        String login=(String)request.getSession(false).getAttribute("generation");
+        var key=selected==null?null:new TodoVerifications.Key(account,project,selected);
+        var attempt=key==null?null:verifications.begin(key,login);
+        var before=key==null?null:DutyCycles.authorized(data,sync,account);
         Set<String> checked=selected==null?Set.of():verifiedCycles(project,selected,account);
         // An offline source can mark itself unhealthy during verification. Use the resulting
         // local permissions and check them again after projecting the page.
         var access=DutyCycles.authorized(data,sync,account);
+        var used=new HashMap<TodoVerifications.Key,TodoVerifications.Check>();
         var items=new ArrayList<Item>();
         data.db.query("""
             select t.project,t.id,p.creator,t.owner_account,t.responsibility_version,t.completed,t.cancellation_reason is not null,
@@ -116,14 +122,30 @@ class WorkbenchTodos {
                 String space=r.getString(1),task=r.getString(2);
                 boolean admin=account.equals(r.getString(3));
                 boolean past=r.getInt(11)<r.getInt(21);
-                boolean visible=task.equals(selected) && account.equals(r.getString(12))
-                    && checked.contains(r.getString(17)+"/"+r.getString(26)+"/"+r.getString(14))
-                    && r.getString(13).equals(DutyCycles.access(access.get(space),r.getString(25)));
                 // Assigned duties have a local lifecycle. Never derive an assignee's evidence verdict from it.
                 boolean terminal=r.getBoolean(6) || r.getBoolean(7);
                 boolean closed=past || terminal;
                 String owner=r.getString(past?18:4),tester=r.getString(past?19:8),due=r.getString(past?20:9);
                 boolean mine=account.equals(owner);
+                boolean visible=false;
+                String ids=r.getString(25);
+                if(mine && account.equals(r.getString(12)) && r.getString(13).equals(access.binding(space,ids))) {
+                    String stamp=r.getString(17)+"/"+r.getString(26)+"/"+r.getString(14);
+                    String generation=access.generation(space,ids);
+                    var version=new TodoVerifications.Version(r.getInt(5),r.getInt(11),stamp,r.getString(13),ids,generation);
+                    if(selected!=null) {
+                        visible=checked.contains(stamp) && r.getString(13).equals(before.binding(space,ids));
+                        if(visible && !closed && generation!=null && generation.equals(before.generation(space,ids)))
+                            attempt.stage(version);
+                    } else if(!closed && generation!=null) {
+                        var subject=new TodoVerifications.Key(account,space,task);
+                        var proof=verifications.match(subject,login,version);
+                        if(proof!=null) {
+                            used.put(subject,proof);
+                            visible=true;
+                        }
+                    }
+                }
                 String at=visible?r.getString(17):r.getString(24);
                 String action=visible && mine?r.getString(14):"unknown";
                 int cycle=visible?r.getInt(11):0;
@@ -154,7 +176,8 @@ class WorkbenchTodos {
                 }
             },account,Objects.toString(project,""),Objects.toString(project,""),
               Objects.toString(selected,""),Objects.toString(selected,""));
-        if(!Accounts.current(request).equals(account) || !access.equals(DutyCycles.authorized(data,sync,account)))
+        var latest=DutyCycles.authorized(data,sync,account);
+        if(!Accounts.current(request).equals(account) || !access.bindings().equals(latest.bindings()))
             throw new ResponseStatusException(CONFLICT);
         var joined=data.db.queryForList("select project from delivery_member where account=? and accepted=true",String.class,account);
         if(items.stream().anyMatch(i->!joined.contains(i.project))) throw new ResponseStatusException(CONFLICT);
@@ -178,6 +201,8 @@ class WorkbenchTodos {
             if(start>=items.size() || !cursor.equals(token(start,revision))) throw new ResponseStatusException(CONFLICT);
         }
         int end=Math.min(items.size(),start+30);
+        if(attempt!=null) verifications.finish(key,attempt,latest);
+        else verifications.requireCurrent(used,latest);
         return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
             items.subList(start,end),end<items.size()?token(end,revision):null);
     }

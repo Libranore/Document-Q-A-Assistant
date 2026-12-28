@@ -88,8 +88,8 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   const path='/api/workbench/todos',url=root+'/tasks/'+task.id;
   const rows=async()=> (await (await api.get(path)).json()).items;
   const verified=async()=> (await confirmation(api,id,task.id)).items;
-  expect((await verified())[0]).toMatchObject({priority:'P0',cycle:1});
   expect((await rows()).find(i=>i.role==='confirm')).toMatchObject({priority:'P2',cycle:0,pending:false});
+  expect((await verified())[0]).toMatchObject({priority:'P0',cycle:1});
   expect((await rows()).find(i=>i.role==='evidence')).toMatchObject({unassigned:true,closed:false});
   const toggle=async(mode,hide)=>expect((await api.fetch('http://127.0.0.1:18173/'+mode,{
     method:hide?'POST':'DELETE',params:{token:'full-'+repo}})).ok()).toBeTruthy();
@@ -120,10 +120,12 @@ test('失败保持 P0，阅读不关闭，核实消除才完成补证，新提�
   await api.get(url);
   expect(await assigned()).toMatchObject([{cycle:1,closed:true,due:'2025-02-03'}]);
   expect((await rows()).some(i=>i.role==='evidence')).toBe(false);
+  expect((await verified())[0].cycle).toBe(1);
   const stale=(await rows()).find(i=>!i.closed && i.role==='confirm').plan;
   // Keep the original correction readable while changing the head.
   await stage('new',failure.digest);
   await api.get(url);
+  expect((await rows()).find(i=>i.role==='confirm')).toMatchObject({cycle:0,pending:false});
   const staleWrite=await api.post(path+'/'+id+'/'+task.id,{data:{...stale,due:'2030-01-01',assignee:tester.account}});
   expect(staleWrite.status()).toBe(409);
   const latest=await assigned();
@@ -168,6 +170,7 @@ test('其他成员补录同一提交的新修订使原待确认失效',async({re
   await change('failed');
   const updated=await (await page.request.get(root+'/tasks/'+task.id)).json();
   expect(updated.snapshots.at(-1).revision).toBeGreaterThan(task.snapshots.at(-1).revision);
+  expect((await (await api.get('/api/workbench/todos?filter=pending')).json()).items).toEqual([]);
   expect(await status()).toMatchObject({pending:false});
 });
 
@@ -211,6 +214,99 @@ const isolated=test.extend({
   }
 });
 
+async function reviewFixture(api,stage) {
+  const login=await register(api);
+  const {id}=await post(api,'/api/projects',{name:'单项核实'});
+  const git='http://127.0.0.1:18173',repo='delivery/duty-'+randomUUID().replaceAll('-','');
+  const root='/api/projects/'+id,token='full-'+repo;
+  await post(api,root+'/repository',{repository:repo});
+  await post(api,root+'/connection',{token});
+  await api.post(git+'/delivery-stage',{params:{repo,stage}});
+  const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const control=(mode,method)=>api.fetch(git+'/'+mode,{method,params:{token}});
+  return {login,id,root,task,control,detail:()=>confirmation(api,id,task.id)};
+}
+
+for(const [title,stage,filter,priority] of [
+  ['已核实的确认职责可组合筛选，撤权复核后消失 P0','failed',{priority:'P0'},'P0'],
+  ['已核实的确认职责可组合筛选，撤权复核后消失 待确认','passed',{filter:'pending'},'P1']
+]) {
+  isolated(title,async({duties:api,playwright})=>{
+    test.setTimeout(60000);
+    const {login,id,root,task,control,detail}=await reviewFixture(api,stage);
+    const list=async(params={})=>{
+      await control('duty-reads','PUT');
+      const response=await api.get('/api/workbench/todos',{params:{project:id,source:'confirm',...params}});
+      expect(response.status()).toBe(200);
+      expect(await (await control('duty-reads','DELETE')).json()).toEqual({reads:0});
+      return response.json();
+    };
+    expect((await list(filter)).count).toBe(0);
+    const expected={task:task.id,priority,pending:stage==='passed',cycle:1};
+    expect((await detail()).items).toMatchObject([expected]);
+    expect((await list(filter)).items).toMatchObject([expected]);
+    const other=await playwright.request.newContext({baseURL:'http://127.0.0.1:18770'});
+    try {
+      await post(other,'/api/account-session',{account:login.account,password:'test-member'});
+      const separate=await other.get('/api/workbench/todos',{params:filter});
+      expect(separate.status()).toBe(200);
+      expect((await separate.json()).items).toEqual([]);
+    } finally {await other.dispose()}
+    expect((await list()).items).toMatchObject([expected]);
+    await control('hide-mr','POST');
+    try {
+      expect((await detail()).items[0]).toMatchObject({cycle:0,pending:false});
+      expect(await list(filter)).toMatchObject({items:[],count:0,coverage:'partial'});
+      const unknown=(await list()).items[0];
+      expect(unknown).toMatchObject({cycle:0,priority:'P2',pending:false});
+      expect(unknown.reason).not.toMatch(/失败|冲突|正式确认/);
+    } finally {await control('hide-mr','DELETE')}
+    expect((await list(filter)).count).toBe(0);
+    expect((await detail()).items).toMatchObject([expected]);
+    expect((await list(filter)).count).toBe(1);
+    expect((await api.delete(root+'/connection')).ok()).toBeTruthy();
+    expect((await list(filter)).count).toBe(0);
+  });
+}
+
+isolated('刷新摘要期间遮蔽确认结论，MR 撤权后不再出现优先级和原因',async({duties:api,browser})=>{
+  test.setTimeout(60000);
+  const {control,detail}=await reviewFixture(api,'failed');
+  const page=await browser.newPage({storageState:await api.storageState()});
+  let release;
+  const held=new Promise(resolve=>{release=resolve});
+  try {
+    await page.goto('http://127.0.0.1:18770/workbench/');
+    await page.getByRole('button',{name:/确认 · 单项核实/}).click();
+    await page.getByRole('button',{name:'核对本项交付'}).click();
+    const dialog=page.getByRole('dialog');
+    await expect(dialog).toContainText('核实优先级 P0 · 交付测试失败');
+    await page.route('**/todos/*/*',route=>route.fulfill({status:503}),{times:1});
+    await dialog.getByRole('button',{name:'刷新摘要'}).click();
+    await expect(dialog).toContainText('确认依据尚未核实');
+    await expect(dialog).not.toContainText(/核实优先级|交付测试失败/);
+    await dialog.getByRole('button',{name:'刷新摘要'}).click();
+    await expect(dialog).toContainText('核实优先级 P0 · 交付测试失败');
+    await control('hide-mr','POST');
+    expect((await detail()).items[0].cycle).toBe(0);
+    await page.route('**/summary',async route=>{await held; await route.continue()});
+    await dialog.getByRole('button',{name:'刷新摘要'}).click();
+    await expect(dialog).toContainText('正在读取摘要');
+    await expect(dialog).not.toContainText(/核实优先级|交付测试失败/);
+    release();
+    await expect(dialog).toContainText('确认依据尚未核实');
+    await expect(dialog).not.toContainText(/核实优先级|交付测试失败/);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button',{name:/确认 · 单项核实/})).toContainText('P2');
+    await page.getByLabel('待办优先级').selectOption('P0');
+    await expect(page.getByText('部分来源待核实',{exact:false})).toBeVisible();
+  } finally {release();await page.close();await control('hide-mr','DELETE')}
+});
+
+test('开发代理允许单项核对 GET 和同源安排 POST，拒绝越界访问',async()=>{
+  execFileSync(process.execPath,['tests/todo-proxy.mjs'],{windowsHide:true});
+});
+
 isolated('同源待办列表与翻页只读本地，单项核对复用读取，慢来源仅保留本地职责',async({duties:api})=>{
   test.setTimeout(240000);
   await register(api);
@@ -245,7 +341,6 @@ isolated('同源待办列表与翻页只读本地，单项核对复用读取，�
   const one=await list({source:'confirm'});
   expect(one.reads).toBe(0);
   expect(one.items[0]).toMatchObject({priority:'P2',cycle:0,pending:false});
-  expect((await detail()).items[0]).toMatchObject({priority:'P0',cycle:1});
   await add();
   const pair=await list({source:'confirm'});
   expect(pair.count).toBe(2);
@@ -265,6 +360,10 @@ isolated('同源待办列表与翻页只读本地，单项核对复用读取，�
   expect(new Set([...page.items,...more.items].map(row=>row.task+'/'+row.role)).size).toBe(32);
   expect((await list({source:'evidence'})).reads).toBe(0);
   expect((await list({filter:'completed'})).reads).toBe(0);
+  expect((await detail()).items[0]).toMatchObject({priority:'P0',cycle:1});
+  const ranked=await list();
+  expect(ranked.reads).toBe(0);
+  expect(ranked.items[0]).toMatchObject({task:task.id,priority:'P0',cycle:1});
   await control('hide-mr','POST');
   try {
     const hidden=await detail();
@@ -321,6 +420,10 @@ isolated('三个独立仓库连续刷新两次待办不读取远端 Issue',async
     expect(checks).toEqual([]);
     await page.getByRole('button',{name:'核对本项交付'}).click();
     await expect(page.getByRole('dialog')).toContainText('核实优先级 P0');
+    expect(checks).toHaveLength(1);
+    await page.keyboard.press('Escape');
+    await page.getByLabel('待办优先级').selectOption('P0');
+    await expect(page.getByRole('button',{name:/P0 确认 · 项目/})).toHaveCount(1);
     expect(checks).toHaveLength(1);
   } finally {await page.close()}
 });
