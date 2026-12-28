@@ -163,12 +163,14 @@ createServer(async(req,res)=>{
       const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
       const jointScope=updates.has(userId+'/explicit')?'（MR：team/frontend!12、team/pay!12）':'';
-      const singleScope=updates.has(userId+'/branches')?'':'（MR：team/frontend!12）';
+      const frontPath=updates.has(userId+'/rename')?'team/renamed':'team/frontend';
+      const singleScope=updates.has(userId+'/branches')?'':'（MR：'+frontPath+'!12）';
       const body=req.map(r=>'- [ ] '+r+(r===single?singleScope:r===joint?jointScope:'')).join('\n')+(pair?'':'\n- [ ] 保存记录。（依赖：等待复核。）');
       Object.assign(issue,{project_id:id,description:body});
       const mr='/merge_requests/12';
       const note={id:38,body:'讨论意见：再确认一次',created_at:date(2),author:{username:'yan'}};
       const suggestion={...note,id:39,body:'修改建议：'+single+' 改成 7 次'};
+      if(path===mr && failures.has(key)) return send({},503);
       if(path===mr) return send({iid:12,sha:updates.has(key)?code:sha,source_branch:'release-'+id,description:id===31?single+'\n'+joint:''});
       if(path===mr+'/closes_issues') return send([issue]);
       if(id===31 && userId===908 && path===mr+'/approval_state') return send({rules:[]});

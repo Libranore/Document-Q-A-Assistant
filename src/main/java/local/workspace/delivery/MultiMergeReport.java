@@ -75,7 +75,11 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             String path=GitLab.mr(m.repository(),m.mr());
             var mr=reader.read(path);
             if(mr==null || mr.path("iid").asInt()!=m.mr()) throw new ResponseStatusException(NOT_FOUND);
-            var previous=prior.stream().filter(p->p.merge.id().equals(m.id())).map(Part::report).findFirst().orElse(null);
+            var previous=prior.stream().filter(p->p.merge.id().equals(m.id())).findFirst().map(part->{
+                var history=tasks.new Reader(ticket.project,ticket.account,reader.access,part.merge.repository());
+                history.ticketReader=ticket;
+                return history.forReview(part.report);
+            }).orElse(null);
             // Only the ticket can narrow the initial mapping. Editing an MR cannot remove a failing check.
             var scenarios=new LinkedHashSet<String>();
             prior.stream().filter(p->p.merge.id().equals(m.id())).forEach(p->scenarios.addAll(p.scenarios));

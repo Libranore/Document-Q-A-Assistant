@@ -521,6 +521,37 @@ async function versionedTask(page,user) {
   const tests=rows=>post(api,'http://127.0.0.1:18173/integration?user='+user,rows);
   return {...setupResult,url,started,tests};
 }
+test('上线问答隔离单仓 MR 故障，历史对话也只展示可核实的独立条目',async({page})=>{
+  const {api,root,url}=await versionedTask(page,955);
+  const ask=scope=>post(api,root+'/questions',{question:'上线了吗？',scope});
+  const before=await ask({});
+  expect(before.answer).toContain(retest.scenario);
+  await api.post(state(955,21,'fail'));
+  for(const chat of [await ask({repositoryId:31,mr:12}),await ask({}),await get(api,root+'/conversations/'+before.id)]) {
+    expect(chat.answer).toContain('team/frontend !12');
+    expect(chat.answer).toContain('未覆盖全部资料');
+    expect(chat.answer).toContain('生产环境失败后最多重试 5 次。');
+    expect(chat.answer).not.toContain(original[1].sha);
+    expect(JSON.stringify(chat)).not.toMatch(/team\/pay|联调失败|reviewer21/);
+  }
+  expect((await api.get(url)).status()).toBe(502);
+  await api.delete(state(955,21,'fail'));
+  expect((await get(api,root+'/conversations/'+before.id)).answer).toContain(retest.scenario);
+});
+
+test('在办任务的仓库改名后可重新核实测试，证据只指向同一 ID 的现路径',async({page})=>{
+  const {api,root,url,started}=await versionedTask(page,956);
+  expect(started.canComplete).toBe(true);
+  await api.post(state(956,'rename','update'));
+  await post(api,root+'/repositories',{repositoryIds:[31]});
+  const current=await get(api,url);
+  expect(current.status).toBe('IN_PROGRESS');
+  expect(current.snapshots.at(-1).versions).toEqual(original);
+  expect(current.snapshots.at(-1).items[0].merges[0].repository).toBe('team/renamed');
+  expect(JSON.stringify(current.snapshots)).not.toContain('team/frontend');
+  expect(current.canComplete).toBe(true);
+});
+
 async function inviteReviewer(api,root,member,user) {
   const account='reviewer-'+randomUUID();
   await post(member,'/api/accounts',{account,password:'member-pass'});
