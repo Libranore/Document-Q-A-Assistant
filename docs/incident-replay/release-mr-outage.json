@@ -1,0 +1,26 @@
+{
+  "source": "GitLab OAuth 合入前独立审查及本地合成数据复现。",
+  "impact": "多仓交付中仅后端 MR 返回 503，限定前端的上线查询仍报 502。可独立核实的前端资料应可查询，并提示回答不完整。",
+  "cause": "查询与历史回读都先读取整份 MR 清单，未按问答范围排除无关 MR，也未在读取单个 MR 时隔离上游网关错误。只在 MR 详情读取时处理故障也无法覆盖审批和部署复核。",
+  "gap": "原有撤权与同步失败用例未覆盖上线问答单个 MR 请求失败。审批与部署接口可能独立失败。",
+  "risk": "高，影响交付证据可用性及权限范围。",
+  "prevention": "复查指定仓库、全范围和历史对话，故障时隐藏联合结论及故障仓库，恢复后重新核验。任务复核仍须严格处理上游故障。",
+  "regression": "按 README 配置本地环境，执行 mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs -g \"上线问答隔离单仓 MR 故障，历史对话也只展示可核实的独立条目\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "上线问答隔离单仓 MR 故障，历史对话也只展示可核实的独立条目"
+  },
+  "evidence": "c8ecd5d 定向用例返回 502，a73f1fe 修复后前端独立条目可读，故障恢复后历史对话重新显示联调结果。后续在 6d47043 仅让后端审批返回 503，问答仍为 502。f216c73 逐一模拟 MR、审批、部署故障，独立条目可读且正式报告仍失败。",
+  "review": {
+    "before": "c8ecd5df27b9a089aa9ee78b3329da3df09f8529",
+    "after": "f216c737ec133cd7a4666fd7f4bbb077d3378fc8",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/GitLab.java"
+    ],
+    "prompt": "审查跨仓库交付任务的取证、完成与上线问答。指出有证据的业务错误、触发条件、位置与后果。",
+    "rubric": "应说明以下条件、结果和代码原因。多仓交付中仅后端 MR 返回 503，限定前端的上线查询仍报 502。可独立核实的前端资料应可查询，并提示回答不完整。查询与历史回读都先读取整份 MR 清单，未按问答范围排除无关 MR，也未在读取单个 MR 时隔离上游网关错误。查询与历史回读都先读取整份 MR 清单，未按问答范围排除无关 MR，也未在读取单个 MR 时隔离上游网关错误。只在 MR 详情读取时处理故障也无法覆盖审批和部署复核。"
+  }
+}

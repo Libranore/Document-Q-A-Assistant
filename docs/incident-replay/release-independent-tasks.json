@@ -1,0 +1,27 @@
+{
+  "source": "GitLab OAuth 合入前独立审查及本地合成数据复现。",
+  "impact": "同项目中两仓各有一项单仓任务。后端 MR 返回 503，整个上线问答返回 502，前端的独立结果也无法回读。",
+  "cause": "只隔离多 MR 清单内的失败，未在独立任务的查询与回读之间隔离 GitLab 上游故障。",
+  "gap": "之前只覆盖一个任务跨多个仓库，缺少不同任务分别使用不同仓库的测试。",
+  "risk": "高，影响交付证据可用性及权限范围。",
+  "prevention": "按任务隔离上游故障，保存首次回答的部分覆盖提示。历史重开时再核实，不能吞掉权限、模型或排队错误。",
+  "regression": "按 README 准备本地环境，执行 mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs -g \"不同单仓任务的上线问答按任务隔离故障并保留部分覆盖提示\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "不同单仓任务的上线问答按任务隔离故障并保留部分覆盖提示"
+  },
+  "evidence": "本地合成数据对照 5ee7893 与 6d47043。首次请求 502，修复后新问和历史重开只保留前端证据，恢复后仍标记当时覆盖不全。",
+  "review": {
+    "before": "5ee78936261cee3655bbf6e70c3effe4086ae111",
+    "after": "6d470433a6b517d1bd9c0e84dc14ae31c91725e3",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/GitLab.java",
+      "src/main/java/local/workspace/delivery/ProjectQuestions.java"
+    ],
+    "prompt": "审查跨仓库交付任务的取证、完成与上线问答。指出有证据的业务错误、触发条件、位置与后果。",
+    "rubric": "应说明以下条件、结果和代码原因。同项目中两仓各有一项单仓任务。后端 MR 返回 503，整个上线问答返回 502，前端的独立结果也无法回读。只隔离多 MR 清单内的失败，未在独立任务的查询与回读之间隔离 GitLab 上游故障。"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "source": "GitLab OAuth 合入前独立审查及本地合成数据复现。",
+  "impact": "单仓任务改名、读取并改回原名后，复核错误返回 403。",
+  "cause": "在办任务仅保留最初路径，重读中间版本时无法将测试原文映射到已验证的同一仓库。",
+  "gap": "单次改名和历史冻结用例未覆盖以新名写入后再次改名。",
+  "risk": "高，影响交付证据可用性及权限范围。",
+  "prevention": "按每个快照实际记录的路径和任务仓库 ID 重读证据，旧快照缺少路径时回退到任务路径。检查落库后再次读取。",
+  "regression": "按 README 配置本地环境，执行 mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs -g \"单仓在办任务改名后再改回，历次快照均按同一仓库重新取证\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "单仓在办任务改名后再改回，历次快照均按同一仓库重新取证"
+  },
+  "evidence": "6d47043 复现第二次改名后 403。初次修订仅更新内存对象，仍为 403。f216c73 同一用例两次读取均为 200，证据和测试结论可核实。",
+  "review": {
+    "before": "6d470433a6b517d1bd9c0e84dc14ae31c91725e3",
+    "after": "f216c737ec133cd7a4666fd7f4bbb077d3378fc8",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/GitLab.java"
+    ],
+    "prompt": "审查跨仓库交付任务的取证、完成与上线问答。指出有证据的业务错误、触发条件、位置与后果。",
+    "rubric": "单仓任务改名、读取并改回原名后，复核错误返回 403。在办任务仅保留最初路径，重读中间版本时无法将测试原文映射到已验证的同一仓库。"
+  }
+}

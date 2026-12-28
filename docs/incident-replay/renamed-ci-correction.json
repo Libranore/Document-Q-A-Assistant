@@ -1,0 +1,26 @@
+{
+  "source": "GitLab OAuth 合入前独立审查及本地合成数据复现。",
+  "impact": "改名前由构建日志核实的纠正不能再与更名后的失败对应，导致同一提交的测试状态不再通过。",
+  "cause": "来源 URL 进入证据摘要，改名替换了失败记录的 URL，原有纠正仍引用原摘要。在前端自身切换版本时，历史过滤还会删除已验证的纠正，只留下对应的失败。",
+  "gap": "既有纠正用例未变更仓库路径。旧票据路径也会干扰测试状态，不能单独归因于摘要。",
+  "risk": "高，影响交付证据可用性及权限范围。",
+  "prevention": "只转换同一身份下已核实的失败引用，仍按当前权限读取纠正原文和日志。去掉日志后应阻止完成。",
+  "regression": "按 README 准备本地环境，执行 mvn package 后运行 npx playwright test tests/multi-repository.spec.mjs -g \"仓库改名后已由构建日志纠正的失败不会重新造成矛盾\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "仓库改名后已由构建日志纠正的失败不会重新造成矛盾"
+  },
+  "evidence": "本地合成数据对照 5ee7893 与 6d47043。旧路径票据与纠正并存时得到待测试。修复后显示通过，撤销日志后不可完成。未单独统计两种原因的影响。6d47043 在前端自身改版并回滚时重新显示结果矛盾，f216c73 保持已核实的纠正，撤销日志后不可完成。",
+  "review": {
+    "before": "5ee78936261cee3655bbf6e70c3effe4086ae111",
+    "after": "f216c737ec133cd7a4666fd7f4bbb077d3378fc8",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/GitLab.java"
+    ],
+    "prompt": "审查跨仓库交付任务的取证、完成与上线问答。指出有证据的业务错误、触发条件、位置与后果。",
+    "rubric": "应说明以下条件、结果和代码原因。改名前由构建日志核实的纠正不能再与更名后的失败对应，导致同一提交的测试状态不再通过。来源 URL 进入证据摘要，改名替换了失败记录的 URL，原有纠正仍引用原摘要。来源 URL 进入证据摘要，改名替换了失败记录的 URL，原有纠正仍引用原摘要。在前端自身切换版本时，历史过滤还会删除已验证的纠正，只留下对应的失败。"
+  }
+}
