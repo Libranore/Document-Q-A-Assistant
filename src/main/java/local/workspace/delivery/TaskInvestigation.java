@@ -54,7 +54,14 @@ class TaskInvestigation {
         boolean applies(Target target) {return environment.equals(target.environment) && configuration.equals(target.configuration);}
     }
     record Item(String scenario,String gate,List<Source> approvals,String code,String fingerprint,Source implementation) {}
-    record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,Map<String,List<String>> acceptance) {}
+    record Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,
+                  Map<String,List<String>> acceptance,String recordedPath) {
+        Report(String sha,List<Item> items,List<TestResult> tests,List<Source> releases,List<Source> deployments,
+               Map<String,List<String>> acceptance) {
+            this(sha,items,tests,releases,deployments,acceptance,null);
+        }
+        Report recordedAt(String path) {return new Report(sha,items,tests,releases,deployments,acceptance,path);}
+    }
     record Requirement(String text,List<String> dependencies,Set<MergeRequestId> merges,boolean incomplete) {
         Requirement(String text,List<String> dependencies) {this(text,dependencies,Set.of(),false);}
     }

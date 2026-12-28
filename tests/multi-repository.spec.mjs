@@ -526,16 +526,20 @@ test('上线问答隔离单仓 MR 故障，历史对话也只展示可核实的�
   const ask=scope=>post(api,root+'/questions',{question:'上线了吗？',scope});
   const before=await ask({});
   expect(before.answer).toContain(retest.scenario);
-  await api.post(state(955,21,'fail'));
-  for(const chat of [await ask({repositoryId:31,mr:12}),await ask({}),await get(api,root+'/conversations/'+before.id)]) {
-    expect(chat.answer).toContain('team/frontend !12');
-    expect(chat.answer).toContain('未覆盖全部资料');
-    expect(chat.answer).toContain('生产环境失败后最多重试 5 次。');
-    expect(chat.answer).not.toContain(original[1].sha);
-    expect(JSON.stringify(chat)).not.toMatch(/team\/pay|联调失败|reviewer21/);
+  for(const endpoint of [21,'approval','deployment']) {
+    await api.post(state(955,endpoint,'fail'));
+    const chats=[await ask({repositoryId:31,mr:12}),await ask({})];
+    if(endpoint!=='deployment') chats.push(await get(api,root+'/conversations/'+before.id));
+    for(const chat of chats) {
+      expect(chat.answer).toContain('team/frontend !12');
+      expect(chat.answer).toContain('未覆盖全部资料');
+      expect(chat.answer).toContain('生产环境失败后最多重试 5 次。');
+      expect(chat.answer).not.toContain(original[1].sha);
+      expect(JSON.stringify(chat)).not.toMatch(/team\/pay|联调失败|reviewer21/);
+    }
+    expect((await api.get(url)).status()).toBe(502);
+    await api.delete(state(955,endpoint,'fail'));
   }
-  expect((await api.get(url)).status()).toBe(502);
-  await api.delete(state(955,21,'fail'));
   expect((await get(api,root+'/conversations/'+before.id)).answer).toContain(retest.scenario);
 });
 
@@ -601,6 +605,12 @@ test('仓库改名后已由构建日志纠正的失败不会重新造成矛盾',
   const current=await get(api,url);
   expect(current.snapshots.at(-1).items[0].test).toBe('通过');
   expect(current.canComplete).toBe(true);
+  await api.post(state(959,31,'update'));
+  expect((await get(api,url)).snapshots.at(-1).versions[0].sha).toBe('c'.repeat(40));
+  await api.delete(state(959,31,'update'));
+  const back=await get(api,url);
+  expect(back.snapshots.at(-1).items[0].test).toBe('通过');
+  expect(back.canComplete).toBe(true);
   await api.post(state(959,'trace','revoke'));
   expect((await get(api,url)).canComplete).toBe(false);
 });
@@ -613,6 +623,23 @@ test('按票据仓库和编号缩小上线查询后仍可核实同仓 MR',async(
   expect(chat.answer).toContain('team/frontend !12');
   expect(chat.answer).toContain('未覆盖全部资料');
   expect(JSON.stringify(chat)).not.toContain('team/pay');
+});
+
+test('单仓在办任务改名后再改回，历次快照均按同一仓库重新取证',async({page})=>{
+  const {api,root}=await setup(page,961,[31]);
+  const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId:31,issue:12,mr:12,environment:'production'});
+  const url=root+'/tasks/'+draft.id;
+  await post(api,url+'/start',{version:1});
+  for(const renamed of [true,false]) {
+    const toggle=state(961,'rename','update');
+    if(renamed) await api.post(toggle); else await api.delete(toggle);
+    await post(api,root+'/repositories',{repositoryIds:[31]});
+    const response=await api.get(url);
+    expect(response.status()).toBe(200);
+    const view=await response.json();
+    expect(view.snapshots.at(-1).items[0].test).toBe('通过');
+    expect(JSON.stringify(view.snapshots)).not.toContain(renamed?'team/frontend':'team/renamed');
+  }
 });
 
 async function inviteReviewer(api,root,member,user) {

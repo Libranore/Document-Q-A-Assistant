@@ -19,7 +19,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         Part relevantTests(Target target,Map<String,Set<TestedVersion>> expected,Reader reader,Set<TestResult> knownFailures) {
             var tests=report.tests().stream().filter(test->{
                 // Retain observed failures across a version change and a possible rollback.
-                if(knownFailures.contains(test)) return true;
+                // A correction must survive the same rollback as the failure. Projection rechecks its trace.
+                if(knownFailures.contains(test) || test.log()!=null && test.corrects()!=null) return true;
                 if(test.versions().isEmpty())
                     return scenarios.contains(test.scenario()) && test.matches(target,report.sha());
                 if(!test.applies(target) || !test.matches(expected.getOrDefault(test.scenario(),Set.of()))) return false;

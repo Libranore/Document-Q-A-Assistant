@@ -47,7 +47,11 @@ class GitLab {
     static String mr(String repository,int iid) { return project(repository)+"/merge_requests/"+iid; }
     static String file(String repository,String path,String sha) { return project(repository)+"/repository/files/"+encode(path)+"?ref="+encode(sha); }
     static class SourceUnavailable extends ResponseStatusException {
-        SourceUnavailable(org.springframework.http.HttpStatus status) {super(status);}
+        final long repositoryId;
+        SourceUnavailable(org.springframework.http.HttpStatus status,Token token) {
+            super(status);
+            repositoryId=token.id();
+        }
     }
     // Stored references keep their original paths. Only send repository reads to the pinned ID.
     record Token(String value,boolean oauth,String repository,long id,PersonalAuthorization.Lease lease) {
@@ -134,8 +138,8 @@ class GitLab {
             var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             int status=response.statusCode();
             DeliveryRuns.event(step,status==200?"ok":"http-"+status,DeliveryRuns.elapsed(start),1,-1);
-            if(status==504) throw new SourceUnavailable(GATEWAY_TIMEOUT);
-            if(status>=500) throw new SourceUnavailable(BAD_GATEWAY);
+            if(status==504) throw new SourceUnavailable(GATEWAY_TIMEOUT,token);
+            if(status>=500) throw new SourceUnavailable(BAD_GATEWAY,token);
             if (optional && (status==403 || status==404)) return new Page(json.nullNode(),"");
             if(status==401) {
                 if(token.lease!=null) token.lease.invalidate();
@@ -148,10 +152,10 @@ class GitLab {
             Thread.currentThread().interrupt(); throw new ResponseStatusException(SERVICE_UNAVAILABLE);
         } catch (HttpTimeoutException ex) {
             DeliveryRuns.event(step,"timeout",DeliveryRuns.elapsed(start),1,-1);
-            throw new SourceUnavailable(GATEWAY_TIMEOUT);
+            throw new SourceUnavailable(GATEWAY_TIMEOUT,token);
         } catch (IOException e) {
             DeliveryRuns.event(step,"failed",DeliveryRuns.elapsed(start),1,-1);
-            throw new SourceUnavailable(BAD_GATEWAY);
+            throw new SourceUnavailable(BAD_GATEWAY,token);
         }
     }
     List<JsonNode> list(Token token,String endpoint) {

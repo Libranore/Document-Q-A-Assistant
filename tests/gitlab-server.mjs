@@ -143,7 +143,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=960)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=961)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -170,6 +170,8 @@ createServer(async(req,res)=>{
       const note={id:38,body:'讨论意见：再确认一次',created_at:date(2),author:{username:'yan'}};
       const suggestion={...note,id:39,body:'修改建议：'+single+' 改成 7 次'};
       if(path===mr && failures.has(key)) return send({},503);
+      if(id===21 && path===mr+'/approval_state' && failures.has(userId+'/approval')) return send({},503);
+      if(id===21 && path==='/deployments' && failures.has(userId+'/deployment')) return send({},503);
       if(path===mr) return send({iid:12,sha:updates.has(key)?code:sha,source_branch:'release-'+id,description:id===31?single+'\n'+joint:''});
       if(path===mr+'/closes_issues') return send([issue]);
       if(id===31 && userId===908 && path===mr+'/approval_state') return send({rules:[]});

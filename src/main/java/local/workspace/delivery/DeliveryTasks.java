@@ -138,14 +138,25 @@ class DeliveryTasks {
         return matches;
     }
     record ReleaseLookup(List<AnswerRef> refs,boolean partial) {}
-    // Only isolate upstream failures between independent tasks. Keep account, model and queue errors explicit.
+    record QuestionScope(java.util.function.Predicate<MergeRequestId> includes,Set<Long> unavailable) {
+        boolean test(MergeRequestId pick) {return !unavailable.contains(pick.repositoryId) && includes.test(pick);}
+    }
+    // Roll back an interrupted refresh before retrying with a strictly smaller set of repositories.
     private class QuestionReads {
         GitLab.SourceUnavailable unavailable;
-        void read(Runnable action) {
-            try {
-                data.tx.executeWithoutResult(tx->action.run());
-            } catch(GitLab.SourceUnavailable failure) {
-                unavailable=failure;
+        void read(String project,String id,java.util.function.BiConsumer<Task,Set<Long>> action) {
+            var excluded=new HashSet<Long>();
+            while(true) {
+                try {
+                    data.tx.executeWithoutResult(tx->{
+                        var task=task(project,id);
+                        if(excluded.isEmpty() || task.needsMultiReport()) action.accept(task,excluded);
+                    });
+                    return;
+                } catch(GitLab.SourceUnavailable failure) {
+                    unavailable=failure;
+                    if(failure.repositoryId<=0 || !excluded.add(failure.repositoryId)) return;
+                }
             }
         }
         boolean partial(boolean empty) {
@@ -161,8 +172,7 @@ class DeliveryTasks {
         var result=new ArrayList<AnswerRef>();
         var ids=data.db.queryForList("select id from delivery_task where project=? and draft_version is null and cancellation_reason is null order by id",String.class,project);
         var reads=new QuestionReads();
-        for(String id:ids) reads.read(()->{
-            var task=task(project,id);
+        for(String id:ids) reads.read(project,id,(task,excluded)->{
             if(task.status()==Status.CANCELLED || scope.issue()!=null && scope.issue()!=task.target.issue()) return;
             if(scope.issue()!=null && scope.repositoryId()!=null && task.issueRepositoryId!=null &&
                 !scope.repositoryId().equals(task.issueRepositoryId)) return;
@@ -172,7 +182,7 @@ class DeliveryTasks {
                 var access=sync.verified(project,account,task.issueRepositoryId);
                 if(access==null || !includes.test(new MergeRequestId(access.id(),task.target.mr()))) return;
             }
-            var view=report(project,task,account,true,null,includes);
+            var view=report(project,task,account,true,null,new QuestionScope(includes,excluded));
             if(view.snapshots.isEmpty() || scope.issue()!=null && view.target==null) return;
             var snapshot=view.snapshots.get(view.snapshots.size()-1);
             if(!task.needsMultiReport()) {
@@ -199,12 +209,11 @@ class DeliveryTasks {
         var lines=new ArrayList<String>();
         var sources=new LinkedHashSet<Citation>();
         var reads=new QuestionReads();
-        for(var ref:refs) reads.read(()->{
-            var task=task(project,ref.task);
+        for(var ref:refs) reads.read(project,ref.task,(task,excluded)->{
             var selected=new HashSet<MergeRequestId>();
             for(var deployment:ref.merges)
                 selected.add(new MergeRequestId(deployment.version.repositoryId(),deployment.version.mr()));
-            var view=report(project,task,account,false,null,selected::contains);
+            var view=report(project,task,account,false,null,new QuestionScope(selected::contains,excluded));
             if(view.snapshots.isEmpty()) return;
             for(var s:view.snapshots) if(s.revision==ref.revision) {
                 if(task.needsMultiReport()) {
@@ -502,7 +511,7 @@ class DeliveryTasks {
         return report(project,task,account,refresh,selected,null);
     }
     private View report(String project,Task task,String account,boolean refresh,String selected,
-                        java.util.function.Predicate<MergeRequestId> questionScope) {
+                        QuestionScope questionScope) {
         var membership=projects.require(project,account);
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         try {
@@ -515,8 +524,9 @@ class DeliveryTasks {
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected,
-                                java.util.function.Predicate<MergeRequestId> questionScope) {
-        var access=sync.access(project,account,task.issueRepositoryId);
+                                QuestionScope questionScope) {
+        var access=questionScope!=null && questionScope.unavailable.contains(task.issueRepositoryId)?
+            null:sync.access(project,account,task.issueRepositoryId);
         var t=access==null?task.target:task.target.at(access.repository());
         var reader=new Reader(project,account,access,task.target.repository());
         var issue=reader.read(issuePath(t));
@@ -556,7 +566,8 @@ class DeliveryTasks {
         if(stored.isEmpty() && !visible) throw new ResponseStatusException(NOT_FOUND);
         boolean active=task.status()==Status.IN_PROGRESS;
         if(refresh && visible && active) {
-            var prev=stored.isEmpty()?null:reader.forReview(stored.get(stored.size()-1).report);
+            var last=stored.isEmpty()?null:stored.get(stored.size()-1).report;
+            var prev=last==null?null:reader.atSnapshot(last).forReview(last);
             String head=merge.path("sha").asText();
             String observed=data.db.queryForObject("select observed_head from delivery_task where id=?",String.class,task.id);
             if(selected==null && head.equals(observed) && prev!=null) selected=prev.sha();
@@ -567,14 +578,14 @@ class DeliveryTasks {
             } else {
                 current=investigation.refreshTests(t,access.token(),issue,prev);
             }
-            if(!current.equals(prev)) {
-                var entry=new Stored(stored.size()+1,Instant.now().toString(),current);
+            if(!current.equals(prev) || last!=null && !reader.atSnapshot(last).recordedPath.equals(t.repository())) {
+                var entry=new Stored(stored.size()+1,Instant.now().toString(),current.recordedAt(t.repository()));
                 data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
-                    task.id,entry.revision,entry.at,sync.encode(current));
+                    task.id,entry.revision,entry.at,sync.encode(entry.report));
                 stored.add(entry);
             }
         }
-        var snapshots=visible?stored.stream().map(s->project(s,t,reader)).toList():List.<Snapshot>of();
+        var snapshots=visible?stored.stream().map(s->project(s,t,reader.atSnapshot(s.report))).toList():List.<Snapshot>of();
         boolean verified=!snapshots.isEmpty() && snapshots.get(snapshots.size()-1).verified;
         boolean canComplete=active && task.owner.equals(account) && verified;
         boolean completed=task.completed;
@@ -602,23 +613,16 @@ class DeliveryTasks {
         return true;
     }
     private List<SelectedMerge> readableMerges(String project,String account,List<MergeRequestId> picks,
-                                                java.util.function.Predicate<MergeRequestId> questionScope) {
+                                                QuestionScope questionScope) {
         var sources=new HashMap<Long,RepositorySync.Access>();
         var result=new ArrayList<SelectedMerge>();
-        GitLab.SourceUnavailable unavailable=null;
         for(var pick:picks) {
             if(questionScope!=null && !questionScope.test(pick)) continue;
-            try {
-                var access=sources.computeIfAbsent(pick.repositoryId,n->sync.verified(project,account,n));
-                if(access==null) continue;
-                var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),pick.mr));
-                if(pick.matches(merge)) result.add(new SelectedMerge(access.id(),access.repository(),pick.mr));
-            } catch(GitLab.SourceUnavailable failure) {
-                if(questionScope==null) throw failure;
-                unavailable=failure;
-            }
+            var access=sources.computeIfAbsent(pick.repositoryId,n->sync.verified(project,account,n));
+            if(access==null) continue;
+            var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),pick.mr));
+            if(pick.matches(merge)) result.add(new SelectedMerge(access.id(),access.repository(),pick.mr));
         }
-        if(result.isEmpty() && unavailable!=null) throw unavailable;
         return result;
     }
     private List<Event> events(Task task) {
@@ -638,6 +642,11 @@ class DeliveryTasks {
         Reader(String project,String account,RepositorySync.Access access,String recordedPath) {
             this.project=project;this.account=account;this.access=access;this.recordedPath=recordedPath;
         }
+        // Older single-repository snapshots use the path stored on the task.
+        Reader atSnapshot(Report report) {
+            return report.recordedPath()==null || report.recordedPath().equals(recordedPath)?this:
+                new Reader(project,account,access,report.recordedPath());
+        }
         boolean owns(Source source) {
             return access!=null && (source.belongsTo(recordedPath) || source.belongsTo(access.repository()));
         }
@@ -651,20 +660,30 @@ class DeliveryTasks {
         // Recheck the same evidence under its verified repository ID. Keep stored snapshots immutable.
         Report forReview(Report previous) {
             if(recordedPath.equals(access.repository()) &&
-                (ticketReader==null || ticketReader.recordedPath.equals(ticketReader.access.repository()))) return previous;
+                (ticketReader==null || ticketReader.recordedPath.equals(ticketReader.access.repository())))
+                return previous.recordedAt(null);
             var sources=new HashMap<TestResult,Source>();
             var renamed=new HashMap<String,String>();
             for(var test:previous.tests()) {
                 var owner=ticketReader!=null && test.source().endpoint().contains("/issues/")?ticketReader:this;
                 var source=owner.current(test.source());
                 sources.put(test,source);
-                if(test.outcome().equals("fail")) renamed.put(test.key(),TestResult.key(source));
+                renamed.put(test.key(),TestResult.key(source));
             }
             // Only translate links already verified by readJobs. The trace is still checked on every read.
             var tests=previous.tests().stream().map(test->new TestResult(test.scenario(),test.sha(),test.environment(),
                 test.configuration(),test.outcome(),sources.get(test),renamed.getOrDefault(test.corrects(),test.corrects()),
                 test.observation(),test.subject(),test.log()==null?null:current(test.log()),test.versions())).toList();
-            return new Report(previous.sha(),previous.items(),tests,previous.releases(),previous.deployments(),previous.acceptance());
+            var acceptance=new HashMap<String,List<String>>();
+            previous.acceptance().forEach((scenario,keys)->acceptance.put(scenario,
+                keys.stream().map(key->renamed.getOrDefault(key,key)).toList()));
+            if(ticketReader!=null) return new Report(previous.sha(),previous.items(),tests,previous.releases(),
+                previous.deployments(),acceptance);
+            var items=previous.items().stream().map(item->new Item(item.scenario(),item.gate(),
+                item.approvals().stream().map(this::current).toList(),item.code(),item.fingerprint(),
+                item.implementation()==null?null:current(item.implementation()))).toList();
+            return new Report(previous.sha(),items,tests,previous.releases().stream().map(this::current).toList(),
+                previous.deployments().stream().map(this::current).toList(),acceptance);
         }
         Citation citation(Source source) {
             if(ticketReader!=null && ticketReader.owns(source)) return ticketReader.citation(source);
