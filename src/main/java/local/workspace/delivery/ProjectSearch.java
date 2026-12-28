@@ -23,8 +23,8 @@ class ProjectSearch {
         this.evidence=evidence;
         this.search=search;
     }
-    record Match(String path,String version,String passage,String href,double score,String business,String repository,Long repositoryId,int mr) {}
-    record Results(String config,String scope,int readable,int matched,List<Match> hits,CandidateSearch.Metrics metrics,String keywordNotice) {}
+    record Match(String path,String version,String passage,String href,double score,String business,String repository,Long repositoryId,int mr,Map<String,Integer> ranks) {}
+    record Results(String config,String scope,int readable,int matched,List<Match> hits,CandidateSearch.Metrics metrics,String keywordNotice,Map<String,String> coverage,boolean reranked) {}
     private static String identity(Reference ref) {
         int number=switch(ref.kind()) {
             case MERGE_REQUEST -> ref.mr();
@@ -59,13 +59,13 @@ class ProjectSearch {
             Long repository=sources.repositories().get(ref.repository());
             if(repository!=null) href+="&repositoryId="+repository;
             if(asOf!=null && !asOf.isBlank()) href+="&asOf="+at;
-            return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc),ref.repository(),repository,ref.mr());
+            return new Match(ref.path(),ref.sha(),doc.text(),href,hit.score(),businessLabel(doc),ref.repository(),repository,ref.mr(),ranked.ranks().get(ref));
         }).toList();
         var labels=new ArrayList<String>();
         if(selection.local()) labels.add("本地资料");
         labels.addAll(sources.repositories().keySet());
         String range=selection.ids()==null?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
-        return new Results(search.config(),scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics(),ranked.notice());
+        return new Results(search.config(),scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics(),ranked.notice(),ranked.coverage(),ranked.reranked());
     }
     private static String businessLabel(Document doc) {
         if(!doc.context().modules().isEmpty()) return String.join("、",doc.context().modules());

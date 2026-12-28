@@ -63,7 +63,7 @@ class EvidenceSearch {
         }
         return true;
     }
-    private static Set<String> words(String text) {
+    static Set<String> words(String text) {
         var tokens=new HashSet<String>();
         var matcher=WORD.matcher(text.toLowerCase(Locale.ROOT));
         while(matcher.find()) {

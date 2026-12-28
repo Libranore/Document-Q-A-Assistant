@@ -313,7 +313,8 @@ class InquiryRuns {
             Answer answer=partial?new Answer("",hits.stream().limit(1).map(h->h.document().ref()).toList()):
                 history.investigate(query,plan,hits,checkpoint.at,scope,checkpoint.result.depth());
             String notice=ranked.notice().isBlank()?this.answer.keywordNotice():ranked.notice();
-            if(!ranked.notice().isBlank()) trace.stage("keyword-incomplete");
+            if(ranked.reranked()) trace.stage("local-rerank");
+            for(String route:ranked.coverage().keySet()) trace.stage(route+"-incomplete");
             answer=new Answer(answer.text(),answer.citations(),sources.partial() || this.answer.partial(),notice);
             Phase next=Phase.read(tool.next());
             if(partial && next==Phase.DONE) throw new WorkerStop("原文仍待核验",0,0);

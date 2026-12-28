@@ -19,7 +19,8 @@ import static local.workspace.delivery.EvidenceSearch.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class CandidateSearch {
     record Metrics(boolean hit,int searches,long micros) {}
-    record Result(List<Hit> hits,Metrics metrics,String notice) {}
+    record Result(List<Hit> hits,Metrics metrics,String notice,Map<Reference,Map<String,Integer>> ranks,
+                  Map<String,String> coverage,boolean reranked) {}
     record Range(int start,int end) {}
     record Candidate(int documentIndex,Range passage,double score,List<Range> conditions) {}
     record Scope(String project,String member,String time,boolean online,ProjectEvidence.Scope filters) {}
@@ -30,49 +31,87 @@ class CandidateSearch {
     private final boolean enabled;
     private final KeywordIndex keywords;
     private final SemanticIndex semantic;
+    private final SearchFusion fusion;
     private final PrivateProjects projects;
     private final ProjectLibrary library;
 
     CandidateSearch(EvidenceSearch search,DeliveryDatabase data,ObjectMapper json,
                     @Value("${delivery.redis-url:redis://127.0.0.1:6379/0}") URI redis,
                     @Value("${delivery.search-cache:true}") boolean enabled,KeywordIndex keywords,
-                    PrivateProjects projects,ProjectLibrary library,SemanticIndex semantic) {
+                    PrivateProjects projects,ProjectLibrary library,SemanticIndex semantic,SearchFusion fusion) {
+        this.fusion=fusion;
         this.semantic=semantic;
         this.keywords=keywords;this.projects=projects;this.library=library;
         this.search=search;this.data=data;this.json=json;this.redis=redis;this.enabled=enabled;
     }
-    String config() {return semantic.config();}
+    String config() {return semantic.config()+"/fusion-v1-"+fusion.mode;}
 
     private static int redisTimeout() {
         return Math.max(1,(int)QuestionTools.remaining(java.time.Duration.ofMillis(300)).toMillis());
     }
     Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
+        long start=System.nanoTime();
         QuestionTools.checkDeadline();
-        if((keywords.enabled() || semantic.enabled()) && docs.stream().anyMatch(doc->doc.ref().kind()==SourceKind.SHARED)) {
-            long start=System.nanoTime();
-            var membership=projects.require(scope.project,scope.member);
-            var candidates=keywords.enabled()?keywords.candidates(question,docs,scope):new KeywordIndex.Candidates(docs,"");
-            var hits=KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,()->search.rank(question,plan,docs,scope.filters));
-            String notice=candidates.notice();
-            if(hits.isEmpty() && semantic.enabled()) {
-                var extra=semantic.locate(question,plan,docs,scope);
-                hits=extra.hits();
-                notice+=extra.notice();
+        // Every route, including cache restoration and reranking, sees this same allowlist.
+        var authorized=docs.stream().filter(scope.filters::accepts)
+            .filter(d->!scope.filters.strict() || scope.filters.selected(d.ref())).toList();
+        boolean shared=authorized.stream().anyMatch(d->d.ref().kind()==SourceKind.SHARED);
+        var membership=projects.require(scope.project,scope.member);
+        var routes=new LinkedHashMap<String,List<Hit>>();
+        var coverage=fusion.coverage();
+        boolean cached=false;
+        if(fusion.mode==SearchFusion.Mode.BASELINE) {
+            routes.put("baseline",search.rank(question,plan,authorized,scope.filters));
+        } else if(fusion.keyword) {
+            if(shared && keywords.enabled()) {
+                var candidates=keywords.candidates(question,authorized,scope);
+                if(!candidates.notice().isBlank()) coverage.put("keyword",candidates.notice());
+                QuestionTools.checkDeadline();
+                routes.put("keyword",KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,
+                    ()->search.rank(question,plan,candidates.documents(),scope.filters)));
+            } else {
+                var local=local(question,plan,authorized,scope,cache);
+                cached=local.hit();
+                routes.put("keyword",local.hits());
             }
+        }
+        if(fusion.semantic && shared && semantic.enabled() && !QuickLookup.quick(question)) {
             QuestionTools.checkDeadline();
+            var result=semantic.locate(question,plan,authorized,scope);
+            routes.put("semantic",result.hits());
+            if(!result.notice().isBlank()) coverage.put("semantic",result.notice());
+        }
+        QuestionTools.checkDeadline();
+        if(fusion.relation) routes.put("relation",BusinessRelations.locate(question,plan,authorized,scope.filters));
+        if(fusion.mode==SearchFusion.Mode.ADAPTIVE && !fusion.keyword &&
+            routes.values().stream().allMatch(List::isEmpty)) {
+            routes.put("baseline",search.rank(question,plan,authorized,scope.filters));
+        }
+        var ranking=fusion.combine(question,scope.filters,routes,coverage);
+        QuestionTools.checkDeadline();
+        if(shared) {
             // Re-open the exact originals after external I/O. Do not trust source fields from ES.
-            for(var doc:docs) {
+            for(var doc:authorized) {
                 var ref=doc.ref();
                 if(ref.kind()!=SourceKind.SHARED) continue;
+                QuestionTools.checkDeadline();
                 var current=library.readable(scope.project,java.time.Instant.now(),ref);
                 if(current.size()!=1 || !ref.sameVersion(current.get(0).ref()) || !doc.text().equals(current.get(0).text()))
                     throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
             }
-            if(!membership.equals(projects.require(scope.project,scope.member)))
-                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
-            return new Result(hits,new Metrics(false,1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),notice);
         }
-        long start=System.nanoTime();
+        if(!membership.equals(projects.require(scope.project,scope.member)))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+        // Explicit shutdowns or outages are answer warnings. Absent optional services
+        // are reported separately in coverage so legacy exact lookups stay concise.
+        var notice=String.join("",coverage.values());
+        if(shared && fusion.keyword && !keywords.enabled()) coverage.put("keyword","未配置关键词索引，已用本地查找。");
+        if(shared && fusion.semantic && !semantic.enabled()) coverage.put("semantic","未启用语义空间。");
+        var metrics=new Metrics(cached,cached?0:1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start));
+        return new Result(ranking.hits(),metrics,notice,ranking.ranks(),coverage,ranking.reranked());
+    }
+    private record Local(List<Hit> hits,boolean hit) {}
+    private Local local(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
         if(enabled && cache) {
             // Candidate offsets are meaningful only within this ordered set of authorized originals.
             String key=key(question,plan,docs,scope);
@@ -83,7 +122,7 @@ class CandidateSearch {
                     try {
                         List<Candidate> candidates=json.readValue(encoded,new TypeReference<>(){});
                         var hits=candidates.stream().map(c->restore(c,docs)).toList();
-                        return result(hits,true,start);
+                        return new Local(hits,true);
                     } catch(JsonProcessingException | IllegalArgumentException | IndexOutOfBoundsException | NullPointerException ignored) {
                         // Treat unreadable coordinates as a cache miss.
                     }
@@ -99,11 +138,11 @@ class CandidateSearch {
                     client.setex(key,90,value);
                 }
                 catch(JedisException ignored) { /* The completed search remains usable. */ }
-                return result(hits,false,start);
+                return new Local(hits,false);
             } catch(JedisException ignored) { /* Redis is optional for retrieval. */ }
         }
         QuestionTools.checkDeadline();
-        return result(search.rank(question,plan,docs,scope.filters),false,start);
+        return new Local(search.rank(question,plan,docs,scope.filters),false);
     }
     void rebuild(String project,List<Document> docs) {
         data.tx.executeWithoutResult(tx->{
@@ -123,9 +162,6 @@ class CandidateSearch {
     private String encode(Object value) {
         try {return json.writeValueAsString(value);}
         catch(JsonProcessingException e) {throw new IllegalStateException(e);}
-    }
-    private static Result result(List<Hit> hits,boolean hit,long start) {
-        return new Result(hits,new Metrics(hit,hit?0:1,TimeUnit.NANOSECONDS.toMicros(System.nanoTime()-start)),"");
     }
     private static Range range(Document passage) {return new Range(passage.ref().start(),passage.ref().end());}
     private static Hit restore(Candidate candidate,List<Document> docs) {
