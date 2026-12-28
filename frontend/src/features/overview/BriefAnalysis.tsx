@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { Button } from '@/ui/button'
@@ -16,27 +17,58 @@ const messages = {
   stale: '事实或范围已变化，请先刷新动态。',
   complete: '已完成',
 }
-type Scope = { window: string; factsRevision: string; accessRevision: string }
-type Job = Scope & { jobId: string; state: keyof typeof messages; result?: string; analyzedAt?: string }
+type Scope = { project?: string; window: string; factsRevision: string; accessRevision: string }
+type Topic = 'summary' | 'changes'
+type Job = Scope & { topic: Topic; jobId: string; state: keyof typeof messages; result?: string; analyzedAt?: string }
 
-export function BriefAnalysis({ generation, scope }: { generation: string; scope: Scope }) {
+type Props = { generation: string; scope: Scope }
+export function BriefAnalysis(props: Props) {
+  return <section aria-label="简报解读与追问" className="mt-4 grid gap-2 rounded-xl border px-3 py-2 text-sm">
+    <Analysis {...props} topic="summary" />
+    <Analysis {...props} topic="changes" />
+  </section>
+}
+
+function Analysis({ generation, scope, topic }: Props & { topic: Topic }) {
+  const follow = topic === 'changes'
   const headers = { 'X-Session-Generation': generation, 'Content-Type': 'application/json' }
   async function read(path: string, init: RequestInit): Promise<Job> {
     const response = await fetch(endpoint + path, { ...init, headers, cache: 'no-store', redirect: 'error' })
     if (!response.ok) throw new Error(String(response.status))
     const job: Job = await response.json()
-    if (job.window !== scope.window || job.factsRevision !== scope.factsRevision || job.accessRevision !== scope.accessRevision) {
+    if (job.topic !== topic || (job.project ?? undefined) !== scope.project || job.window !== scope.window ||
+      job.factsRevision !== scope.factsRevision || job.accessRevision !== scope.accessRevision) {
       throw new Error('409')
     }
     return job
   }
   const request = useMutation({
-    mutationFn: () => read('/refresh', { method: 'POST', body: JSON.stringify(scope) }),
+    mutationFn: (visible: boolean) => read('/refresh', { method: 'POST', body: JSON.stringify({ ...scope, visible, topic }) }),
     gcTime: 0, retry: false,
   })
+  const { mutate } = request
+  const started = useRef(false)
+  useEffect(() => {
+    if (follow) return
+    let frame = 0
+    function visible() {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (started.current || document.visibilityState !== 'visible') return
+        started.current = true
+        mutate(true)
+      })
+    }
+    visible()
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [mutate, follow])
   const id = request.data?.jobId
   const status = useQuery({
-    queryKey: [generation, 'brief-job', id], enabled: !!id, gcTime: 0, retry: false,
+    queryKey: [generation, 'brief-job', scope, topic, id], enabled: !!id, gcTime: 0, retry: false,
     queryFn: ({ signal }) => read('/' + id, { signal }),
     refetchOnWindowFocus: 'always',
     refetchInterval: query => {
@@ -54,22 +86,25 @@ export function BriefAnalysis({ generation, scope }: { generation: string; scope
   const job = error || request.isPending ? undefined : status.data ?? request.data
   const waiting = job && ['pending', 'ready', 'waiting', 'running', 'delayed'].includes(job.state)
   const hint = request.isPending ? '正在提交…' : error?.message === '409' ? messages.stale
-    : error ? '解读暂不可用，请稍后重试。' : job ? messages[job.state] : '仅解读本人的未结数量和窗口内变化总数。'
-  return <div className="mt-4 rounded-xl border px-3 py-2 text-sm">
+    : error ? '解读暂不可用，请稍后重试。' : job ? messages[job.state] : '等待页面可见。'
+  const coverage = scope.project ? '仅据本项目可见的本地交付与共享版本统计' : '仅据本人的本地职责统计，不联合查询项目'
+  return <div>
     <div className="flex flex-wrap items-center gap-2">
-      <Sparkles size={16} aria-hidden="true" className="text-link" />
-      <h3 className="mr-auto font-semibold">AI 解读</h3>
+      {!follow && <><Sparkles size={16} aria-hidden="true" className="text-link" />
+        <h3 className="mr-auto font-semibold">AI 解读</h3></>}
       {waiting && id && <Button size="sm" variant="ghost" disabled={cancel.isPending}
-        onClick={() => cancel.mutate(id)}>取消解读</Button>}
-      <Button size="sm" variant="outline" disabled={request.isPending || waiting}
-        onClick={() => request.mutate()}>刷新解读</Button>
+        onClick={() => cancel.mutate(id)}>{follow ? '取消追问' : '取消解读'}</Button>}
+      <Button size="sm" variant={follow ? 'link' : 'outline'} disabled={request.isPending || waiting}
+        onClick={() => { started.current = true; mutate(false) }}>
+        {follow ? '追问 AI · 这些变化来自哪里？' : '刷新解读'}
+      </Button>
     </div>
     {cancel.isError && waiting && cancel.variables === id && <p role="alert">未确认取消，请核对任务状态。</p>}
-    <div role="status" className="mt-1">
+    {(!follow || !request.isIdle) && <div role="status" className="mt-1">
       {job?.state === 'complete' && job.analyzedAt && job.result ? <>
         <p className="whitespace-pre-wrap break-words">{job.result}</p>
-        <small className="text-muted">分析于 {new Date(job.analyzedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} · 仅依据本地职责统计</small>
-      </> : <span className="text-muted">{hint}</span>}
-    </div>
+        <small className="text-muted">分析于 {new Date(job.analyzedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} · {coverage}</small>
+      </> : <span className="text-muted">{hint}{!follow && <small className="block">{coverage}</small>}</span>}
+    </div>}
   </div>
 }

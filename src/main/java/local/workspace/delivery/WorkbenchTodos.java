@@ -17,7 +17,9 @@ class WorkbenchTodos {
     private final RepositorySync sync;
     private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
 
-    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync) {
+    private final BriefCache briefs;
+    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs) {
+        this.briefs=briefs;
         this.data=data;
         this.projects=projects;
         this.sync=sync;
@@ -75,6 +77,7 @@ class WorkbenchTodos {
                 insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
                 """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),
                     assigned?"指派补证":"调整补证期限");
+            briefs.changed(project);
             return Map.of("version",input.version+1);
         });
     }

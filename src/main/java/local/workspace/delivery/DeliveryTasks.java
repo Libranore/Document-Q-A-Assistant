@@ -174,7 +174,9 @@ class DeliveryTasks {
     private final TaskInvestigation investigation;
     private final ProjectEvidence evidence;
     private final DeliveryRuns runs;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs) {
+    private final BriefCache briefs;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs) {
+        this.briefs=briefs;
         this.runs=runs;
         this.evidence=evidence;
         this.data=data;this.sync=sync;this.projects=projects;this.investigation=investigation;
@@ -403,6 +405,7 @@ class DeliveryTasks {
     private void event(String task,String action,String actor,String owner) {
         int seq=data.db.queryForObject("select count(*) from delivery_task_event where task=?",Integer.class,task)+1;
         data.db.update("insert into delivery_task_event values(?,?,?,?,?,?)",task,seq,action,actor,owner,Instant.now().toString());
+        briefs.changed(data.db.queryForObject("select project from delivery_task where id=?",String.class,task));
     }
     @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
         projects.require(project,Accounts.current(request));

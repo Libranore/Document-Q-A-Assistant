@@ -60,9 +60,23 @@ class ProjectOverview {
             sync.personal.readVersion(account)))));
     }
 
+    private Access access(String account,String project) {
+        if(project==null) return access(account);
+        var membership=projects.require(project,account);
+        var connections=data.db.query("""
+            select generation,paused from delivery_connection where account=? and project=?
+            """,(r,i)->Arrays.asList(r.getString(1),r.getBoolean(2)),account,project);
+        return new Access(Map.of(project,membership.name()),EvidenceSearch.digest(sync.encode(
+            List.of(account,membership,connections,sync.personal.readVersion(account)))));
+    }
+
     @GetMapping(params="access")
-    Map<String,String> check(HttpServletRequest request) {
-        return Map.of("accessRevision",access(Accounts.current(request)).revision);
+    Map<String,String> check(HttpServletRequest request,@RequestParam(required=false) String project,
+                             @RequestParam(required=false) Window window) {
+        String account=Accounts.current(request);
+        if(window==null) return Map.of("accessRevision",access(account,project).revision);
+        var current=facts(account,window,project);
+        return Map.of("accessRevision",current.accessRevision,"factsRevision",current.factsRevision);
     }
 
     @GetMapping(params="!access")
@@ -71,29 +85,29 @@ class ProjectOverview {
                     HttpServletRequest request) {
         String account=Accounts.current(request);
         String space=project==null?"personal":project;
-        if(project!=null) projects.require(project,account);
+        var scope=access(account,project);
         Instant now=Instant.now().truncatedTo(ChronoUnit.MICROS);
         var previous=data.db.query("""
             select seen_at from workbench_visit where account=? and space_id=? and period=?
             """,(r,i)->r.getTimestamp(1).toInstant(),account,space,window.name()).stream().findFirst().orElse(null);
-        var scope=project==null?access(account):null;
         var groups=collect(project,account,window,now,scope);
         var result=paginate(request,account,space,window,section,cursor,previous,now,groups,scope);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);
-        if(scope==null) projects.require(project,account);
-        else if(!scope.equals(access(account))) throw new ResponseStatusException(CONFLICT);
+        if(!scope.equals(access(account,project))) throw new ResponseStatusException(CONFLICT);
         return result;
     }
 
     // The worker builds the same local projection without a session, receipt or remote reads.
-    record Facts(String factsRevision,String accessRevision,int open,int changes,Set<String> projects) {}
-    Facts personalFacts(String account,Window window) {
-        var scope=access(account);
+    record Facts(String factsRevision,String accessRevision,int open,int changes,int sharedVersions,long dutyChanges,Set<String> projects) {}
+    Facts facts(String account,Window window,String project) {
+        var scope=access(account,project);
         var now=Instant.now();
-        var groups=collect(null,account,window,now,scope);
-        if(!scope.equals(access(account))) throw new ResponseStatusException(CONFLICT);
-        return new Facts(revision(account,"personal",window,now,groups),scope.revision,
-            groups.get(Section.open).size(),groups.get(Section.changes).size(),Set.copyOf(scope.joined.keySet()));
+        var groups=collect(project,account,window,now,scope);
+        if(!scope.equals(access(account,project))) throw new ResponseStatusException(CONFLICT);
+        return new Facts(revision(account,project==null?"personal":project,window,now,groups),scope.revision,
+            groups.get(Section.open).size(),groups.get(Section.changes).size(),groups.get(Section.documents).size(),
+            groups.get(Section.changes).stream().filter(row->row.key.contains("/duty/")).count(),
+            Set.copyOf(scope.joined.keySet()));
     }
 
     private String revision(String account,String space,Window window,Instant now,Map<Section,List<Entry>> groups) {
@@ -109,14 +123,14 @@ class ProjectOverview {
         Instant since=now.atZone(ZONE).toLocalDate().minusDays(window==Window.today?0:6).atStartOfDay(ZONE).toInstant();
         var groups=new EnumMap<Section,List<Entry>>(Section.class);
         for(var group:Section.values()) groups.put(group,new ArrayList<>());
-        if(scope!=null) {
+        if(project==null) {
             personalDuties(groups,account,now,scope);
             assignments(groups.get(Section.changes),account,since,now);
         }
         collectEvents(project,account,since,now,groups);
         var byTime=Comparator.comparing(Entry::at,Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(Entry::key);
         groups.forEach((group,rows)->{
-            if(scope==null || group==Section.changes) rows.sort(byTime);
+            if(project!=null || group==Section.changes) rows.sort(byTime);
         });
         return groups;
     }
@@ -197,10 +211,10 @@ class ProjectOverview {
         String revision=revision(account,space,window,now,groups);
         // Personal summary pages show the actual changes since the last display.
         // Metric details still cover the entire calendar window.
-        boolean brief=scope!=null && section==null;
+        boolean brief=space.equals("personal") && section==null;
         var rows=brief?unseen(groups.get(Section.changes),account,window)
             :section==null?List.<Entry>of():groups.get(section);
-        String accessRevision=scope==null?null:scope.revision;
+        String accessRevision=scope.revision;
         String binding=sync.encode(Arrays.asList(request.getSession().getAttribute("generation"),revision,section,
             accessRevision,brief?previous:null,brief?rows.stream().map(Entry::key).toList():null));
         int start=0;

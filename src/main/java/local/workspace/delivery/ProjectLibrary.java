@@ -25,7 +25,9 @@ class ProjectLibrary {
     private final Manuals personal;
     private final KeywordEvents keywords;
 
-    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords) {
+    private final BriefCache briefs;
+    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords,BriefCache briefs) {
+        this.briefs=briefs;
         this.keywords=keywords;
         this.data=data; this.projects=projects; this.personal=personal;
     }
@@ -101,6 +103,7 @@ class ProjectLibrary {
         data.db.update("insert into delivery_document_version(document,number,filename,body,published) values(?,?,?,?,?)",key,number,filename,body,
             java.sql.Timestamp.from(published));
         keywords.changed(project,key,number);
+        briefs.changed(project);
         return data.db.queryForObject("select folder,personal_id from delivery_document where project=? and id=?",
             (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null),project,key);
     }
@@ -122,8 +125,10 @@ class ProjectLibrary {
             if(!existing.isEmpty() && data.db.update("""
                 update delivery_document_version set withdrawn=false,published=?
                 where document=? and number=? and withdrawn
-                """,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),key,input.version)>0)
+                """,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),key,input.version)>0) {
                 keywords.changed(id,key,input.version);
+                briefs.changed(id);
+            }
             if(!existing.isEmpty()) return new Entry(key,version.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true);
             return publish(key,version.filename(),input.version,body,id);
         });
@@ -183,6 +188,7 @@ class ProjectLibrary {
             update delivery_document_version set withdrawn=true where document=? and number=? and not withdrawn
             """,doc,number)!=1) throw new ResponseStatusException(NOT_FOUND);
         keywords.changed(project,doc,number);
+        briefs.changed(project);
     }
 
     List<Document> readable(String project,Instant at,Reference pinned) {

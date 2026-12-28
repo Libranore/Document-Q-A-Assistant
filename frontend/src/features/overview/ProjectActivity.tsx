@@ -111,17 +111,16 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
     return response.json()
   }
   const access = useQuery({
-    queryKey: [generation, 'me', 'brief-access', membership, refresh], enabled: !project,
+    queryKey: [...scope, 'brief-access'],
     refetchInterval: 2000, refetchOnWindowFocus: 'always', retry: false, gcTime: 0,
     queryFn: async ({ signal }) => {
-      const result = await read(new URLSearchParams({ access: 'brief' }), signal)
+      const result = await read(new URLSearchParams({ access: 'brief', window: period, ...(project ? { project } : {}) }), signal)
       if (!result.accessRevision) throw new Error()
-      return result.accessRevision
+      return result
     },
   })
   const { refetch: checkAccess } = access
   useEffect(() => {
-    if (project) return
     const check = () => { void checkAccess() }
     window.addEventListener('repository-access-changed', check)
     return () => window.removeEventListener('repository-access-changed', check)
@@ -143,8 +142,16 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       return read(query, signal)
     },
   })
-  const permitted = project || (access.isSuccess && access.data === summary.data?.accessRevision &&
-    (!section || !detail.isSuccess || detail.data.accessRevision === access.data))
+  const permitted = (project && !summary.data?.accessRevision) || (access.isSuccess &&
+    access.data.accessRevision === summary.data?.accessRevision &&
+    (!access.data.factsRevision || access.data.factsRevision === summary.data?.factsRevision) &&
+    (!section || !detail.isSuccess || detail.data.accessRevision === access.data.accessRevision))
+  useEffect(() => {
+    // Refresh the displayed facts first. A changed revision also unmounts both previous AI outputs.
+    if (permitted || !summary.isSuccess || !access.data?.factsRevision || access.isError || section) return
+    setBriefCursor(undefined)
+    reload(n => n + 1)
+  }, [permitted, summary.isSuccess, access.data, access.isError, section])
   const data = permitted && summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items))
     ? summary.data : undefined
   const receipt = !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
@@ -196,7 +203,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
           aria-pressed={period === value} onClick={() => { setBriefCursor(undefined); setPeriod(value); setFailed(false) }}>{text}</Button>)}
       <Button size="sm" variant="outline" onClick={refreshPage}><RefreshCw size={14} />刷新动态</Button>
     </div>
-    {!data ? summary.isPending || (!project && access.isPending) ? <p role="status">正在读取动态…</p> :
+    {!data ? summary.isPending || access.isPending ? <p role="status">正在读取动态…</p> :
       <Button variant="link" onClick={refreshPage}>动态暂不可用，重新加载</Button> : <>
     <p className="my-3 text-xs text-muted">截至 {time(data.asOf)} · {data.zone} · {data.previous ? '上次查看 ' + time(data.previous) : '本窗口首次查看'}
       {failed && ' · 查看时间未保存'}</p>
@@ -220,9 +227,9 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
             setSection(key)
           }}>{labels[key]} <b className="text-xl text-link">{data.counts[key]}</b></button>)}
       </div>
-      {!project && data.accessRevision && data.factsRevision &&
+      {data.accessRevision && data.factsRevision &&
         <BriefAnalysis key={[generation, period, data.accessRevision, data.factsRevision].join('/')} generation={generation}
-          scope={{ window: period, accessRevision: data.accessRevision, factsRevision: data.factsRevision }} />}
+          scope={{ project, window: period, accessRevision: data.accessRevision, factsRevision: data.factsRevision }} />}
       {!project && <PersonalBrief data={data} more={() => setBriefCursor(data.nextCursor)} />}
       {project && <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读和本人未结的交付，证据风险请按权限打开摘要核实。</p>}
       {project && <div className="grid gap-5 pt-4 xl:grid-cols-3">

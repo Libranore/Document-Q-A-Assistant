@@ -97,7 +97,7 @@ class Usage {
                 case scene -> new Label(trace.path("scene").asText());
                 case model -> new Label(trace.path("model").asText());
                 case project -> name!=null?new Label(project,name):
-                    new Label(Set.of("manual","brief").contains(trace.path("scene").asText())?"个人空间":"已不可访问");
+                    new Label(project==null && Set.of("manual","brief").contains(trace.path("scene").asText())?"个人空间":"已不可访问");
                 case task -> new Label("brief".equals(trace.path("scene").asText()) ?
                     trace.path("conversation").asText() : job==null?"无关联任务":job);
                 case conversation -> new Label(conversation==null?"无可见会话":conversation);
@@ -184,8 +184,15 @@ class Usage {
         // A worker killed after claiming the right to send cannot prove dispatch.
         // A persisted provider call takes precedence over this recovery marker.
         var uncertain=new HashSet<String>();
-        data.db.query("select job_id,requested_at from brief_job where account=? and state='uncertain'",row->{
-            if(period.includes(Instant.ofEpochMilli(row.getLong(2)))) uncertain.add(row.getString(1));
+        var briefs=new HashMap<String,Context>();
+        data.db.query("""
+            select j.job_id,j.requested_at,j.state,nullif(j.space_id,'personal'),p.name
+            from brief_job j left join delivery_member m on m.account=j.account and m.project=j.space_id and m.accepted
+            left join delivery_project p on p.id=m.project where j.account=?
+            """,row->{
+            String id=row.getString(1);
+            briefs.put(id,new Context(account,row.getString(4),row.getString(5),null,id));
+            if("uncertain".equals(row.getString(3)) && period.includes(Instant.ofEpochMilli(row.getLong(2)))) uncertain.add(id);
         },account);
         data.db.query(READ,row->{
             var recorded=Instant.parse(row.getString(1));
@@ -196,13 +203,15 @@ class Usage {
             if(group==Dimension.task && job!=null && project!=null &&
                 !visibleTasks.computeIfAbsent(new Link(project,job),key->readableTask(key,account))) job=null;
             var context=new Context(account,project,row.getString(4),conversation,job);
+            if("brief".equals(trace.path("scene").asText()))
+                context=briefs.getOrDefault(trace.path("conversation").asText(),context);
             if(trace.path("calls").asInt()>0) uncertain.remove(context.job);
             boolean retry=row.getBoolean(7);
             totals.add(trace,recorded,period,retry);
             groups.computeIfAbsent(context.label(group,trace),k->new Totals()).add(trace,recorded,period,retry);
         },account,account,account,account,ModelPolicy.digest(account));
         for(String job:uncertain) {
-            var context=new Context(account,null,null,null,job);
+            var context=briefs.get(job);
             var brief=json.createObjectNode().put("scene","brief").put("conversation",job).put("model","未知模型");
             totals.uncertain();
             groups.computeIfAbsent(context.label(group,brief),k->new Totals()).uncertain();

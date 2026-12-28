@@ -25,6 +25,16 @@ class BriefRunner {
         open 是当前未结职责数，changes 是窗口内变化总数，window 为 today（今天）或 week（近七天）。
         不推测项目、原因、审批、测试、生产或交付结论，不提供链接，不替用户做决定。
         """;
+    static final String PROJECT="""
+        你是项目简报助手。根据当前查看者可见的本地统计给出两句简短中文解读和下一步。
+        open 是未结交付数，changes 是交付事件与共享资料发布总数，window 为 today（今天）或 week（近七天）。
+        不推测项目、原因、审批、测试、生产或交付结论，不提供链接，不替用户做决定。
+        """;
+    static final String CHANGES="""
+        用户追问“这些变化来自哪里？接下来该核对什么？”
+        按当前窗口统计解释变化构成。sharedVersions 为共享版本发布次数，dutyChanges 为补证指派和期限调整次数，
+        其余为交付事件。零变化时说明没有可见变化。实际原因需要核实原始记录，不作推断。
+        """;
     private final Logger log=LoggerFactory.getLogger(BriefRunner.class);
     private final DeliveryDatabase data;
     private final BriefJobs jobs;
@@ -57,7 +67,7 @@ class BriefRunner {
         timer.shutdownNow();
     }
 
-    record Claim(String id,String account,Window window,String execution,int attempt) {}
+    record Claim(String id,String account,Window window,String execution,int attempt,String space,BriefJobs.Topic topic) {}
     private void step() {
         try {
             long now=System.currentTimeMillis();
@@ -68,10 +78,10 @@ class BriefRunner {
                 where state in ('claimed','running') and lease_until<=? and not cancelled
                 """,now);
             var claims=data.db.query("""
-                select job_id,account,period,attempts from brief_job
+                select job_id,account,period,attempts,space_id,topic from brief_job
                 where state in ('ready','waiting') and retry_at<=? and not cancelled order by requested_at limit 1
                 """,(r,i)->new Claim(r.getString(1),r.getString(2),Window.valueOf(r.getString(3)),
-                    UUID.randomUUID().toString(),r.getInt(4)+1),now);
+                    UUID.randomUUID().toString(),r.getInt(4)+1,r.getString(5),BriefJobs.Topic.valueOf(r.getString(6))),now);
             if(claims.isEmpty()) return;
             var claim=claims.get(0);
             if(data.db.update("""
@@ -98,12 +108,18 @@ class BriefRunner {
                 outcome=state="stale";
             } else {
                 trace.stage("scope");
-                var input=json.valueToTree(Map.of("open",facts.open(),"changes",facts.changes(),"window",claim.window));
-                try(var lease=policy.authorize("personal","brief",PROMPT,input,claim.account(),facts.projects())) {
+                String prompt=claim.space.equals("personal")?PROMPT:PROJECT;
+                var input=json.createObjectNode().put("open",facts.open()).put("changes",facts.changes())
+                    .put("window",claim.window.name());
+                if(claim.topic==BriefJobs.Topic.changes) {
+                    prompt+=CHANGES;
+                    input.put("sharedVersions",facts.sharedVersions()).put("dutyChanges",facts.dutyChanges());
+                }
+                try(var lease=policy.authorize(claim.space,"brief",prompt,input,claim.account(),facts.projects())) {
                     if(jobs.current(claim)==null || !jobs.startCall(claim)) outcome=state="stale";
                     else {
                         sent=true;
-                        text=invoke(lease,trace);
+                        text=invoke(lease,trace,prompt);
                         outcome=state="complete";
                     }
                 }
@@ -130,15 +146,15 @@ class BriefRunner {
         }
     }
 
-    private String invoke(ModelPolicy.Lease lease,ModelTrace.Run trace) throws IOException,InterruptedException {
-        var messages=List.of(Map.of("role","system","content",PROMPT),Map.of("role","user","content",lease.content));
+    private String invoke(ModelPolicy.Lease lease,ModelTrace.Run trace,String prompt) throws IOException,InterruptedException {
+        var messages=List.of(Map.of("role","system","content",prompt),Map.of("role","user","content",lease.content));
         byte[] body=json.writeValueAsBytes(Map.of("model",policy.model,"messages",messages,
             "stream",false,"max_tokens",Math.min(512,policy.output)));
         var request=HttpRequest.newBuilder(URI.create(policy.url)).timeout(Duration.ofMillis(policy.timeout))
             .header("Authorization","Bearer "+key).header("Content-Type","application/json")
             .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
         long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(policy.timeout);
-        trace.call(lease,PROMPT);
+        trace.call(lease,prompt);
         var response=client.send(request,HttpResponse.BodyHandlers.ofInputStream());
         try(var input=response.body()) {
             if(response.statusCode()!=200) throw new IOException();

@@ -23,15 +23,17 @@ class BriefQueue {
     private final DeliveryDatabase data;
     private final ObjectMapper json;
     private final KeywordEvents keywords;
+    private final BriefCache cache;
     private final String namesrv,topic,group;
     private final ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor();
     private DefaultMQProducer producer;
     private DefaultMQPushConsumer consumer,keywordConsumer;
 
-    BriefQueue(DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,@Value("${brief.namesrv:}") String namesrv,
+    BriefQueue(BriefCache cache,DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,@Value("${brief.namesrv:}") String namesrv,
                @Value("${brief.topic:WorkbenchBrief}") String topic,
                @Value("${brief.group:WorkbenchBriefActivation}") String group) {
         this.data=data;
+        this.cache=cache;
         this.keywords=keywords;
         this.json=json;
         this.namesrv=namesrv;
@@ -167,6 +169,7 @@ class BriefQueue {
             var expected=event(id);
             if(expected==null || expected.contract!=1 || !"BriefRequested".equals(expected.type)
                 || !packet.equals(json.valueToTree(expected))) throw new IllegalArgumentException();
+            cache.activated(expected.jobId);
             if(data.db.update("""
                 insert into brief_received(consumer_group,event_id,received_at) values(?,?,?) on conflict do nothing
                 """,group,id,System.currentTimeMillis())==0) return;
