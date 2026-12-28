@@ -38,6 +38,7 @@ class DeliveryDatabase {
                 scripts.execute(data);
             }
         });
+        DeliveryMigrations.migrate(data, db);
     }
     private void backfillPersonalCitations(ObjectMapper json) {
         String step="versioned-personal-citations";

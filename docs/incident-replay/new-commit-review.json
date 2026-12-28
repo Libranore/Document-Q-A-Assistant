@@ -1,0 +1,24 @@
+{
+  "source": "第5批审查与验收，.scratch/gitlab-oauth/batch-5-review.md，修订 463a0fe。",
+  "impact": "新提交可能沿用旧规则通过的结论而被标记已审。",
+  "cause": "审批规则满足未与本次提交后的审阅证据区分。",
+  "gap": "需要覆盖的组合为旧批准仍有效但 MR 出现新提交。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "检查新提交缺少对应审查时为待审阅，同一提交的有效审阅仍可用。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联调项\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联调项"
+  },
+  "evidence": "历史审查记录与修订 463a0fe，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "ab047f15bce4613e2f48e0c8b2125db217e4661a",
+    "after": "463a0fea6dd9151bf88f58ac8b4c7d26ecaa95bb",
+    "files": [
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java"
+    ],
+    "prompt": "检查跨仓库问答上下文和多 MR 审批判断。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。新提交可能沿用旧规则通过的结论而被标记已审。审批规则满足未与本次提交后的审阅证据区分。仅笼统提示风险不计命中。"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "source": "第1批审查与验收，.scratch/gitlab-oauth/batch-1-review.md，修订 9ba7f12。",
+  "impact": "新项目填错仓库路径时可能无法更正。",
+  "cause": "尚未核验的输入被视为已固定的旧来源。",
+  "gap": "需要覆盖的组合为新项目首次输入错误路径。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的资料、来源或任务状态。",
+  "prevention": "允许更正未验证的输入，已绑定的身份必须保留。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/private-projects.spec.mjs -g \"同路径的新仓库不能接管原审批记录或连接\"",
+  "test": {
+    "file": "tests/private-projects.spec.mjs",
+    "anchor": "同路径的新仓库不能接管原审批记录或连接"
+  },
+  "evidence": "历史审查记录与修订 9ba7f12，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "ffe4f1de9a39549ba36a7212576c1bb6eb07c305",
+    "after": "9ba7f1280195a8146bbfeaeed638e38f9ffa6d06",
+    "files": [
+      "src/main/java/local/workspace/delivery/RepositorySync.java"
+    ],
+    "prompt": "检查 GitLab 授权、单仓升级和仓库来源核验。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。新项目填错仓库路径时可能无法更正。尚未核验的输入被视为已固定的旧来源。仅笼统提示风险不计命中。"
+  }
+}

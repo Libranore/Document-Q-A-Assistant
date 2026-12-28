@@ -46,6 +46,105 @@ async function fixture(page,kind){
   const open=async()=>{await page.goto('/projects.html?project='+project.id);await page.getByRole('button',{name:'查看交付任务'}).click();};
   return {creator,repo,root,create,stage,open,project};
 }
+function confirmation(task) {
+  const {revision,sha}=task.snapshots.at(-1);
+  return {responsibilityVersion:task.responsibilityVersion,revision,sha};
+}
+test('创建、刷新与预取都不记录阅读，负责人显式阅读后另行确认一次',async({page})=>{
+  const f=await fixture(page,'explicit'),api=page.request;
+  await f.stage('passed');
+  const task=await f.create(api),url=f.root+'/tasks/'+task.id;
+  const {revision,sha}=task.snapshots.at(-1);
+  const legacy=await api.post(url+'/complete',{data:{revision,sha}});
+  expect(legacy.status()).toBe(409);
+  expect(await legacy.text()).toContain('重新加载');
+  expect(task).toMatchObject({read:false,canRead:true,canComplete:false,responsibilityVersion:0});
+  const data=confirmation(task);
+  for(const headers of [{},{Purpose:'prefetch'}]) {
+    expect(await (await api.get(url,{headers})).json()).toEqual(task);
+    expect((await api.post(url+'/complete',{data})).status()).toBe(409);
+  }
+  for(const invalid of [{revision,sha},{...data,revision:revision+1},{...data,sha:sha.slice(0,8)},{...data,versions:[]}])
+    expect((await api.post(url+'/read',{data:invalid})).status()).toBe(409);
+  expect((await api.post(url+'/complete',{data})).status()).toBe(409);
+  const headers={Origin:'https://untrusted.invalid'};
+  expect((await api.post(url+'/read',{data,headers})).status()).toBe(403);
+  const invalidNumbers=[{...data,revision:revision+0.5},{...data,responsibilityVersion:0.9}];
+  for(const payload of invalidNumbers)
+    expect((await api.post(url+'/read',{data:payload})).status()).toBe(400);
+  const read=await post(api,url+'/read',data);
+  expect((await api.post(url+'/complete',{data,headers})).status()).toBe(403);
+  for(const payload of invalidNumbers)
+    expect((await api.post(url+'/complete',{data:payload})).status()).toBe(400);
+  expect(read).toMatchObject({read:true,canRead:false,canComplete:true,completed:false,history:task.history,snapshots:task.snapshots});
+  expect(await (await api.get(url)).json()).toEqual(read);
+  const results=await Promise.all([1,2].map(()=>api.post(url+'/complete',{data})));
+  expect(results.map(r=>r.status()).sort()).toEqual([200,409]);
+  expect((await (await api.get(url)).json()).history.map(e=>e.action)).toEqual(['创建','完成']);
+});
+test('转交再转回或移除再加入都不能复用原任期的阅读或确认请求',async({page,request})=>{
+  const f=await fixture(page,'read-again'),api=page.request,guest=user();
+  await post(request,'/api/accounts',guest);
+  const invite=async()=>{
+    await post(api,f.root+'/members',{account:guest.account});
+    await post(request,f.root+'/accept',{});
+  };
+  await invite();
+  await post(request,f.root+'/connection',{token:'full-'+guest.account});
+  await f.stage('passed');
+  const created=await f.create(request),url=f.root+'/tasks/'+created.id;
+  let data=confirmation(created);
+  expect((await api.post(url+'/read',{data})).status()).toBe(403);
+  expect((await post(request,url+'/read',data)).canComplete).toBe(true);
+  await post(api,url+'/transfer',{account:f.creator.account});
+  expect((await request.post(url+'/read',{data})).status()).toBe(403);
+  await post(api,url+'/transfer',{account:guest.account});
+  async function requireFreshRead(sameReport) {
+    const current=await (await request.get(url)).json();
+    expect(current).toMatchObject({read:false,canRead:true,canComplete:false});
+    expect(current.responsibilityVersion).toBeGreaterThan(data.responsibilityVersion);
+    const fresh=confirmation(current);
+    if(sameReport) expect(fresh.revision).toBe(data.revision);
+    data={...fresh,responsibilityVersion:data.responsibilityVersion};
+    expect((await request.post(url+'/read',{data})).status()).toBe(409);
+    expect((await request.post(url+'/complete',{data:fresh})).status()).toBe(409);
+    expect((await post(request,url+'/read',fresh)).canComplete).toBe(true);
+    expect((await request.post(url+'/complete',{data})).status()).toBe(409);
+    data=fresh;
+  }
+  await requireFreshRead(true);
+  expect((await api.delete(f.root+'/members/'+guest.account)).ok()).toBe(true);
+  for(const action of ['read','complete']) expect((await request.post(url+'/'+action,{data})).status()).toBe(404);
+  await invite();
+  await post(request,f.root+'/connection',{token:'full-'+guest.account});
+  await requireFreshRead();
+  expect((await post(request,url+'/complete',data)).history.map(e=>e.action)).toEqual(['创建','转交','转交','完成']);
+});
+test('旧页查看和返回不记已读，手动阅读与二次确认分开',async({page})=>{
+  const f=await fixture(page,'read-ui'),api=page.request;
+  await f.stage('passed');
+  const created=await f.create(api),url=f.root+'/tasks/'+created.id;
+  await f.open();
+  const read=page.getByRole('button',{name:'我已阅读最新完整报告'});
+  const complete=page.getByRole('button',{name:'完成交付任务'});
+  await expect(read).toBeVisible();
+  await expect(complete).toBeDisabled();
+  await page.reload();
+  await page.getByRole('button',{name:'查看交付任务'}).click();
+  await expect(read).toBeVisible();
+  expect((await (await api.get(url)).json()).read).toBe(false);
+  await read.click();
+  await expect(complete).toBeEnabled();
+  await complete.click();
+  const dialog=page.getByRole('dialog',{name:'确认完成交付'});
+  await expect(dialog).toContainText(created.snapshots[0].sha);
+  await expect(dialog).toContainText('需求 #17');
+  await dialog.getByRole('button',{name:'返回报告'}).click();
+  expect((await (await api.get(url)).json()).completed).toBe(false);
+  await complete.click();
+  await dialog.getByRole('button',{name:'确认完成',exact:true}).click();
+  await expect(page.locator('#taskReport h3')).toContainText('已完成');
+});
 test('只有现任负责人或项目创建者可填写原因取消进行中任务，取消冻结清单和报告',async({page,request})=>{
   test.setTimeout(60000);
   const f=await fixture(page,'cancel'),api=page.request, guest=user(),tasks=f.root+'/tasks';
@@ -68,7 +167,7 @@ test('只有现任负责人或项目创建者可填写原因取消进行中任�
     canCancel:false,target:original.target,snapshots:original.snapshots});
   expect(cancelled.history.slice(0,-1)).toEqual(original.history);
   expect(cancelled.history.at(-1)).toMatchObject({action:'取消',actor:f.creator.account,reason});
-  for(const action of ['start','complete','cancel','transfer']) {
+  for(const action of ['start','read','complete','cancel','transfer']) {
     const result=await api.post(url+'/'+action,{data:{version:1,account:guest.account,reason:'改写'}});
     expect(result.status()).toBe(409);
   }
@@ -133,10 +232,10 @@ test('完成与取消并发只保留一个最终状态，列表和详情一致',
   const f=await fixture(page,'cancel-race'),api=page.request;
   await f.stage('passed');
   const task=await f.create(api),url=f.root+'/tasks/'+task.id;
-  expect(task.canComplete).toBeTruthy();
-  const {revision,sha}=task.snapshots.at(-1);
+  const data=confirmation(task);
+  expect((await post(api,url+'/read',data)).canComplete).toBe(true);
   const responses=await Promise.all([
-    api.post(url+'/complete',{data:{revision,sha}}),
+    api.post(url+'/complete',{data}),
     api.post(url+'/cancel',{data:{reason:'临时撤销'}})
   ]);
   expect(responses.map(r=>r.status()).sort()).toEqual([200,409]);
@@ -164,6 +263,7 @@ test('草稿可重开修改，旧页面和重复确认不能改动已锁定的�
   const get=async()=> (await api.get(url)).json();
   expect(await get()).toMatchObject({status:'DRAFT',draftVersion:1,snapshots:[],target:{issue:17}});
   expect((await request.post(url+'/start',{data:{version:1}})).status()).toBe(403);
+  expect((await api.post(url+'/read',{data:{}})).status()).toBe(409);
   expect((await api.post(url+'/complete',{data:{}})).status()).toBe(409);
   expect((await api.post(url+'/start',{data:{version:1}})).status()).toBe(409);
   await f.open();
@@ -186,13 +286,15 @@ test('草稿可重开修改，旧页面和重复确认不能改动已锁定的�
   await panel.getByRole('button',{name:'确认并开始核对'}).click();
   await expect(panel).toContainText('进行中',{timeout:15000});
   const active=await get();
-  expect(active).toMatchObject({status:'IN_PROGRESS',target:{issue:17,mr:8},canComplete:true});
+  expect(active).toMatchObject({status:'IN_PROGRESS',target:{issue:17,mr:8},canRead:true,read:false,canComplete:false});
   const edit=()=>api.put(url+'/draft',{data:{version:2,mr:0,environment:'sandbox'}});
   const start=()=>api.post(url+'/start',{data:{version:2}});
   expect((await edit()).status()).toBe(409);
   expect((await start()).status()).toBe(409);
-  const {revision,sha}=active.snapshots.at(-1);
-  expect((await post(api,url+'/complete',{revision,sha})).status).toBe('COMPLETED');
+  const data=confirmation(active);
+  expect((await api.post(url+'/complete',{data})).status()).toBe(409);
+  expect((await post(api,url+'/read',data)).canComplete).toBe(true);
+  expect((await post(api,url+'/complete',data)).status).toBe('COMPLETED');
   expect((await edit()).status()).toBe(409);
   expect((await start()).status()).toBe(409);
   expect((await get()).target).toEqual(active.target);
@@ -207,7 +309,8 @@ test('并发开始只有一次成功，锁定清单仍可补测和跟踪新提�
   const active=await responses.find(r=>r.ok()).json();
   expect(active.snapshots.at(-1).items[0].test).toBe('待测试');
   await f.stage('passed');
-  expect((await (await api.get(url)).json()).canComplete).toBe(true);
+  const checked=await (await api.get(url)).json();
+  expect((await post(api,url+'/read',confirmation(checked))).canComplete).toBe(true);
   await f.stage('new');
   const updated=await (await api.get(url)).json();
   expect(updated.target).toEqual(active.target);
@@ -246,7 +349,7 @@ test('版本、环境、重跑报告与上线决定分开核对',async({page})=>
   await expect(page.locator('#taskReport details[open]')).toContainText('结果矛盾');
   await f.stage('explained',row.evidence.find(e=>e.url.includes('/81/')).digest);
   const explained=await (await page.request.get(url)).json();
-  expect(explained.canComplete).toBeTruthy();
+  expect((await post(page.request,url+'/read',confirmation(explained))).canComplete).toBe(true);
   expect(explained.snapshots.at(-1).items[0].evidence.some(e=>e.url.endsWith('delivery-trace.json'))).toBeTruthy();
   await f.stage('new');
   const updated=await (await page.request.get(url)).json();
@@ -266,7 +369,7 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     }
     await f.stage('manual');
     const t=await f.create(maker.request),url=f.root+'/tasks/'+t.id;
-    expect(t.canComplete).toBeTruthy();
+    expect((await post(maker.request,url+'/read',confirmation(t))).canComplete).toBe(true);
     expect((await heir.request.post(url+'/complete',{data:{}})).status()).toBe(403);
     expect((await maker.request.post(url+'/transfer',{data:{account:accounts[1]}})).status()).toBe(403);
     expect((await page.request.delete(f.root+'/members/'+accounts[0])).ok()).toBeTruthy();
@@ -280,7 +383,10 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     expect(redacted.canComplete).toBeFalsy();
     expect((await heir.request.post(url+'/complete',{data:{}})).status()).toBe(409);
     await f.stage('alternative');await guest.getByRole('button',{name:'重新核对'}).click();
+    await expect(guest.locator('#taskReport details[open]')).toContainText('通过');
+    await guest.getByRole('button',{name:'我已阅读最新完整报告'}).click();
     await guest.getByRole('button',{name:'完成交付任务'}).click();
+    await guest.getByRole('button',{name:'确认完成',exact:true}).click();
     await expect(guest.locator('#taskReport h3')).toContainText('已完成');
     await f.stage('passed');
     const released=await post(heir.request,f.root+'/questions',{question:'上线了吗？',scope:{branch:'release',mr:8}});
@@ -388,29 +494,49 @@ test('验收同时核对要求正文、章节环境和任务目标',async({page}
     const f=await fixture(page,kind);
     if(environment==='production') await f.stage('passed');
     const task=await post(page.request,f.root+'/tasks',{issue:17,mr:8,environment});
-    const {revision,sha,items}=task.snapshots.at(-1);
+    const {items}=task.snapshots.at(-1);
     expect(items[0].approval).not.toBe('已获批');
     expect(items[0].test).not.toBe('通过');
     expect(task.canComplete).toBe(false);
-    expect((await page.request.post(f.root+'/tasks/'+task.id+'/complete',{data:{revision,sha}})).status()).toBe(409);
+    const data=confirmation(task),url=f.root+'/tasks/'+task.id;
+    expect((await post(page.request,url+'/read',data)).canComplete).toBe(false);
+    expect((await page.request.post(url+'/complete',{data})).status()).toBe(409);
   }
 });
+async function rejectChangedHead(page,action){
+  const f=await fixture(page,'reviewed'),api=page.request;
+  await f.stage('passed');
+  const task=await f.create(api),url=f.root+'/tasks/'+task.id,data=confirmation(task);
+  if(action==='complete') await post(api,url+'/read',data);
+  await f.stage('advance-during-review');
+  expect((await api.post(url+'/'+action,{data})).status()).toBe(409);
+  const current=await (await api.get(url)).json();
+  expect(current).toMatchObject({completed:false,read:false,canComplete:false});
+  expect(current.snapshots.at(-1).sha).toBe('d'.repeat(40));
+}
+test('单仓取证期间头提交变化拒绝旧 read',async({page})=>rejectChangedHead(page,'read'));
+test('单仓取证期间头提交变化拒绝旧 complete',async({page})=>rejectChangedHead(page,'complete'));
 test('完成只允许确认已阅快照，提交变化后必须重新确认',async({page})=>{
   const f=await fixture(page,'reviewed');
   await f.stage('passed');
   const task=await f.create(page.request), url=f.root+'/tasks/'+task.id;
-  expect(task.canComplete).toBe(true);
+  const data=confirmation(task);
+  expect((await post(page.request,url+'/read',data)).canComplete).toBe(true);
   const finish=data=>page.request.post(url+'/complete',{data});
   const {revision,sha}=task.snapshots.at(-1);
   expect((await finish({})).status()).toBe(409);
-  expect((await finish({revision:revision+1,sha})).status()).toBe(409);
+  expect((await finish({...data,revision:revision+1})).status()).toBe(409);
+  expect((await finish({...data,sha:sha.slice(0,8)})).status()).toBe(409);
   await f.stage('new');
-  expect((await finish({revision,sha})).status()).toBe(409);
+  expect((await finish(data)).status()).toBe(409);
   const current=await (await page.request.get(url)).json();
   expect(current.completed).toBe(false);
   const latest=current.snapshots.at(-1);
   expect(latest.sha).not.toBe(sha);
-  expect((await finish({revision:latest.revision,sha:latest.sha})).status()).toBe(200);
+  expect((await page.request.post(url+'/read',{data})).status()).toBe(409);
+  expect((await finish(confirmation(current))).status()).toBe(409);
+  await post(page.request,url+'/read',confirmation(current));
+  expect((await finish(confirmation(current))).status()).toBe(200);
 });
 test('普通成员先查上线也能看到新增的矛盾结果，查询带运行标识',async({page,request})=>{
   const f=await fixture(page,'shared');
@@ -472,8 +598,8 @@ test('复制各状态任务只带入可编辑范围，副本不影响原任务',
   await copy(cancelled);
   await f.stage('passed');
   const other=await post(api,second+'/start',{version:1});
-  const {revision,sha}=other.snapshots.at(-1);
-  const done=await post(api,second+'/complete',{revision,sha});
+  await post(api,second+'/read',confirmation(other));
+  const done=await post(api,second+'/complete',confirmation(other));
   await copy(done);
   await page.goto('/projects.html?project='+f.project.id);
   await page.locator('#taskHistory button').first().click();
@@ -501,9 +627,10 @@ test('原负责人在任时也可转交，保留双方、操作者与清单，�
   expect((await request.post(url+'/complete',{data:created.snapshots.at(-1)})).status()).toBe(403);
   const prior=created.snapshots.at(-1);
   for(const revision of [prior.revision,prior.revision+1])
-    expect((await api.post(url+'/complete',{data:{revision,sha:prior.sha}})).status()).toBe(409);
-  const {revision,sha}=(await (await api.get(url)).json()).snapshots.at(-1);
-  expect((await post(api,url+'/complete',{revision,sha})).completed).toBe(true);
+    expect((await api.post(url+'/complete',{data:{responsibilityVersion:moved.responsibilityVersion,revision,sha:prior.sha}})).status()).toBe(409);
+  const data=confirmation(await (await api.get(url)).json());
+  await post(api,url+'/read',data);
+  expect((await post(api,url+'/complete',data)).completed).toBe(true);
   expect((await transfer(guest.account)).status()).toBe(409);
 });
 

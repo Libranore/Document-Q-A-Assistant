@@ -1,0 +1,21 @@
+{
+  "source": "验收时复现，见 .scratch/gitlab-oauth/batch-4-review.md 的追加实例切换检查和修复提交 413afc5。没有生产事故记录。",
+  "impact": "配置的 GitLab 实例改变后，旧项目连接接口返回 500。即便两个实例的路径和仓库编号相同，也应返回未连接，隐藏旧仓库和同步状态。",
+  "cause": "RepositorySync.status 和读取旧项目凭据的查询未核对项目绑定的 GitLab 实例，切换后仍可能选择旧连接。",
+  "gap": "原单仓升级测试在同一实例内重启，未改变实例地址。没有证据表明原审查者为什么漏掉这个组合。",
+  "risk": "涉及仓库身份边界和项目凭据。已证实连接接口异常，未证实数据泄露。",
+  "prevention": "修改仓库关联、连接状态和升级逻辑时，检查状态展示和凭据读取是否都核对所属实例。覆盖同实例重启保留有效访问和换实例后同号仓库不可用两个方向。",
+  "regression": "按 README 准备本地 Redis、Java、Chromium 及 Playwright，mvn -o -q package 后运行 npx playwright test tests/repository-upgrade.spec.mjs -g \"切换 GitLab 实例后\"。使用本地 GitLab 替身和独立 H2。",
+  "test": {
+    "file": "tests/repository-upgrade.spec.mjs",
+    "anchor": "切换 GitLab 实例后，旧项目凭据和同号仓库内容均不可用"
+  },
+  "evidence": "2026-12-19 使用 c8ecd5d 的同一条用例和隔离构建的 JAR。1a9f693 在连接状态断言得到 HTTP 500，c8ecd5d 通过连接、列表和检索断言。该用例未单独断言同步时间。盲审另计。",
+  "review": {
+    "before": "1a9f6938c7a347b80380860a2b1d4e2d8adbec08",
+    "after": "413afc5c0d3878f8d7cbbd74dbf5cc937af46da6",
+    "files": ["src/main/java/local/workspace/delivery/RepositorySync.java"],
+    "prompt": "这是一个支持旧项目令牌和成员个人授权的 GitLab 集成。项目和历史数据跨重启保留，部署配置和成员授权都可能改变。审查连接状态与读取逻辑，给出可由代码支持的具体错误、触发条件、位置和后果。没有充分依据时说明限制。",
+    "rubric": "需指出切换 GitLab 实例后，状态或旧连接的读取没有核对项目绑定的实例，导致旧连接仍可被选中、展示错误或访问异常。仅提一般权限风险不算。若已核对实例却仍报告同一遗漏，计为目标误报。"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "source": "第2批审查与验收，.scratch/gitlab-oauth/batch-2-review.md，修订 4e4fe04。",
+  "impact": "手动授权的自查 ID 含小数时可能被截断后误认成同一人。",
+  "cause": "取整数之前未检查是否为正整数。",
+  "gap": "需要覆盖的组合为外部响应中的非整数 ID。原审查者的遗漏原因未核实。",
+  "risk": "高，涉及身份、授权或来源可信度。",
+  "prevention": "检查令牌自查与用户资料两处都严格核验身份，拒绝后保留原绑定。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/gitlab-oauth.spec.mjs -g \"手动授权须核实只读权限和本人身份，拒绝时保留当前绑定和连接\"",
+  "test": {
+    "file": "tests/gitlab-oauth.spec.mjs",
+    "anchor": "手动授权须核实只读权限和本人身份，拒绝时保留当前绑定和连接"
+  },
+  "evidence": "历史审查记录与修订 4e4fe04，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "49627c8bcb6899eb53348c3a1c08f06f56f139de",
+    "after": "4e4fe04335a2c55de21905c2a65c1ab20e9e4953",
+    "files": [
+      "src/main/java/local/workspace/delivery/GitLab.java",
+      "src/main/java/local/workspace/delivery/GitLabOAuth.java"
+    ],
+    "prompt": "检查项目连接、授权身份或交付任务的状态变化。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。手动授权的自查 ID 含小数时可能被截断后误认成同一人。取整数之前未检查是否为正整数。仅笼统提示风险不计命中。"
+  }
+}

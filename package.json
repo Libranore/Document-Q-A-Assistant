@@ -1,1 +1,20 @@
-{"name":"manual-workspace-tests","private":true,"scripts":{"test":"playwright test","test:release":"playwright test tests/delivery.spec.mjs tests/delivery-tasks.spec.mjs && playwright test -c playwright.release.config.mjs"},"devDependencies":{"@playwright/test":"1.56.1"}}
+{
+  "name": "manual-workspace-tests",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "test:release": "playwright test tests/delivery.spec.mjs tests/delivery-tasks.spec.mjs && playwright test -c playwright.release.config.mjs",
+    "risk-review": "node ops/quality.mjs plan",
+    "verify": "node ops/quality.mjs verify",
+    "gate": "node ops/quality.mjs gate",
+    "test:quality": "node --test ops/quality.test.mjs ops/parallel-plan.test.mjs ops/parallel.test.mjs ops/retro.test.mjs evals/score.test.mjs",
+    "retro": "node ops/retro.mjs",
+    "parallel": "node ops/parallel.mjs",
+    "parallel:verify": "node ops/quality.mjs verify --full --risk high",
+    "eval:ai": "mvn -q package && node evals/run.mjs",
+    "eval:ai:live": "mvn -q package && node evals/run.mjs --live"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1"
+  }
+}

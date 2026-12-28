@@ -1,0 +1,25 @@
+{
+  "source": "第7批审查与验收，.scratch/gitlab-oauth/batch-7-review.md，修订 d254d1b。",
+  "impact": "移除新版强制审批规则可能使完成报告里的原判断变成待核实。",
+  "cause": "当前规则参与了已完成快照的重新判定。",
+  "gap": "需要覆盖的组合为完成后审批规则发生变化。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "仍可读原证据时保留当时结论与完成人，当前访问权限必须继续核验。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"多版本报告须由现任负责人亲自查看并确认，完成后保留报告和版本\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "多版本报告须由现任负责人亲自查看并确认，完成后保留报告和版本"
+  },
+  "evidence": "历史审查记录与修订 d254d1b，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "fe3a3a66696d6eefb4d24291c79b29a3442d49ce",
+    "after": "d254d1b96de8a086a7b3b4e18786ac65dc0d0850",
+    "files": [
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java",
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java"
+    ],
+    "prompt": "检查多版本报告、任务确认和历史回读。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。移除新版强制审批规则可能使完成报告里的原判断变成待核实。当前规则参与了已完成快照的重新判定。仅笼统提示风险不计命中。"
+  }
+}

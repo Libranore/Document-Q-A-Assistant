@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b01，01 本地合成会话接口回归。",
+  "impact": "有效凭据附带外站 Origin 时，助手登录端点仍接受请求并替换会话。未证明浏览器能绕过跨域预检。",
+  "cause": "原会话控制器校验账号口令，未核对声明的请求来源。",
+  "gap": "原登录回归只验证同源表单与账号，不包含冲突来源。",
+  "risk": "高，身份写入接口缺少规格要求的来源检查。",
+  "prevention": "复核登录、注册、退出、阅读与完成对外站来源的拒绝，并与同源成功路径、旧 API 无 Origin 请求对照。",
+  "regression": "mvn package 后执行 npx playwright test tests/workbench.spec.mjs",
+  "test": {
+    "file": "tests/workbench.spec.mjs",
+    "anchor": "跨站写入不能替换或退出当前助手身份"
+  },
+  "evidence": "c8ecd5d 旧 JAR 的跨站标记登录返回 200，01 工作树同一请求为 403，退出也为 403，原会话未变。",
+  "pending": "修复尚未提交，后续具备成对快照时可复验。"
+}

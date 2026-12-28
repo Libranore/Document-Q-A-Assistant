@@ -1,0 +1,23 @@
+{
+  "source": "第2批审查与验收，.scratch/gitlab-oauth/batch-2-review.md，修订 4e4fe04。",
+  "impact": "不换行空格可能满足取消原因必填条件。",
+  "cause": "原有空白判断未覆盖 Unicode 空白。",
+  "gap": "需要覆盖的组合为全空白但包含非普通空格的字符串。原审查者的遗漏原因未核实。",
+  "risk": "中，影响任务输入的有效性。",
+  "prevention": "检查服务端拒绝纯空白且接受有实质内容的理由。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/delivery-tasks.spec.mjs -g \"只有现任负责人或项目创建者可填写原因取消进行中任务，取消冻结清单和报告\"",
+  "test": {
+    "file": "tests/delivery-tasks.spec.mjs",
+    "anchor": "只有现任负责人或项目创建者可填写原因取消进行中任务，取消冻结清单和报告"
+  },
+  "evidence": "历史审查记录与修订 4e4fe04，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "49627c8bcb6899eb53348c3a1c08f06f56f139de",
+    "after": "4e4fe04335a2c55de21905c2a65c1ab20e9e4953",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java"
+    ],
+    "prompt": "检查项目连接、授权身份或交付任务的状态变化。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。不换行空格可能满足取消原因必填条件。原有空白判断未覆盖 Unicode 空白。仅笼统提示风险不计命中。"
+  }
+}

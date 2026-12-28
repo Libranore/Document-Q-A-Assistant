@@ -1,0 +1,23 @@
+{
+  "source": "第4批审查与验收，.scratch/gitlab-oauth/batch-4-review.md，修订 1a9f693。",
+  "impact": "非首仓失权后立即同步，已打开的原文和摘要可能残留。",
+  "cause": "同步完成未刷新所有依赖权限的页面状态。",
+  "gap": "需要覆盖的组合为先打开预览再撤权并同步。原审查者的遗漏原因未核实。",
+  "risk": "高，涉及身份、授权或来源可信度。",
+  "prevention": "检查可见页面和缓存随核权结果刷新，其他仓库仍可用。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"检索按项目、仓库及业务范围筛选，原文固定版本，部分权限和失权后不泄露\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "检索按项目、仓库及业务范围筛选，原文固定版本，部分权限和失权后不泄露"
+  },
+  "evidence": "历史审查记录与修订 1a9f693，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "f2026d231503ce2ca946dc1ebac7c07befa27545",
+    "after": "1a9f6938c7a347b80380860a2b1d4e2d8adbec08",
+    "files": [
+      "src/main/resources/static/projects.js"
+    ],
+    "prompt": "检查多仓库检索、预览及页面更新。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。非首仓失权后立即同步，已打开的原文和摘要可能残留。同步完成未刷新所有依赖权限的页面状态。仅笼统提示风险不计命中。"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "source": "第1批审查与验收，.scratch/gitlab-oauth/batch-1-review.md，修订 9ba7f12。",
+  "impact": "原 MR 不可读后，仍能读需求的负责人可能看不到草稿编辑器。",
+  "cause": "编辑权限和原 MR 可见范围绑定，未区分任务、需求与旧选择。",
+  "gap": "需要覆盖的组合为草稿保存后原 MR 失权。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的资料、来源或任务状态。",
+  "prevention": "检查隐藏受限编号后仍可重选，保存有效范围前不可开始。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/delivery-tasks.spec.mjs -g \"草稿可重开修改，旧页面和重复确认不能改动已锁定的核对范围\"",
+  "test": {
+    "file": "tests/delivery-tasks.spec.mjs",
+    "anchor": "草稿可重开修改，旧页面和重复确认不能改动已锁定的核对范围"
+  },
+  "evidence": "历史审查记录与修订 9ba7f12，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "ffe4f1de9a39549ba36a7212576c1bb6eb07c305",
+    "after": "9ba7f1280195a8146bbfeaeed638e38f9ffa6d06",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/resources/static/projects.js"
+    ],
+    "prompt": "检查草稿编辑、选择范围与成员访问控制，说明可由代码支持的错误、触发条件、位置和后果。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。原 MR 不可读后，仍能读需求的负责人可能看不到草稿编辑器。编辑权限和原 MR 可见范围绑定，未区分任务、需求与旧选择。仅笼统提示风险不计命中。"
+  }
+}

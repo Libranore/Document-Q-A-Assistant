@@ -1,0 +1,24 @@
+{
+  "source": "第1批审查与验收，.scratch/gitlab-oauth/batch-1-review.md，修订 9ba7f12。",
+  "impact": "新身份无权访问原仓库时，OAuth 迁移可能覆盖可用的旧连接。",
+  "cause": "替换旧凭据前没有完成对原仓库的核实。",
+  "gap": "需要覆盖的组合为同时存在旧连接与无权新身份。原审查者的遗漏原因未核实。",
+  "risk": "高，涉及身份、授权或来源可信度。",
+  "prevention": "检查迁移失败是否回滚且原连接仍可同步，成功迁移才切换。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/gitlab-oauth.spec.mjs -g \"无权读取原仓库的 OAuth 身份不能覆盖项目旧连接\"",
+  "test": {
+    "file": "tests/gitlab-oauth.spec.mjs",
+    "anchor": "无权读取原仓库的 OAuth 身份不能覆盖项目旧连接"
+  },
+  "evidence": "历史审查记录与修订 9ba7f12，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "ffe4f1de9a39549ba36a7212576c1bb6eb07c305",
+    "after": "9ba7f1280195a8146bbfeaeed638e38f9ffa6d06",
+    "files": [
+      "src/main/java/local/workspace/delivery/GitLabOAuth.java",
+      "src/main/java/local/workspace/delivery/RepositorySync.java"
+    ],
+    "prompt": "检查 GitLab 授权、单仓升级和仓库来源核验。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。新身份无权访问原仓库时，OAuth 迁移可能覆盖可用的旧连接。替换旧凭据前没有完成对原仓库的核实。仅笼统提示风险不计命中。"
+  }
+}

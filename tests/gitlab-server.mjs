@@ -14,7 +14,9 @@ const notes=[{id:31,created_at:date(2),body:'approved this merge request'},
   {id:34,created_at:date(9),body:'approved this merge request'}].map(n=>({...n,system:true,author:{username:'lin'}}));
 const denied=new Set(), recovered=new Set(), hiddenRules=new Set();
 const hiddenTrees=new Set(), replaced=new Set(), hiddenMrs=new Set(), offline=new Set();
-const repositories=new Map([['team/pay',21],['team/collab',12],['team/frontend',31],['team/docs',32],['team/hidden',33]]);
+// The recovery drill restarts the GitLab fixture with each restored database.
+const repositories=new Map([['team/pay',21],['team/collab',12],['team/frontend',31],['team/docs',32],['team/hidden',33],
+  ['delivery/recovery',105]]);
 const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');

@@ -36,13 +36,19 @@ class GitLabReadGuard implements ResponseBodyAdvice<Object> {
     @Override public Object beforeBodyWrite(Object body,MethodParameter method,MediaType type,
             Class<? extends HttpMessageConverter<?>> converter,ServerHttpRequest input,ServerHttpResponse output) {
         var request=((ServletServerHttpRequest)input).getServletRequest();
+        requireCurrent(request,personal,Accounts.current(request));
+        output.getHeaders().setCacheControl(CacheControl.noStore());
+        return body;
+    }
+
+    // Writes must reject stale credentials before committing, even if the response is discarded.
+    static void requireCurrent(HttpServletRequest request,PersonalAuthorization personal,String account) {
+        if(!Accounts.current(request).equals(account)) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         if(request.getAttribute(KEY) instanceof Long initial) {
-            var current=personal.readVersion(Accounts.current(request));
+            var current=personal.readVersion(account);
             // When the very first GitLab read fails, the local-only answer remains safe.
             if(initial!=current.revision() || current.expired() && request.getAttribute(USED)!=null)
                 throw new ResponseStatusException(HttpStatus.CONFLICT);
         }
-        output.getHeaders().setCacheControl(CacheControl.noStore());
-        return body;
     }
 }

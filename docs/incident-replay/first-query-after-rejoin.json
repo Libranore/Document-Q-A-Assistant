@@ -1,0 +1,24 @@
+{
+  "source": "第2批审查与验收，.scratch/gitlab-oauth/batch-2-review.md，修订 4e4fe04。",
+  "impact": "重新加入项目时直接提问可能在首次同步前暂停。",
+  "cause": "选择本地或联网问答之前未初始化新成员的连接。",
+  "gap": "需要覆盖的组合为再次接受邀请后不先检索直接提问。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的资料、来源或任务状态。",
+  "prevention": "检查首次问答能按本人授权取材，邀请未接受时不能访问。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/gitlab-oauth.spec.mjs -g \"个人中心授权可在两个项目读取，接受邀请前后和被移除后按本人资格隔离\"",
+  "test": {
+    "file": "tests/gitlab-oauth.spec.mjs",
+    "anchor": "个人中心授权可在两个项目读取，接受邀请前后和被移除后按本人资格隔离"
+  },
+  "evidence": "历史审查记录与修订 4e4fe04，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "49627c8bcb6899eb53348c3a1c08f06f56f139de",
+    "after": "4e4fe04335a2c55de21905c2a65c1ab20e9e4953",
+    "files": [
+      "src/main/java/local/workspace/delivery/InquiryRuns.java",
+      "src/main/java/local/workspace/delivery/RepositorySync.java"
+    ],
+    "prompt": "检查项目连接、授权身份或交付任务的状态变化。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。重新加入项目时直接提问可能在首次同步前暂停。选择本地或联网问答之前未初始化新成员的连接。仅笼统提示风险不计命中。"
+  }
+}

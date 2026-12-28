@@ -1,0 +1,23 @@
+{
+  "source": "第6批审查与验收，.scratch/gitlab-oauth/batch-6-review.md，修订 8ed5433。",
+  "impact": "标题写无需联调的独立要求可能被误分成跨仓库要求。",
+  "cause": "仅依据标题包含联调二字判断。",
+  "gap": "需要覆盖的组合为单仓要求的否定表述。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "检查实际依赖仓库数量，单仓可独立通过，跨仓需要匹配测试证据。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"联调测试必须匹配清单的所有版本、环境、配置与场景，保留失败和矛盾依据\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "联调测试必须匹配清单的所有版本、环境、配置与场景，保留失败和矛盾依据"
+  },
+  "evidence": "历史审查记录与修订 8ed5433，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "8c74f1ca3a623390e70de6dfb66b5bd53bc587ce",
+    "after": "8ed5433a18dcd5ce8f773505ae67616ec7ce000a",
+    "files": [
+      "src/main/java/local/workspace/delivery/MultiMergeReport.java"
+    ],
+    "prompt": "检查多仓库资料访问和交付判断。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。标题写无需联调的独立要求可能被误分成跨仓库要求。仅依据标题包含联调二字判断。仅笼统提示风险不计命中。"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "source": "第6批审查与验收，.scratch/gitlab-oauth/batch-6-review.md，修订 8ed5433。",
+  "impact": "解除首仓后其余仓库可以检索，问答却反复暂停。",
+  "cause": "问答选择依赖首仓的连接状态。",
+  "gap": "需要覆盖的组合为解除首仓后仍有关联的其他仓库。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "检查剩余仓库可直接提问，全部解除后只查本地。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"解除首仓后可直接查剩余仓库，最后一个仓库解除后仅查本地资料\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "解除首仓后可直接查剩余仓库，最后一个仓库解除后仅查本地资料"
+  },
+  "evidence": "历史审查记录与修订 8ed5433，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "8c74f1ca3a623390e70de6dfb66b5bd53bc587ce",
+    "after": "8ed5433a18dcd5ce8f773505ae67616ec7ce000a",
+    "files": [
+      "src/main/java/local/workspace/delivery/InquiryRuns.java",
+      "src/main/java/local/workspace/delivery/ProjectQuestions.java"
+    ],
+    "prompt": "检查多仓库资料访问和交付判断。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。解除首仓后其余仓库可以检索，问答却反复暂停。问答选择依赖首仓的连接状态。仅笼统提示风险不计命中。"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "source": "第3批审查与验收，.scratch/gitlab-oauth/batch-3-review.md，修订 3c2fe77。",
+  "impact": "没有仓库关联的项目可能无法发现个人授权已撤销。",
+  "cause": "连接状态在无关联时提前返回，跳过个人授权核实。",
+  "gap": "需要覆盖的组合为换用新身份后从空项目查看已撤销的授权。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的资料、来源或任务状态。",
+  "prevention": "检查无关联项目提示授权失效，保留绑定身份且不显示受限仓库。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/gitlab-oauth.spec.mjs -g \"明确迁移后按新身份权限隐藏原仓库，未关联仓库的项目也能提示失效\"",
+  "test": {
+    "file": "tests/gitlab-oauth.spec.mjs",
+    "anchor": "明确迁移后按新身份权限隐藏原仓库，未关联仓库的项目也能提示失效"
+  },
+  "evidence": "历史审查记录与修订 3c2fe77，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "89a1101f95bba78dbb41a91a1c518afb4ed1d157",
+    "after": "3c2fe77e38cd6742ab457b8bd2ac49dd5bbcf9b5",
+    "files": [
+      "src/main/java/local/workspace/delivery/RepositorySync.java",
+      "src/main/java/local/workspace/delivery/PersonalAuthorization.java"
+    ],
+    "prompt": "检查成员授权变动时的同步与读取行为。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。没有仓库关联的项目可能无法发现个人授权已撤销。连接状态在无关联时提前返回，跳过个人授权核实。仅笼统提示风险不计命中。"
+  }
+}

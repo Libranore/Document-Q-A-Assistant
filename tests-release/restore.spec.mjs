@@ -106,7 +106,9 @@ async function seed(browser,d) {
     const create=()=>post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
     d.stage('passed');
     const done=await create(), snapshot=done.snapshots.at(-1);
-    const finished=await post(api,root+'/tasks/'+done.id+'/complete',{revision:snapshot.revision,sha:snapshot.sha});
+    const data={responsibilityVersion:done.responsibilityVersion,revision:snapshot.revision,sha:snapshot.sha};
+    await post(api,root+'/tasks/'+done.id+'/read',data);
+    const finished=await post(api,root+'/tasks/'+done.id+'/complete',data);
     expect(finished.completed).toBe(true);
     d.stage('initial');
     const pending=await create();
@@ -140,7 +142,7 @@ async function verify(browser,d,f) {
     expect(limited.snapshots).toEqual([]);
     expect(JSON.stringify(limited)).not.toContain(requirement);
     await guest.reload();
-    await guest.locator('#taskList li').filter({hasText:'已完成'}).getByRole('button').click();
+    await guest.locator('#taskHistory li').filter({hasText:'已完成'}).getByRole('button').click();
     await expect(guest.locator('#taskReport')).toContainText('当前没有可读的交付依据');
     const manuals=await (await api.get('/api/manuals')).json();
     expect(manuals).toHaveLength(2);
@@ -158,19 +160,23 @@ async function verify(browser,d,f) {
     const task=f.root+'/tasks/';
     const finished=await (await api.get(task+f.done)).json();
     expect(finished.completed).toBe(true);
+    expect(finished.read).toBe(true);
     expect(finished.snapshots.at(-1).sha).toBe(sha);
     expect(finished.snapshots.at(-1).items[0].evidence.map(e=>e.url)).toEqual(f.links);
     const pending=await (await api.get(task+f.pending)).json();
     expect(pending.snapshots.at(-1).items[0]).toMatchObject({approval:'已获批',test:'待测试',todo:'补测'});
     expect((await api.post(task+f.pending+'/complete',{data:{}})).status()).toBe(409);
     await page.goto('/projects.html?project='+f.id);
-    await page.locator('#taskList li').filter({hasText:'已完成'}).getByRole('button').click();
+    await page.locator('#taskHistory li').filter({hasText:'已完成'}).getByRole('button').click();
     await expect(page.locator('#taskReport details[open]')).toContainText(sha);
     await expect(page.locator('#taskReport a').filter({hasText:'return retries < 5;'}).first()).toHaveAttribute('href',f.links.find(l=>l.includes('Retry.java')));
     await page.locator('#taskList li').filter({hasText:'进行中'}).getByRole('button').click();
     await expect(page.locator('#taskReport')).toContainText('补测');
     d.stage('passed');await page.getByRole('button',{name:'重新核对'}).click();
+    await expect(page.locator('#taskReport details[open]')).toContainText('通过');
+    await page.getByRole('button',{name:'我已阅读最新完整报告'}).click();
     await page.getByRole('button',{name:'完成交付任务'}).click();
+    await page.getByRole('button',{name:'确认完成',exact:true}).click();
     await expect(page.locator('#taskReport h3')).toContainText('已完成');
     expect((await (await api.get(task+f.pending)).json()).completed).toBe(true);
     // Registration on the restored instance cannot claim the old workspace a second time.

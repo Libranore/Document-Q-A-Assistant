@@ -1,16 +1,20 @@
 // The fixture advances a single repository timeline for both API and browser sessions.
+const advanceDuringReview=new Set();
 const changes=new Map(),corrections=new Map();
 export const scenario='生产环境失败后最多重试 5 次。';
 export const current='c'.repeat(40),next='d'.repeat(40);
 export function deliveryCase(url,token,send){
   if(url.pathname==='/delivery-stage'){
     const repo=url.searchParams.get('repo');
-    changes.set(repo,url.searchParams.get('stage'));corrections.set(repo,url.searchParams.get('corrects'));send({});return true;
+    const requested=url.searchParams.get('stage');
+    if(requested==='advance-during-review') advanceDuringReview.add(repo);
+    changes.set(repo,requested==='advance-during-review'?'passed':requested);corrections.set(repo,url.searchParams.get('corrects'));send({});return true;
   }
   const match=decodeURIComponent(url.pathname).match(/^\/api\/v4\/projects\/(delivery\/[a-z0-9-]+)(.*)$/);
   if(!match) return false;
   const [,repo,p]=match,stage=changes.get(repo)||'initial',limited=token.startsWith('limited');
-  const sha=stage==='new'?next:current;
+  if(stage==='new-head' && p==='/merge_requests/8') changes.set(repo,'new');
+  const sha=changes.get(repo)==='new'?next:current;
   const prod='production', ticket=17, mr='/merge_requests/8';
   const spec='验收要求.md',code='payments/Retry.java';
   const mixed=repo.includes('mixed');
@@ -52,10 +56,12 @@ export function deliveryCase(url,token,send){
     if(id===81) Object.assign(row,{observation:'retry-6',subject:'payment-A'});
     if(id===83 && p.endsWith('delivery-trace.json')) Object.assign(row,{observation:'retry-6',actualSubject:'payment-B'});
     if(id===83) row.correction={report:corrections.get(repo),reason:'流水号对照确认第六次属于另一笔支付。'};
+    // Advance only after the reviewed commit has been selected and CI evidence read.
+    if(id===82 && advanceDuringReview.delete(repo)) changes.set(repo,'new-head');
     send([row]);
   } else if(p==='/deployments' || p==='/deployments/3'){
     const deployment={id:3,iid:3,status:'success',sha:current,environment:{id:2,name:prod}};
-    send(p.endsWith('/3')?deployment:['failed','conflict','passed'].includes(stage)?[deployment]:[]);
+    send(p.endsWith('/3')?deployment:['failed','conflict','passed','new-head'].includes(stage)?[deployment]:[]);
   } else send({},404);
   return true;
 }

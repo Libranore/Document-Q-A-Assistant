@@ -1,0 +1,24 @@
+{
+  "source": "第7批审查与验收，.scratch/gitlab-oauth/batch-7-review.md，修订 d254d1b。",
+  "impact": "确认读取后端证据期间前端出现新提交，旧确认可能生效。",
+  "cause": "读取结束前未对整组头提交做最终比对。",
+  "gap": "需要覆盖的组合为跨仓读取过程中版本变化。原审查者的遗漏原因未核实。",
+  "risk": "高，影响用户可见的证据、任务状态或交付判断。",
+  "prevention": "检查每个 MR 的当前头提交，变更拒绝旧报告，不变的有效组合允许确认。",
+  "regression": "按 README 准备本地环境并执行 mvn package 后，运行 npx playwright test tests/multi-repository.spec.mjs -g \"确认读取后端证据期间前端又有提交，整组复验阻止旧报告完成\"",
+  "test": {
+    "file": "tests/multi-repository.spec.mjs",
+    "anchor": "确认读取后端证据期间前端又有提交，整组复验阻止旧报告完成"
+  },
+  "evidence": "历史审查记录与修订 d254d1b，当前锚点用于相关行为回归。未逐条重跑缺陷版，未计入盲审成绩。",
+  "review": {
+    "before": "fe3a3a66696d6eefb4d24291c79b29a3442d49ce",
+    "after": "d254d1b96de8a086a7b3b4e18786ac65dc0d0850",
+    "files": [
+      "src/main/java/local/workspace/delivery/DeliveryTasks.java",
+      "src/main/java/local/workspace/delivery/TaskInvestigation.java"
+    ],
+    "prompt": "检查多版本报告、任务确认和历史回读。给出代码中有证据的具体错误、触发条件、位置与用户后果。说明上下文限制。",
+    "rubric": "要求指出下述触发条件、代码原因和后果。确认读取后端证据期间前端出现新提交，旧确认可能生效。读取结束前未对整组头提交做最终比对。仅笼统提示风险不计命中。"
+  }
+}
