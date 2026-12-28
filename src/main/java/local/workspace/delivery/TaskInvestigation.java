@@ -44,7 +44,8 @@ class TaskInvestigation {
     }
     record TestResult(String scenario,String sha,String environment,String configuration,String outcome,Source source,String corrects,String observation,String subject,Source log,List<TestedVersion> versions) {
         TestResult {versions=versions==null?List.of():List.copyOf(versions);}
-        String key() {return digest(source.url+"\n"+source.quote);}
+        static String key(Source source) {return digest(source.url+"\n"+source.quote);}
+        String key() {return key(source);}
         Map<String,String> identity() {return Map.of("sha",sha,"environment",environment,"configuration",configuration,"scenario",scenario,"digest",key());}
         boolean matches(Target target,String revision) {return versions.isEmpty() && sha.equals(revision) && applies(target);}
         boolean matches(Set<TestedVersion> expected) {
@@ -68,7 +69,7 @@ class TaskInvestigation {
     }
     static String issuePath(Target t) {return GitLab.project(t.repository)+"/issues/"+t.issue;}
     String base(Target t) {return git.host+"/"+t.repository+"/-/";}
-    static List<Requirement> requirements(JsonNode issue,Collection<SelectedMerge> selected,boolean starting) {
+    static List<Requirement> requirements(JsonNode issue,Collection<SelectedMerge> selected,boolean starting,Collection<SelectedMerge> recorded) {
         String body=issue.path("description").asText();
         var repositories=new HashMap<String,Long>();
         var locked=new HashSet<MergeRequestId>();
@@ -76,6 +77,9 @@ class TaskInvestigation {
             repositories.put(merge.repository(),merge.repositoryId());
             locked.add(merge.id());
         }
+        // Ticket text may still name the original path. An ambiguous alias must never select another MR.
+        for(var merge:recorded) if(locked.contains(merge.id()))
+            repositories.merge(merge.repository(),merge.repositoryId(),(a,b)->a.equals(b)?a:-1L);
         var result=new ArrayList<Requirement>();
         for(String line:body.lines().toList()) {
             var match=Pattern.compile("^\\s*[-*] \\[[ xX]\\] (.+?)(?:（MR：([^）]+)）)?(?:（依赖：([^）]+)）)?\\s*$").matcher(line);
@@ -135,10 +139,11 @@ class TaskInvestigation {
         return true;
     }
     Report investigate(String project,String account,Target t,RepositorySync.Access access,JsonNode issue,JsonNode merge,
-                       String selected,Report previous) {
+                       String selected,Report previous,String recordedPath) {
         var docs=DeliveryRuns.measure("retrieve-approvals",()->readableApprovals(project,account,access)).stream()
             .filter(d->d.context().issues().contains(t.issue) || d.ref().mr()==t.mr).toList();
-        var requirements=requirements(issue,List.of(new SelectedMerge(access.id(),access.repository(),t.mr)),previous==null);
+        var recorded=previous==null?List.<SelectedMerge>of():List.of(new SelectedMerge(access.id(),recordedPath,t.mr));
+        var requirements=requirements(issue,List.of(new SelectedMerge(access.id(),access.repository(),t.mr)),previous==null,recorded);
         return investigate(t,access,merge,selected,previous,new Ticket(t,access.token(),issue,docs,requirements),null);
     }
     Report investigate(Target t,RepositorySync.Access access,JsonNode merge,String selected,Report previous,Ticket ticket,Set<String> scenarios) {
@@ -342,7 +347,7 @@ class TaskInvestigation {
         String event=entry.path("observation").asText(),actual=entry.path("actualSubject").asText();
         if(event.isBlank() || actual.isBlank()) return false;
         return tests.stream().anyMatch(r->r.outcome.equals("fail") && r.observation.equals(event) && !r.subject.isBlank() &&
-            !r.subject.equals(actual) && digest(r.source.url+"\n"+r.source.quote).equals(correction.path("report").asText()));
+            !r.subject.equals(actual) && r.key().equals(correction.path("report").asText()));
     }
     private void addTest(JsonNode row,String sha,Source source,Set<TestResult> tests,Source log) {
         String scenario=row.path("scenario").asText(),env=row.path("environment").asText(),result=row.path("result").asText();

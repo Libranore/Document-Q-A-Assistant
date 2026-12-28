@@ -47,7 +47,8 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         var target=ticket.access==null?task.target():task.target().at(ticket.access.repository());
         if(refresh) {
             var prior=revisions.isEmpty()?List.<Part>of():revisions.get(revisions.size()-1).parts;
-            var parts=inspect(target,issue,readers,prior);
+            var recorded=revisions.stream().flatMap(r->r.parts.stream()).map(Part::merge).distinct().toList();
+            var parts=inspect(target,issue,readers,prior,recorded);
             if(!parts.equals(prior)) {
                 var next=new Revision(revisions.size()+1,Instant.now().toString(),parts);
                 data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
@@ -61,8 +62,9 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             task.status()!=Status.IN_PROGRESS || r.number<revisions.size())).toList();
     }
 
-    private List<Part> inspect(Target target,JsonNode issue,Map<SelectedMerge,Reader> readers,List<Part> prior) {
-        var requirements=requirements(issue,readers.keySet(),prior.isEmpty());
+    private List<Part> inspect(Target target,JsonNode issue,Map<SelectedMerge,Reader> readers,List<Part> prior,
+                               List<SelectedMerge> recorded) {
+        var requirements=requirements(issue,readers.keySet(),prior.isEmpty(),recorded);
         var docs=DeliveryRuns.measure("retrieve-approvals",()->investigation.readableApprovals(ticket.project,ticket.account,ticket.access)).stream()
             .filter(d->d.context().issues().contains(target.issue()) || readers.keySet().stream().anyMatch(m->
                 m.repositoryId()==ticket.access.id() && m.mr()==d.ref().mr())).toList();

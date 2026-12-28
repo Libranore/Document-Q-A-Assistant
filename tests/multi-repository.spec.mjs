@@ -569,6 +569,52 @@ test('仓库改名并切换版本后回滚，原组合的 CI 联调失败仍阻�
   expect(back.canComplete).toBe(false);
 });
 
+test('不同单仓任务的上线问答按任务隔离故障并保留部分覆盖提示',async({page})=>{
+  const {api,root}=await setup(page,958,[31,21]);
+  await api.post(state(958,'branches','update'));
+  for(const issueRepositoryId of [31,21]) {
+    const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId,issue:12,mr:12,environment:'production'});
+    await post(api,root+'/tasks/'+draft.id+'/start',{version:1});
+  }
+  const ask=()=>post(api,root+'/questions',{question:'上线了吗？'});
+  const before=await ask();
+  expect(before.answer).toContain(original[1].sha);
+  await api.post(state(958,21,'fail'));
+  const during=await ask();
+  for(const chat of [during,await get(api,root+'/conversations/'+before.id)]) {
+    expect(chat.answer).toContain(original[0].sha);
+    expect(chat.answer).toContain('未覆盖全部资料');
+    expect(chat.answer).not.toContain(original[1].sha);
+    expect(JSON.stringify(chat.deliverySources)).not.toContain('team/pay');
+  }
+  await api.delete(state(958,21,'fail'));
+  expect((await get(api,root+'/conversations/'+during.id)).answer).toContain('未覆盖全部资料');
+  expect((await get(api,root+'/conversations/'+before.id)).answer).toContain(original[1].sha);
+});
+
+test('仓库改名后已由构建日志纠正的失败不会重新造成矛盾',async({page})=>{
+  const {api,root,url,started}=await versionedTask(page,959);
+  expect(started.canComplete).toBe(true);
+  expect(started.snapshots[0].items[0].evidence.some(e=>e.url.endsWith('delivery-trace.json'))).toBe(true);
+  await api.post(state(959,'rename','update'));
+  await post(api,root+'/repositories',{repositoryIds:[31]});
+  const current=await get(api,url);
+  expect(current.snapshots.at(-1).items[0].test).toBe('通过');
+  expect(current.canComplete).toBe(true);
+  await api.post(state(959,'trace','revoke'));
+  expect((await get(api,url)).canComplete).toBe(false);
+});
+
+test('按票据仓库和编号缩小上线查询后仍可核实同仓 MR',async({page})=>{
+  const {api,root}=await setup(page,960,[31,21]);
+  const draft=await post(api,root+'/tasks/drafts',{issueRepositoryId:31,issue:12,environment:'production',mergeRequests:original});
+  await post(api,root+'/tasks/'+draft.id+'/start',{version:1});
+  const chat=await post(api,root+'/questions',{question:'上线了吗？',scope:{repositoryId:31,issue:12}});
+  expect(chat.answer).toContain('team/frontend !12');
+  expect(chat.answer).toContain('未覆盖全部资料');
+  expect(JSON.stringify(chat)).not.toContain('team/pay');
+});
+
 async function inviteReviewer(api,root,member,user) {
   const account='reviewer-'+randomUUID();
   await post(member,'/api/accounts',{account,password:'member-pass'});

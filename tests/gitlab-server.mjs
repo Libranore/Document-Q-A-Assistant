@@ -143,7 +143,7 @@ createServer(async(req,res)=>{
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=959)) && match) {
+  if(((userId>=901 && userId<=909) || (userId>=930 && userId<=960)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const sha=id===31 || id===41?first:second;
@@ -163,8 +163,7 @@ createServer(async(req,res)=>{
       const revised=pair && id===21 && updates.has(key);
       const req=pair?[single,joint]:[single,joint,'退款重试 2 次。','写入审计记录。','等待复核。'];
       const jointScope=updates.has(userId+'/explicit')?'（MR：team/frontend!12、team/pay!12）':'';
-      const frontPath=updates.has(userId+'/rename')?'team/renamed':'team/frontend';
-      const singleScope=updates.has(userId+'/branches')?'':'（MR：'+frontPath+'!12）';
+      const singleScope=updates.has(userId+'/branches')?'':'（MR：team/frontend!12）';
       const body=req.map(r=>'- [ ] '+r+(r===single?singleScope:r===joint?jointScope:'')).join('\n')+(pair?'':'\n- [ ] 保存记录。（依赖：等待复核。）');
       Object.assign(issue,{project_id:id,description:body});
       const mr='/merge_requests/12';
@@ -196,12 +195,23 @@ createServer(async(req,res)=>{
       if(path==='/jobs/4/artifacts/delivery-tests.json') return send([{scenario:joint,sha:code,environment:'production',result:'pass'}]);
       if(path==='/pipelines') return send([{id:1,sha}]);
       if(path==='/pipelines/1/jobs') return send([{id:2,commit:{id:sha},artifacts_file:{filename:'report.zip'}}]);
+      const corrected=userId===959 && id===31;
+      const failure={scenario:single,sha,environment:'production',configuration:'',result:'fail',observation:'event-1',subject:'api'};
+      const originalUrl='http://127.0.0.1:18173/team/frontend/-/jobs/2/artifacts/file/delivery-tests.json';
+      const correction={reason:'归属错误',report:createHash('sha256')
+        .update(originalUrl+'\n流水线 #1 · 构建 #2 · '+JSON.stringify(failure)).digest('hex')};
+      if(corrected && path==='/jobs/2/artifacts/delivery-trace.json')
+        return send(revoked.has(userId+'/trace')?[]:[{...failure,actualSubject:'worker',correction}]);
       if(path==='/jobs/2/artifacts/delivery-tests.json') {
         if(id===31 && revoked.has(userId+'/artifact')) return send({},403);
         const results=[single,joint].map(scenario=>({scenario,sha,environment:'production',configuration:userId===931?'blue':'',result:'pass'}));
         if(pair && id===31 && !updates.has(key)) results.push({...results[1],versions:[
           {repositoryId:31,mr:12,sha:first},{repositoryId:21,mr:12,sha:second}
         ]});
+        if(corrected) {
+          results[0].correction=correction;
+          results.unshift(failure);
+        }
         if(id===31 && updates.has(userId+'/failed-ci')) results.push({...results.at(-1),result:'fail'});
         return send(results);
       }

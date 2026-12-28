@@ -178,11 +178,11 @@ class ProjectQuestions {
         if(!Objects.equals(scope.repositoryId(),0L) && (input.asOf==null || input.asOf.isBlank()) && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
-                var refs=tasks.lookup(id,account,scope);
-                if(refs.isEmpty()) return null;
+                var lookup=tasks.lookup(id,account,scope);
+                if(lookup.refs().isEmpty()) return null;
                 String key=UUID.randomUUID().toString();
                 data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
-                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
+                    sync.encode(Map.of("deliveryTasks",lookup.refs(),"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial || lookup.partial())));
                 return conversation(id,key,request,response);
             });
             if(release!=null) return release;
@@ -241,7 +241,7 @@ class ProjectQuestions {
             var repository=tree.path("scope").path("repositoryId");
             if(repository.isIntegralNumber() && sync.verified(id,account,repository.longValue())==null)
                 question="所选资料不可读";
-            String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
+            String text=tree.path("partial").asBoolean() || answer.partial()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
             return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null);
         }
         var view=data.tx.execute(tx->{
