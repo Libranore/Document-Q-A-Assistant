@@ -119,12 +119,17 @@ for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(
   await expect(panel).toContainText('尚未绑定');
 });
 
-test('旧项目页换绑冲突后清空旧原文和检索结果，保留新身份及可读来源',async({page,request})=>{
+for(const [title,entry,prev] of [
+  ['旧项目页换绑冲突后清空旧原文和检索结果，保留新身份及可读来源','旧项目页',955],
+  ['个人中心换绑冲突后清空其他标签的旧原文和检索结果','个人中心',957],
+  ['工作台换绑冲突后清空其他标签的旧原文和检索结果','工作台',959],
+]) test(title,async({page,request})=>{
+  const next=prev+1;
   const user={account:'preview-'+randomUUID(),password:'synthetic-password'};
   expect((await request.post('/api/accounts',{data:user})).ok()).toBe(true);
   expect((await page.request.post('/api/account-session',{data:user})).ok()).toBe(true);
   const bind=n=>request.post('/api/gitlab/token',{data:{token:'pat-'+n}});
-  expect((await bind(955)).ok()).toBe(true);
+  expect((await bind(prev)).ok()).toBe(true);
   const {id}=await (await request.post('/api/projects',{data:{name:'预览换绑'}})).json();
   const root='/api/projects/'+id;
   expect((await request.post(root+'/repositories',{data:{repositoryIds:[31,21]}})).ok()).toBe(true);
@@ -133,7 +138,7 @@ test('旧项目页换绑冲突后清空旧原文和检索结果，保留新身�
   page.on('dialog',dialog=>dialog.accept());
   await page.goto('/projects.html?project='+id);
   const panel=page.locator('#oauthState'), matches=page.locator('#matches'), preview=page.locator('#preview');
-  await expect(panel).toContainText('@reader955');
+  await expect(panel).toContainText('@reader'+prev);
   const search=async()=>{
     await page.locator('#search input[name=q]').fill('重试');
     await page.locator('#search button').click();
@@ -144,11 +149,23 @@ test('旧项目页换绑冲突后清空旧原文和检索结果，保留新身�
   await expect(preview).toContainText('team/pay');
   const tab=await page.context().newPage();
   await tab.goto(page.url());
-  await expect(tab.locator('#oauthState')).toContainText('@reader955');
+  await expect(tab.locator('#oauthState')).toContainText('@reader'+prev);
   await tab.locator('#search input[name=q]').fill('重试');
   await tab.locator('#search button').click();
   const hit=tab.locator('#matches').getByRole('button',{name:/team\/pay/}).first();
   await expect(hit).toBeVisible();
+  const settings=entry==='旧项目页'?page:await page.context().newPage();
+  if(entry==='个人中心') {
+    settings.on('dialog',dialog=>dialog.accept());
+    await settings.goto('/projects.html?account');
+  }
+  if(entry==='工作台') {
+    await settings.goto('/workbench/');
+    await action(settings,'账号设置').click();
+    await action(settings,'解绑账号').click();
+  }
+  const identity=entry==='工作台'?settings.getByRole('dialog'):settings.locator('#oauthState');
+  await expect(identity).toContainText('@reader'+prev);
   const {hits}=await (await request.get(root+'/search?q=重试&source=21')).json();
   const url=new URL(hits[0].href,page.url());
   let release, ready;
@@ -163,19 +180,21 @@ test('旧项目页换绑冲突后清空旧原文和检索结果，保留新身�
   await hit.click();
   expect(await loaded).toBe(200);
   expect((await request.delete('/api/gitlab')).ok()).toBe(true);
-  const revoke='http://127.0.0.1:18173/source-state?user=956&repo=21&mode=revoke';
+  const revoke='http://127.0.0.1:18173/source-state?user='+next+'&repo=21&mode=revoke';
   expect((await request.post(revoke)).ok()).toBe(true);
   try {
-    expect((await bind(956)).ok()).toBe(true);
+    expect((await bind(next)).ok()).toBe(true);
     await sync();
-    const stale=page.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
-    await page.locator('#unbind').click();
+    const stale=settings.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
+    if(entry==='工作台') await action(settings,'确认解绑').click();
+    else await settings.locator('#unbind').click();
     expect((await stale).status()).toBe(409);
-    await expect(panel).toContainText('@reader956');
-    expect((await (await request.get('/api/gitlab')).json()).gitlab.id).toBe(956);
+    await expect(identity).toContainText('@reader'+next);
+    await expect(panel).toContainText('@reader'+next);
+    expect((await (await request.get('/api/gitlab')).json()).gitlab.id).toBe(next);
     await expect(preview).toBeEmpty();
     await expect(matches).toBeEmpty();
-    await expect(tab.locator('#oauthState')).toContainText('@reader956');
+    await expect(tab.locator('#oauthState')).toContainText('@reader'+next);
     release();
     await expect(tab.locator('#preview')).toBeEmpty();
     await expect(tab.locator('#matches')).toBeEmpty();
@@ -183,7 +202,12 @@ test('旧项目页换绑冲突后清空旧原文和检索结果，保留新身�
     await expect(matches).not.toContainText('team/pay');
     await matches.getByRole('button',{name:/team\/frontend/}).first().click();
     await expect(preview).toContainText('team/frontend');
-  } finally {release();await tab.close();await request.delete(revoke)}
+  } finally {
+    release();
+    await tab.close();
+    if(settings!==page) await settings.close();
+    await request.delete(revoke);
+  }
 });
 
 test('旧页在会话切换后不能解绑同版本的另一账号',async({page})=>{

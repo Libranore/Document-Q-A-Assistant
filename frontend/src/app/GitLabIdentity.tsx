@@ -90,7 +90,10 @@ export function GitLabSettings({ identity, current, onChange }: Props) {
       if (code === 401) return onChange()
       if (code === 409) {
         setConfirm(false)
-        await binding.refetch()
+        if (grant.action === 'unbind') channel?.postMessage('invalidate')
+        const current = await binding.refetch()
+        if (grant.action !== 'unbind' && (current.isError || current.data?.revision !== status.revision))
+          channel?.postMessage('invalidate')
       }
       setError(code === 409 ? '绑定已变化或账号冲突。请重新核对，换号前先解绑原身份。'
         : code === 403 ? '无法核实身份或只读权限，请检查令牌。' : '授权操作失败，请检查连接后重试。')

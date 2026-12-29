@@ -9,7 +9,11 @@ async function api(url, method='GET', data, headers={}) {
   const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
   if(response.status===409 && generation) {
-    if(id && headers['X-GitLab-Revision']!=null) document.documentElement.hidden=true;
+    if(headers['X-GitLab-Revision']!=null) {
+      if(id) document.documentElement.hidden=true;
+      // Unlike a rejected migration, an unbind conflict invalidates the previous identity.
+      if(method==='DELETE') bindingChanges.postMessage('invalidate');
+    }
     const current=await fetch('/api/account-session',{cache:'no-store'}).then(r=>r.ok && r.json()).catch(()=>null);
     if(current?.generation!==generation) {
       reloadSession();
@@ -216,7 +220,7 @@ async function changeBinding(url,method,data) {
         if(expected!=null && current?.bindingRevision===expected && bindingRevision===expected) {
           document.documentElement.hidden=false;
         } else {
-          bindingChanges.postMessage('invalidate');
+          if(method!=='DELETE') bindingChanges.postMessage('invalidate');
           reloadSession();
         }
         throw error;
@@ -224,7 +228,11 @@ async function changeBinding(url,method,data) {
       bindingRevision=undefined;
       $('oauthState').textContent='';
       $('unbind').hidden=true;
-      await connection();
+      try {
+        await connection();
+      } finally {
+        if(method!=='DELETE' && bindingRevision!==expected) bindingChanges.postMessage('invalidate');
+      }
     }
     throw error;
   }
