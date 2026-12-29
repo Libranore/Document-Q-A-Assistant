@@ -89,7 +89,7 @@ export function Knowledge({ id, citations, request }: Props) {
           <p>确认人 {draft.author} · 草拟于 {new Date(draft.at).toLocaleString()}。确认时间以实际发布为准。</p>
           <p>目标读者为本项目已加入的成员（当前 {draft.readers} 人），后续加入者也可阅读。撤回依据后此版本将不可读。</p>
           <label className="flex items-start gap-2">
-            <input type="checkbox" className="mt-1" disabled={busy} checked={confirmed} onChange={event => confirm(event.target.checked)} />
+            <input type="checkbox" className="mt-1 size-4 shrink-0" disabled={busy} checked={confirmed} onChange={event => confirm(event.target.checked)} />
             已核对正文、依据和读者，确认共享这个版本
           </label>
           <div className="flex justify-end gap-2">
