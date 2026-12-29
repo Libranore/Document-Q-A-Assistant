@@ -6,8 +6,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.*;
+import local.workspace.ModelTrace;
 import static local.workspace.delivery.ProjectEvidence.slice;
-import local.workspace.delivery.ProjectEvidence.Evidence;
 import java.util.*;
 import java.util.regex.Pattern;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -20,10 +20,12 @@ import static local.workspace.delivery.ApprovalHistory.*;
 @RequestMapping("/api/projects/{id}")
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class ProjectQuestions {
-    record Question(String question,String asOf,ProjectEvidence.Scope scope,String conversationId) {}
-    record Citation(String path,String sha,String href,String quote,String label,@JsonInclude(JsonInclude.Include.NON_NULL) String repository) {
-        Citation(String path,String sha,String href) {this(path,sha,href,"","原文及批准记录",null);}
-        Citation located(Document doc,Long repositoryId) {
+    record Question(String question,String asOf,ProjectEvidence.Scope scope,String conversationId,String depth,JsonNode confirmed) {}
+    record Citation(String path,String sha,String href,String quote,String label,@JsonInclude(JsonInclude.Include.NON_NULL) String repository,
+                    @JsonInclude(JsonInclude.Include.NON_NULL) Version version) {
+        record Version(Instant at,int mr,String branch,Decision decision) {}
+        Citation(String path,String sha,String href) {this(path,sha,href,"","原文及批准记录",null,null);}
+        Citation located(Document doc,Long repositoryId,Decision decision) {
             String text=doc.text().strip();
             String kind=doc.ref().note()!=null?switch(doc.reviews().get(0).action()) {
                 case "adoption" -> "采纳理由";
@@ -32,11 +34,16 @@ class ProjectQuestions {
                 default -> "开发通知";
             }:ProjectEvidence.local(doc.ref())?"版本原文":
                 ProjectEvidence.ticket(doc.ref())?"票据原文":"原文及批准记录";
-            return new Citation(path,sha,href,text.substring(0,Math.min(160,text.length())),kind,repositoryId==null?null:doc.ref().repository());
+            var ref=doc.ref();
+            var version=ref.kind()==SourceKind.MERGE_REQUEST && ref.note()==null?
+                new Version(ref.at(),ref.mr(),doc.context().branch(),decision):null;
+            return new Citation(path,sha,href,text.substring(0,Math.min(160,text.length())),kind,repositoryId==null?null:ref.repository(),version);
         }
     }
     record Chat(String id,String question,String answer,List<Citation> citations,String scope,InquiryRuns.Progress run,List<DeliveryTasks.Citation> deliverySources,String previousId,
-                List<Candidate> candidates,Long repositoryId) {}
+                List<Candidate> candidates,Long repositoryId,@JsonInclude(JsonInclude.Include.NON_EMPTY) List<ProjectEvidence.Page> pages,
+                @JsonInclude(JsonInclude.Include.NON_NULL) ProjectEvidence.Scope selection,@JsonInclude(JsonInclude.Include.NON_NULL) String depth,
+                @JsonInclude(JsonInclude.Include.NON_EMPTY) List<DeliveryTasks.ReleaseReport> reports) {}
     record Candidate(long repositoryId,String repository) {}
     private final PrivateProjects projects;
     private final DeliveryDatabase data;
@@ -45,10 +52,17 @@ class ProjectQuestions {
     private final CandidateSearch search;
     private final RepositorySync sync;
     private final InquiryRuns runs;
+    private final DeepInvestigation deep;
     private static final DecisionInquiry.Plan DEFAULT_PLAN=new DecisionInquiry.Plan("","","decision");
     private final DeliveryTasks tasks;
     private final DeliveryRuns deliveryRuns;
-    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns) {
+    private final ModelTrace traces;
+    private final OrganizationMapper organizations;
+    ProjectQuestions(PrivateProjects projects,DeliveryDatabase data,ApprovalHistory history,RepositorySync sync,InquiryRuns runs,ProjectEvidence evidence,CandidateSearch search,DeliveryTasks tasks,DeliveryRuns deliveryRuns,ModelTrace traces,
+                     DeepInvestigation deep,OrganizationMapper organizations) {
+        this.deep=deep;
+        this.organizations=organizations;
+        this.traces=traces;
         this.deliveryRuns=deliveryRuns;
         this.tasks=tasks;
         this.projects=projects; this.data=data; this.history=history; this.sync=sync; this.runs=runs; this.evidence=evidence; this.search=search;
@@ -86,10 +100,10 @@ class ProjectQuestions {
         if(prior!=null) {
             previous=prior.result.plan().scope();
             var context=prior.result.followUp();
+            historical|=context!=null && context.historical();
             boolean elliptical=query.matches("(?:那|那么)?(?:为什么|为何|什么原因|采纳理由|定了几次|重试几次|几次|为什么选这个次数|为什么这样定)[呢啊吗？?。 ]*");
             boolean correction=query.matches("(?:我问的是|我说的是|我指的是|改查|换成|那)?(?:正式环境|生产环境|沙箱|测试环境|线上环境|production|sandbox)[呢啊吗？?。 ]*");
             if(elliptical || correction) {
-                historical|=context!=null && context.historical();
                 String old=prior.result.query(prior.question);
                 if(correction) {
                     String env=EvidenceSearch.environment(query);
@@ -99,13 +113,70 @@ class ProjectQuestions {
         }
         return new DecisionInquiry.FollowUp(input.conversationId,query,previous,reason,historical);
     }
+    private static final Pattern VERSION=Pattern.compile("(?i)(?:\\bv|版本\\s*|第\\s*(?=\\d+版))(\\d+)(?!\\d)");
     private static final Pattern NUMBER=Pattern.compile("(?i)(?:MR|需求|票据|合并请求)?\\s*([#!])([1-9][0-9]{0,8})(?![0-9])");
     private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:markdown|md)(?![A-Za-z0-9_])");
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
+    @GetMapping("/materials")
+    List<ProjectEvidence.Merge> materials(@PathVariable String id,HttpServletRequest request) {
+        return evidence.materials(id,Accounts.current(request));
+    }
+
     record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices,boolean partial) {}
     private Resolution resolve(String id,String account,Question input,Saved prior,Instant at,DecisionInquiry.FollowUp follow) {
         var last=prior==null?null:prior.result.scope();
         var base=input.scope!=null?input.scope:last!=null?last:ProjectEvidence.Scope.ALL;
+        if(last!=null && last.mode()!=null && base.mode()==null)
+            throw new ResponseStatusException(BAD_REQUEST,"请明确选择优先模式后再补查");
+        if(base.mode()!=null) {
+            if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
+                    last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
+                    last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
+                throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
+            if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
+                    (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
+                throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
+            if(base.strict() && REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
+                throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
+            if(base.strict()) {
+                var version=VERSION.matcher(QuickLookup.withoutPaths(input.question));
+                while(version.find()) {
+                    String number=version.group(1);
+                    if(base.pages().stream().noneMatch(p->String.valueOf(p.version()).equals(number)))
+                        throw new ResponseStatusException(BAD_REQUEST,"所问版本不在已选资料中");
+                }
+                var named=NUMBER.matcher(input.question);
+                while(named.find()) {
+                    String number=named.group(2);
+                    if(!named.group(1).equals("!") || base.merges().stream().noneMatch(m->String.valueOf(m.mr()).equals(number)))
+                        throw new ResponseStatusException(BAD_REQUEST,"所问对象不在已选资料中");
+                }
+            }
+            evidence.questionSources(id,account,at,base);
+            return new Resolution(base,follow,List.of(),false);
+        }
+        String branch=base.branch(), business=base.business();
+        if(last!=null) {
+            if(branch==null || branch.isBlank()) branch=last.branch();
+            if(business==null || business.isBlank()) business=last.business();
+        }
+        var pages=base.pages().isEmpty() && last!=null?last.pages():base.pages();
+        if(!pages.isEmpty()) {
+            var version=VERSION.matcher(QuickLookup.withoutPaths(input.question));
+            while(version.find()) {
+                String requested=version.group(1);
+                if(pages.stream().noneMatch(page->String.valueOf(page.version()).equals(requested)))
+                    throw new ResponseStatusException(BAD_REQUEST);
+            }
+            // Never match a displayed version by filename or fall back to a different project.
+            if(base.repositoryId()!=null && base.repositoryId()!=0 || base.mr()!=null || base.issue()!=null
+                    || base.path()!=null || branch!=null && !branch.isBlank()
+                    || NUMBER.matcher(input.question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
+                throw new ResponseStatusException(BAD_REQUEST);
+            var scope=new ProjectEvidence.Scope("",null,null,business,0L,null,pages);
+            evidence.questionSources(id,account,at,scope);
+            return new Resolution(scope,follow,List.of(),false);
+        }
         Long selected=base.repositoryId()!=null?base.repositoryId():last==null?null:last.repositoryId();
         Integer mr=base.mr(),issue=base.issue();
         String path=base.path(),query=follow.query();
@@ -113,23 +184,47 @@ class ProjectQuestions {
             mr=last.mr();issue=last.issue();path=last.path();
         }
         var number=NUMBER.matcher(input.question);
-        if(number.find()) {
+        boolean paired="deep".equals(input.depth) || "quick".equals(input.depth) ||
+            input.question.matches("(?s).*(交付|测试|验收).*") &&
+            (issue!=null || input.question.contains("#")) && (mr!=null || input.question.contains("!"));
+        if(paired) {
+            while(number.find()) {
+                int iid=Integer.parseInt(number.group(2));
+                if(number.group(1).equals("!")) {
+                    if(mr!=null && !mr.equals(iid)) throw new ResponseStatusException(BAD_REQUEST,"请明确单个 MR");
+                    mr=iid;
+                } else {
+                    if(issue!=null && !issue.equals(iid)) throw new ResponseStatusException(BAD_REQUEST,"请明确单个票据");
+                    issue=iid;
+                }
+            }
+            query=NUMBER.matcher(query).replaceAll("").strip();
+        } else if(number.find()) {
             path=null;
             mr=number.group(1).equals("!")?Integer.valueOf(number.group(2)):null;
             issue=mr==null?Integer.valueOf(number.group(2)):null;
             query=NUMBER.matcher(query).replaceFirst("").strip();
         }
-        var file=FILE.matcher(input.question);
+        var file=FILE.matcher(QuickLookup.withoutPaths(input.question));
         if(file.find()) {
             path=file.group();
             query=query.replace(path,"").strip();
         }
-        var named=REPOSITORY.matcher(query);
+        var named=REPOSITORY.matcher(QuickLookup.withoutPaths(query));
         String name=named.find()?named.group():null;
-        var scope=new ProjectEvidence.Scope(base.branch(),mr,issue,base.business(),selected,path);
+        var scope=new ProjectEvidence.Scope(branch,mr,issue,business,selected,path);
         var choices=new ArrayList<Candidate>();
         boolean partial=false;
-        if(!Objects.equals(selected,0L) && (name!=null || selected==null && (mr!=null || issue!=null || path!=null))) {
+        if(paired && mr!=null && issue!=null && (selected==null || name!=null)) {
+            var readable=readableRepositories(id,account);
+            if(name!=null) {
+                Long found=readable.entrySet().stream().filter(e->name.equals(e.getValue())).map(Map.Entry::getKey)
+                    .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+                if(selected!=null && !selected.equals(found)) throw new ResponseStatusException(BAD_REQUEST);
+                scope=scope.in(found);
+            } else if(readable.size()==1) scope=scope.in(readable.keySet().iterator().next());
+            else readable.forEach((repo,label)->choices.add(new Candidate(repo,label)));
+        } else if(!Objects.equals(selected,0L) && (name!=null || selected==null && (mr!=null || issue!=null || path!=null))) {
             var sources=evidence.sources(id,account,at,null,ProjectEvidence.Selection.ALL);
             if(name!=null) {
                 Long source=sources.repositories().get(name);
@@ -160,38 +255,104 @@ class ProjectQuestions {
         if(prior!=null && query.matches("(改查|换成|我问的是|我指的是|那)?[呢？?。 ]*")) query=prior.result.query(prior.question);
         if(query.isBlank()) query="写了什么？";
         return new Resolution(scope,new DecisionInquiry.FollowUp(follow.previousId(),query,follow.previousEnvironment(),
-            follow.reason(),follow.historical()),choices,partial);
+            follow.reason(),follow.historical(),follow.askedAt(),follow.arrivalOrder()),choices,partial);
     }
+    private static boolean releaseStatus(String question) {
+        return question.matches("(?s).*(?:上线了[吗么]|实际部署了吗|部署了吗|部署状态|上线状态|"+
+            "是否(?:已(?:经)?)?(?:上线|部署)(?!前|后|时|需要|流程|条件)|"+
+            "(?:已经|已)?(?:发布|部署)到(?:生产|线上)(?:环境)?了?[吗么]).*");
+    }
+
+    // A pre-selection server must reject this URL before it can dispatch an unrestricted question.
+    @PostMapping(value="/questions/selected",consumes="application/json")
+    Chat selected(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
+                  HttpServletRequest request,HttpServletResponse response) {
+        if(input.scope==null || input.scope.mode()==null) throw new ResponseStatusException(BAD_REQUEST);
+        return ask(id,input,background,request,response);
+    }
+
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
              HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(id,account);
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
+        String depth=Objects.requireNonNullElse(input.depth,"auto");
+        if(!Set.of("auto","quick","deep").contains(depth)) throw new ResponseStatusException(BAD_REQUEST);
+        if(depth.equals("auto") && input.question.matches("(?s).*(交付|测试|验收).*") &&
+                (input.scope!=null && input.scope.issue()!=null || input.question.matches("(?s).*#[0-9].*")) &&
+                (input.scope!=null && input.scope.mr()!=null || input.question.matches("(?s).*![0-9].*"))) depth="deep";
+        if(depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
+            throw new ResponseStatusException(PRECONDITION_REQUIRED,"请先确认深度调查范围");
         var prior=input.conversationId==null?null:saved(id,input.conversationId,account);
+        if(prior!=null && prior.result.scope()!=null && prior.result.scope().mode()!=null &&
+                (input.scope==null || !input.scope.strict()))
+            evidence.questionSources(id,account,prior.cutoff,prior.result.scope());
         var context=followUp(input,prior);
         Instant at=context.historical() && prior!=null && !dated(input)?prior.cutoff:cutoff(input);
         var resolution=resolve(id,account,input,prior,at,context);
         var scope=resolution.scope;
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
-            null,List.of(),input.conversationId,resolution.choices,null);
-        if(!Objects.equals(scope.repositoryId(),0L) && (input.asOf==null || input.asOf.isBlank()) && input.question.matches("(?s).*(上线了吗|上线了[吗么]|是否已上线|实际部署了吗|部署了吗).*") &&
+            null,List.of(),input.conversationId,resolution.choices,null,null,null,depth,List.of());
+        if(!depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
+            !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && releaseStatus(input.question) &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
                 var refs=tasks.lookup(id,account,scope);
                 if(refs.isEmpty()) return null;
                 String key=UUID.randomUUID().toString();
-                data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
-                    sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial)));
-                return conversation(id,key,request,response);
+                data.tx.executeWithoutResult(tx->{
+                    runs.guardParent(id,account,follow.previousId());
+                    data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
+                        sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial,"followUp",follow)));
+                });
+                var trace=traces.begin("release",key,key);
+                trace.stage("delivery-lookup");
+                var chat=conversation(id,key,request,response);
+                trace.finish("complete",resolution.partial || chat.deliverySources().isEmpty(),
+                    chat.deliverySources().stream().map(DeliveryTasks.Citation::digest).toList());
+                return chat;
             });
             if(release!=null) return release;
         }
-        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial);
-        if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId());
+        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth);
+        if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,depth,List.of());
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
+    }
+    @DeleteMapping("/conversations/{key}")
+    List<String> remove(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        return runs.remove(id,Accounts.current(request),key);
+    }
+
+    record Control(String id, InquiryRuns.Progress run) {}
+
+    @PostMapping("/conversations/{key}/stop")
+    Control stop(@PathVariable String id,@PathVariable String key,HttpServletRequest request) {
+        runs.stop(id,Accounts.current(request),key);
+        return new Control(key,runs.progress(key));
+    }
+
+    @PostMapping("/conversations/{key}/retry")
+    Control retry(@PathVariable String id,@PathVariable String key,@RequestBody(required=false) JsonNode input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var original=saved(id,key,account);
+        if (!"stopped".equals(runs.progress(key).status())) throw new ResponseStatusException(CONFLICT);
+        if("deep".equals(original.result.depth()) && (input==null || !input.path("confirmed").booleanValue()))
+            throw new ResponseStatusException(PRECONDITION_REQUIRED);
+        var scope=original.result.scope();
+        var sources=evidence.questionSources(id,account,original.cutoff,scope);
+        Long repo=scope==null?null:scope.repositoryId();
+        if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
+            throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
+        if (REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find() && !visibleNames(original.question,readableRepositories(id,account)))
+            throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
+        for (var ref:original.result.answer().citations())
+            if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
+                throw new ResponseStatusException(CONFLICT,"原依据已不可读，请重新核对范围");
+        String next=runs.retry(id,account,key);
+        return new Control(next,runs.progress(next));
     }
     @PostMapping("/conversations/{key}/resume")
     Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
@@ -203,21 +364,120 @@ class ProjectQuestions {
     // The old endpoint lists only unfinished runs. A history title must not expose
     // a repository the current viewer can no longer read, even before opening the chat.
     @GetMapping(value="/conversations",params="history=true")
-    List<InquiryRuns.Entry> history(@PathVariable String id,HttpServletRequest request) {
+    List<HistoryEntry> history(@PathVariable String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         projects.require(id,account);
-        record Title(String key,String question,JsonNode payload) {}
-        var rows=data.db.query("""
-            select id,question,payload from delivery_chat where project=? and account=? order by cutoff desc,id
-            """,(r,i)->new Title(r.getString(1),r.getString(2),
-                sync.decode(r.getString(3),new TypeReference<JsonNode>(){})),id,account);
-        if(rows.isEmpty()) return List.of();
+        if (!Boolean.TRUE.equals(data.db.queryForObject(
+            "select exists(select 1 from delivery_chat where project=? and account=?)",Boolean.class,id,account)))
+            return List.of();
         var readable=readableRepositories(id,account);
-        return rows.stream().map(row->new InquiryRuns.Entry(row.key(),
-            title(row.question(),row.payload(),readable))).toList();
+        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+            .map(item -> item.organization().revision()==0 ? new HistoryEntry(item.id(),item.question(),null) : item)
+            .toList();
     }
 
-    private Map<Long,String> readableRepositories(String id,String account) {
+    record HistoryEntry(String id,String question,
+        @JsonInclude(JsonInclude.Include.NON_NULL) ConversationOrganization organization) {}
+
+    @PostMapping(value="/conversations/{key}/organization",consumes="application/json")
+    @ResponseStatus(NO_CONTENT)
+    void organize(@PathVariable String id,@PathVariable String key,@RequestBody ConversationOrganization.Change change,
+                  HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(id,account);
+        var readable=readableRepositories(id,account);
+        var sources=taskSources(id,account);
+        data.tx.executeWithoutResult(tx -> {
+            // Match repository detachment's lock order. Do not hold either lock during remote reads.
+            data.db.queryForObject("select gitlab_revision from delivery_account where account=? for update",Long.class,account);
+            GitLabReadGuard.requireCurrent(request,sync.personal,account);
+            runs.guardParent(id,account,key);
+            readable.keySet().retainAll(sync.repositories(id));
+            var current=authorizedHistory(id,account,readable,sources).stream()
+                .filter(row -> row.id().equals(key) && row.organization().root()!=null)
+                .findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND)).organization();
+            var next=current.apply(change);
+            if(next==current) return;
+            if(next.title()!=null && !visibleNames(next.title(),readable)) throw new ResponseStatusException(BAD_REQUEST);
+            if(current.revision()==0) organizations.create(next);
+            else if(organizations.update(next)!=1) throw new ResponseStatusException(CONFLICT);
+        });
+    }
+
+    private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
+        long arrivalOrder() { return payload.path("followUp").path("arrivalOrder").asLong(0); }
+        Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
+        String parent() { return payload.path("followUp").path("previousId").asText(null); }
+    }
+
+    // Deployment questions can reference a task without naming a repository in the scope.
+    // Verify its issue and every merge once per request, before taking any write locks.
+    private Map<String,Set<Long>> taskSources(String id,String account) {
+        var keys=new HashSet<String>();
+        data.db.query("""
+            select payload from delivery_chat where project=? and account=? and payload like '%"deliveryTasks"%'
+            """,row -> {
+                var payload=sync.decode(row.getString(1),new TypeReference<JsonNode>(){});
+                for(var ref:payload.path("deliveryTasks")) keys.add(ref.path("task").asText());
+            },id,account);
+        var sources=new HashMap<String,Set<Long>>();
+        for(String key:keys) {
+            try {
+                var scope=tasks.readScope(id,key,account);
+                if(scope.target()==null || scope.repair() || scope.issueRepositoryId()==null) continue;
+                var repositories=new HashSet<Long>();
+                repositories.add(scope.issueRepositoryId());
+                for(var merge:scope.mergeRequests()) repositories.add(merge.repositoryId());
+                sources.put(key,repositories);
+            } catch(ResponseStatusException denied) { /* The dependent history stays hidden. */ }
+        }
+        projects.require(id,account);
+        return sources;
+    }
+
+    private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,
+                                                 Map<String,Set<Long>> sources) {
+        var rows=data.db.query("""
+            select c.id,c.question,c.payload,c.cutoff,o.title,o.favorite,o.revision
+            from delivery_chat c left join conversation_organization o on o.root=c.id
+            where c.project=? and c.account=? order by c.id
+            """,(r,i)->new Title(r.getString(1),r.getString(2),
+                sync.decode(r.getString(3),new TypeReference<JsonNode>(){}),r.getString(4),
+                new ConversationOrganization(r.getString(1),r.getString(5),r.getBoolean(6),r.getInt(7))),id,account);
+        // A custom name may describe any turn. Reveal it only if the entire chain is readable.
+        var index=new HashMap<String,Title>();
+        rows.forEach(row -> index.put(row.key(),row));
+        var roots=new HashMap<String,Title>();
+        var blocked=new HashSet<String>();
+        var titles=new HashMap<String,String>();
+        for(var row:rows) {
+            var path=new LinkedHashSet<String>();
+            Title root=row;
+            while(root!=null && root.parent()!=null) {
+                if(roots.containsKey(root.key())) { root=roots.get(root.key()); break; }
+                if(!path.add(root.key())) { root=null; break; }
+                root=index.get(root.parent());
+            }
+            path.add(row.key());
+            for(String key:path) roots.put(key,root);
+            String text=title(id,row.question(),row.payload(),readable);
+            for(var ref:row.payload().path("deliveryTasks")) {
+                var required=sources.get(ref.path("task").asText());
+                if(required==null || !readable.keySet().containsAll(required)) text="所选资料不可读";
+            }
+            titles.put(row.key(),text);
+            if(root!=null && ("所选资料不可读".equals(text) || row.organization().title()!=null &&
+                !visibleNames(row.organization().title(),readable))) blocked.add(root.key());
+        }
+        var hidden=new ConversationOrganization(null,null,false,0);
+        return rows.stream().sorted(Comparator.comparing(Title::askedAt).thenComparingLong(Title::arrivalOrder).reversed()).map(row -> {
+            Title root=roots.get(row.key());
+            return new HistoryEntry(row.key(),titles.get(row.key()),
+                root==null || blocked.contains(root.key()) ? hidden : root.organization());
+        }).toList();
+    }
+
+    Map<Long,String> readableRepositories(String id,String account) {
         var readable=new HashMap<Long,String>();
         for(long number:sync.associated(id,account)) {
             try {
@@ -232,7 +492,14 @@ class ProjectQuestions {
         return readable;
     }
 
-    private static String title(String question,JsonNode payload,Map<Long,String> readable) {
+    private String title(String id,String question,JsonNode payload,Map<Long,String> readable) {
+        return visibleHistory(id,question,payload,readable)?question:"所选资料不可读";
+    }
+
+    boolean visibleHistory(String id,String question,JsonNode payload,Map<Long,String> readable) {
+        if(!published(id,payload)) return false;
+        for(var selected:payload.path("scope").path("merges"))
+            if(!readable.containsKey(selected.path("repositoryId").asLong())) return false;
         long repo=payload.path("scope").path("repositoryId").asLong(0);
         boolean visible=repo==0 || readable.containsKey(repo);
         var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
@@ -243,19 +510,36 @@ class ProjectQuestions {
             else visible &= readable.containsValue(name);
         }
         visible &= visibleNames(question,readable);
-        return visible?question:"所选资料不可读";
+        return visible;
     }
 
     private static boolean visibleNames(String question,Map<Long,String> readable) {
-        var names=REPOSITORY.matcher(FILE.matcher(question).replaceAll(" "));
+        var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
         while(names.find()) if(!readable.containsValue(names.group())) return false;
+        return true;
+    }
+
+    private boolean published(String project,String document,int version) {
+        return Boolean.TRUE.equals(data.db.queryForObject("""
+            select exists(select 1 from delivery_document d join delivery_document_version v on v.document=d.id
+                where d.project=? and d.id=? and v.number=? and not v.withdrawn)
+            """,Boolean.class,project,document,version));
+    }
+
+    private boolean published(String project,JsonNode payload) {
+        for(var page:payload.path("scope").path("pages"))
+            if(!published(project,page.path("document").asText(),page.path("version").asInt())) return false;
+        var refs=payload.has("answer")?payload.path("answer").path("citations"):payload.path("citations");
+        for(var ref:refs) if("shared".equals(ref.path("repository").asText()) &&
+                !published(project,ref.path("blob").asText(),ref.path("sourceNumber").asInt())) return false;
         return true;
     }
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(question).find() && !payload.has("deliveryTasks")) return question;
-        return title(question,payload,readableRepositories(id,account));
+        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+            return published(id,payload)?question:"所选资料不可读";
+        return title(id,question,payload,readableRepositories(id,account));
     }
 
     @GetMapping("/conversations")
@@ -263,20 +547,24 @@ class ProjectQuestions {
         String account=Accounts.current(request);
         projects.require(id,account);
         var entries=runs.unfinished(id,account);
-        if(entries.stream().noneMatch(e->REPOSITORY.matcher(e.question()).find())) return entries;
+        if(entries.isEmpty()) return List.of();
         var readable=readableRepositories(id,account);
         return entries.stream().map(entry->{
-            if(!REPOSITORY.matcher(entry.question()).find()) return entry;
-            var scope=saved(id,entry.id(),account).result.scope();
-            Long repo=scope==null?null:scope.repositoryId();
-            boolean visible=(repo==null || repo==0 || readable.containsKey(repo)) && visibleNames(entry.question(),readable);
-            return visible?entry:new InquiryRuns.Entry(entry.id(),"所选资料不可读");
+            var tree=sync.decode(entry.payload(),new TypeReference<JsonNode>(){});
+            return new InquiryRuns.Entry(entry.id(),title(id,entry.question(),tree,readable));
         }).toList();
     }
     private record Saved(String question,Instant cutoff,DecisionInquiry.Investigation result) {}
     private DecisionInquiry.Investigation decode(String payload) {
         var tree=sync.decode(payload,new TypeReference<JsonNode>(){});
-        if(tree.has("deliveryTasks")) throw new ResponseStatusException(CONFLICT,"请新建项目问答");
+        if(tree.has("deliveryTasks")) {
+            // Inherit identifiers and filters only. Never reuse an old deployment verdict.
+            if(!tree.hasNonNull("scope")) throw new ResponseStatusException(CONFLICT,"旧交付记录缺少范围，请新建问答");
+            var scope=sync.decode(tree.get("scope").toString(),new TypeReference<ProjectEvidence.Scope>(){});
+            var follow=tree.hasNonNull("followUp")?sync.decode(tree.get("followUp").toString(),
+                new TypeReference<DecisionInquiry.FollowUp>(){}):null;
+            return new DecisionInquiry.Investigation(DEFAULT_PLAN,new Answer("",List.of()),scope,follow);
+        }
         if(tree.has("plan")) return sync.decode(payload,new TypeReference<DecisionInquiry.Investigation>(){});
         var oldAnswer=sync.decode(payload,new TypeReference<Answer>(){});
         return new DecisionInquiry.Investigation(DEFAULT_PLAN,oldAnswer);
@@ -295,13 +583,21 @@ class ProjectQuestions {
             (r,i)->List.of(r.getString(1),r.getString(2)),id,account,key).stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         var tree=sync.decode(payload.get(1),new TypeReference<JsonNode>(){});
         if(tree.has("deliveryTasks")) {
+            var selected=tree.path("scope").hasNonNull("mode")?
+                sync.decode(tree.get("scope").toString(),new TypeReference<ProjectEvidence.Scope>(){}):null;
+            if(selected!=null) evidence.questionSources(id,account,Instant.now(),selected);
             var refs=sync.decode(tree.get("deliveryTasks").toString(),new TypeReference<List<DeliveryTasks.AnswerRef>>(){});
             var answer=DeliveryRuns.id()==null?
                 deliveryRuns.execute("release-history",response,()->tasks.answer(id,account,refs)):tasks.answer(id,account,refs);
             String label="交付任务"+(tree.hasNonNull("runId")?" · 查证运行标识 "+tree.get("runId").asText():"");
+            if(selected!=null) {
+                evidence.questionSources(id,account,Instant.now(),selected);
+                label=selected.label()+" · 补查来源为匹配提交的交付记录 · "+label;
+            }
             String question=detailTitle(id,account,payload.get(0),tree);
             String text=tree.path("partial").asBoolean()?"本次未覆盖全部资料，仅依据可核实的来源回答。\n"+answer.text():answer.text();
-            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),null,List.of(),null);
+            return new Chat(key,question,text,List.of(),label,runs.progress(key),answer.sources(),
+                tree.path("followUp").path("previousId").asText(null),List.of(),null,selected==null?null:selected.pages(),selected,null,answer.reports());
         }
         var view=data.tx.execute(tx->{
             projects.require(id,account);
@@ -311,6 +607,14 @@ class ProjectQuestions {
         var saved=view.saved;
         var original=saved.result.answer();
         var scope=saved.result.scope()==null?ProjectEvidence.Scope.ALL:saved.result.scope();
+        if(DeepInvestigation.delivery(saved.result)) {
+            var result=deep.display(id,account,scope,saved.result.findings());
+            var question=title(id,saved.question,tree,readableRepositories(id,account));
+            boolean hidden=question.equals("所选资料不可读");
+            return new Chat(key,question,hidden?"依据不可读":result.text(),List.of(),hidden?"":scope.label()+" · 深度调查",
+                view.run,hidden?List.of():result.sources(),saved.result.followUp().previousId(),List.of(),
+                hidden?null:scope.repositoryId(),null,null,saved.result.depth(),List.of());
+        }
         var sources=evidence.questionSources(id,account,saved.cutoff,scope);
         var readable=new ArrayList<Document>();
         var remaining=new ArrayList<Citation>();
@@ -323,15 +627,19 @@ class ProjectQuestions {
                 remaining.add(links.get(i));
             }
         }
+        var decisions=new HashMap<Reference,Decision>();
         String text=original.text();
+        String notice=original.keywordNotice();
         boolean partial=original.text().isEmpty() && !view.run.status().equals("complete");
         if(partial) text=remaining.isEmpty()?"尚无已核实的可读原文。":"已找到相关原文，待核对问题范围。";
         else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
-            var hits=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
-                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true).hits();
-            var checked=history.answer(query,saved.result.plan(),hits,saved.cutoff);
+            var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
+                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
+            if(!ranked.notice().isBlank()) notice=ranked.notice();
+            var hits=ranked.hits();
+            var checked=history.investigate(query,saved.result.plan(),hits,saved.cutoff,scope,saved.result.depth(),decisions);
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
                 text=checked.text();
@@ -344,7 +652,7 @@ class ProjectQuestions {
         var located=remaining.stream().map(link->{
             var ref=original.citations().get(links.indexOf(link));
             var doc=readable.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow();
-            return link.located(slice(doc,ref),multi?sources.repositories().get(doc.ref().repository()):scope.repositoryId());
+            return link.located(slice(doc,ref),multi?sources.repositories().get(doc.ref().repository()):scope.repositoryId(),decisions.get(ref));
         }).toList();
         if(partial) for(var link:located) text+="\n"+link.quote();
         var follow=saved.result.followUp();
@@ -354,13 +662,52 @@ class ProjectQuestions {
         boolean localOnly=Objects.equals(scope.repositoryId(),0L);
         String range=localOnly?"本地资料":scope.repositoryId()==null?sources.visibility():
             sources.repositories().keySet().stream().findFirst().orElse("所选资料不可读");
+        if(scope.strict()) {
+            range="未补查其他来源";
+            if(releaseStatus(saved.question)) text="部署状态未知。所选资料不能证明实际部署。";
+        } else if("prefer".equals(scope.mode())) {
+            var added=original.citations().stream().filter(ref->!scope.selected(ref))
+                .filter(ref->readable.stream().anyMatch(d->ref.sameVersion(d.ref())))
+                .map(ref->ref.repository()+" / "+ref.path()+" · "+ref.sha()).distinct().toList();
+            if(releaseStatus(saved.question)) text="部署状态未知，当前依据不能证明实际部署。";
+            range=added.isEmpty()?"未引用补查资料":"补查来源 "+String.join("、",added);
+        }
+        if("quick".equals(saved.result.depth())) text+="\n快速查证仅核对核心原文，未核实最新测试和部署。";
+        if(!notice.isBlank()) text=notice+"\n"+text;
         boolean unavailable=scope.repositoryId()!=null && !localOnly && !sources.online();
+        if(!unavailable && follow!=null && follow.historical())
+            range+=" · 查询截至 "+saved.cutoff.atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();
         return new Chat(key,unavailable?"所选资料不可读":detailTitle(id,account,saved.question,tree),text,located,unavailable?range:scope.label()+" · "+range,
-            view.run,List.of(),follow==null?null:follow.previousId(),List.of(),unavailable?null:scope.repositoryId());
+            view.run,List.of(),follow==null?null:follow.previousId(),List.of(),unavailable?null:scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,saved.result.depth(),List.of());
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();
         return docs.stream().filter(d->ref.sameVersion(d.ref()) && (ref.note()==null || d.reviews().stream().anyMatch(r->r.note().equals(ref.note())))).findFirst();
+    }
+    // Publishing may reuse a single cited project excerpt, never the rest of the private
+    // answer, the prompt, a personal version or a GitLab response scoped to its author.
+    Document sharedExcerpt(String project,String account,String chat,String citation) {
+        var turn=saved(project,chat,account);
+        if(!"complete".equals(runs.progress(chat).status())) throw new ResponseStatusException(CONFLICT);
+        var scope=turn.result.scope();
+        var ref=turn.result.answer().citations().stream()
+            .filter(r->r.kind()==SourceKind.SHARED && EvidenceSearch.digest(sync.encode(r)).equals(citation))
+            .filter(r->scope==null || !scope.strict() || scope.selected(r))
+            .findFirst().orElseThrow(()->new ResponseStatusException(FORBIDDEN));
+        return evidence.sources(project,account,turn.cutoff,ref).documents().stream()
+            .filter(d->ref.sameVersion(d.ref())).map(d->slice(d,ref)).findFirst()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+    }
+    record Position(int paragraph,int line) {}
+    record Evidence(Document document,List<Document> history,Position position) {}
+    private static Position position(String original,Reference ref) {
+        if(ref.start()==null || ref.end()==null) return null;
+        // Match the original manual paragraph separators. Offsets are UTF-16 indices
+        // in that immutable version, independent of search chunks or ranking.
+        var prefix=original.substring(0,ref.start());
+        int paragraph=1+(int)Pattern.compile("\\R\\s*\\R").matcher(prefix).results().count();
+        int line=1+(int)Pattern.compile("\\R").matcher(prefix).results().count();
+        return new Position(paragraph,line);
     }
     @GetMapping("/conversations/{key}/evidence/{index}")
     Evidence evidence(@PathVariable String id,@PathVariable String key,@PathVariable String index,@RequestParam(defaultValue="false") boolean expand,HttpServletRequest request) {
@@ -374,10 +721,14 @@ class ProjectQuestions {
             ref=refs.get(position);
         } else ref=refs.stream().filter(r->EvidenceSearch.digest(sync.encode(r)).equals(index))
             .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
-        var docs=evidence.sources(id,account,saved.cutoff,ref).documents();
+        var scope=saved.result.scope();
+        boolean strict=scope!=null && scope.strict();
+        if(strict && !scope.selected(ref)) throw new ResponseStatusException(NOT_FOUND);
+        var docs=strict?evidence.questionSources(id,account,saved.cutoff,scope).documents():
+            evidence.sources(id,account,saved.cutoff,ref).documents();
         var doc=docs.stream().filter(d->ref.sameVersion(d.ref())).findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
-        var versions=expand && !ProjectEvidence.local(ref) && !ProjectEvidence.ticket(ref)?
+        var versions=expand && !strict && !ProjectEvidence.local(ref) && !ProjectEvidence.ticket(ref)?
             evidence.sources(id,account,Instant.now(),ref).documents():List.<Document>of();
-        return new Evidence(slice(doc,ref),versions);
+        return new Evidence(slice(doc,ref),versions,position(doc.text(),ref));
     }
 }

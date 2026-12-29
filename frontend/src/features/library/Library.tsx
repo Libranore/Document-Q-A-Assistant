@@ -88,7 +88,7 @@ function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps
               {version.status === 'FAILED' &&
                 <Button size="sm" disabled={busy} onClick={() => change(path + '/retry')}>重试 V{version.number}</Button>}
               {version.status === 'READY' && <>
-                <Reader {...scope} path={path + '/source'} version={version} />
+                <Reader {...scope} manual={manual.latestAvailableVersion?.number === version.number ? manual.id : undefined} path={path + '/source'} version={version} />
                 {joined.length > 0 && <ShareAction manual={manual.id} scope={scope} notify={notify} version={version} joined={joined} />}
                 {!version.archived && manual.manageableVersions.includes(version.number) &&
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => change(path + '/archive')}>归档 V{version.number}</Button>}
