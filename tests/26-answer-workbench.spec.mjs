@@ -109,7 +109,7 @@ test('分支冲突在所有表述中保留，版本差异可追至同一 GitLab 
   await post(page.request, root + '/questions', { question, asOf: '2026-03-12' })
   const result = await open(page, root, question)
   await expect(result).toContainText('冲突')
-  for (const mode of ['解释', '举例', '简化', '对比']) {
+  for (const mode of ['解释', '举例', '简化', '对比版本']) {
     await result.getByRole('button', { name: mode, exact: true }).click({ timeout: 5000 })
     await expect(result).toContainText('发布后生效')
     await expect(result).toContainText('无法确定替代关系')

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Button } from '@/ui/button'
 import type { Citation } from './Answer'
 
-const modes = ['解释', '举例', '简化', '对比'] as const
+const modes = ['解释', '举例', '简化', '对比版本'] as const
 type Mode = typeof modes[number]
 
 export function AnswerViews({ citations }: { citations: Citation[] }) {
@@ -42,7 +42,7 @@ export function AnswerViews({ citations }: { citations: Citation[] }) {
           ? '已找到整体批准，生效条件仍以原文为准。' : '已有原文，整体批准未核实。'}
           仅凭这些引用不能确认线上行为。</p>
       )}
-      {mode === '对比' && (
+      {mode === '对比版本' && (
         <div className="overflow-x-auto">
           <table aria-label="版本差异" className="w-full min-w-80 text-left">
             <caption className="pb-2 text-left text-muted">实际引用的片段对照 · {citations.length === 1
