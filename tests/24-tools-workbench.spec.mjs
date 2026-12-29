@@ -11,6 +11,23 @@ async function project(api) {
   return '/api/projects/' + (await post(api, '/api/projects', { name: '网关' })).id
 }
 
+test('严格选材要求接口路径和指定参数在同一处原文同时匹配', async ({ request: api }) => {
+  const root = await project(api)
+  const { id } = await post(api, root + '/documents', {
+    filename: '网关.md',
+    text: '/api/pay 参数 amount 表示金额。\n\n/api/refund 参数 refundId 表示退款编号。\n\n/api/pay 参数 refundId2 已废弃。'
+  })
+  const scope = { mode: 'strict', references: [{ document: id, version: 1 }] }
+  const ask = question => post(api, root + '/questions/selected', { scope, question })
+  const missing = await ask('/api/pay 参数 refundId 含义？')
+  expect(missing.answer).toContain('无法核实')
+  expect(missing.citations).toEqual([])
+  const match = await ask('/api/pay 参数 amount 含义？')
+  expect(match.citations).toHaveLength(1)
+  const source = await (await api.get(match.citations[0].href)).json()
+  expect(source.document.text).toBe('/api/pay 参数 amount 表示金额。')
+})
+
 test('严格选材允许接口路径和 API 版本，精确引用原文，拒绝相似前缀', async ({ request: api }) => {
   const root = await project(api)
   const { id } = await post(api, root + '/documents', {

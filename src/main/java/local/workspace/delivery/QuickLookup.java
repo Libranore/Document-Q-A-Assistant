@@ -32,6 +32,18 @@ final class QuickLookup {
         return ids.stream().filter(id->QUALIFIED.matcher(id).matches()).findFirst().orElse(null);
     }
 
+    // A path identifies the endpoint, not every field on it. Match named fields
+    // in that same passage before selecting a document's best hit.
+    static Set<String> targets(String question) {
+        String primary=target(question);
+        if(primary==null) return Set.of();
+        var required=new LinkedHashSet<String>();
+        required.add(primary);
+        var fields=FIELD.matcher(question);
+        while(fields.find()) required.add(fields.group(1));
+        return required;
+    }
+
     private static final Pattern NAME = Pattern.compile("参数名|参数叫|超时参数|接口路径|错误码|字段名|配置项");
     private static final Pattern ANALYSIS = Pattern.compile("批准|获批|审批|是否上线|部署状态|采纳|为什么|对比|差异|审阅");
 
