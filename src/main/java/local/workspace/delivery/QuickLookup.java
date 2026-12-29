@@ -32,6 +32,18 @@ final class QuickLookup {
         return ids.stream().filter(id->QUALIFIED.matcher(id).matches()).findFirst().orElse(null);
     }
 
+    // A path identifies the endpoint, not every field on it. Match named fields
+    // in that same passage before selecting a document's best hit.
+    static Set<String> targets(String question) {
+        String primary=target(question);
+        if(primary==null) return Set.of();
+        var required=new LinkedHashSet<String>();
+        required.add(primary);
+        var fields=FIELD.matcher(question);
+        while(fields.find()) required.add(fields.group(1));
+        return required;
+    }
+
     private static final Pattern NAME = Pattern.compile("参数名|参数叫|超时参数|接口路径|错误码|字段名|配置项");
     private static final Pattern ANALYSIS = Pattern.compile("批准|获批|审批|是否上线|部署状态|采纳|为什么|对比|差异|审阅");
 
@@ -62,6 +74,13 @@ final class QuickLookup {
     static Answer quote(List<EvidenceSearch.Hit> hits) {
         if (hits.isEmpty()) return new Answer("在当前可读范围内无法核实这个标识，请核对拼写和版本。", List.of());
         var passage = hits.get(0).document();
+        var different = hits.stream().map(EvidenceSearch.Hit::document)
+            .filter(doc -> !doc.text().equals(passage.text())).findFirst();
+        if (different.isPresent()) {
+            var other = different.get();
+            return new Answer("同一标识有不同说明，可能存在冲突，请核对适用范围。\n原文摘录：" + passage.text()
+                + "\n原文摘录：" + other.text(), List.of(passage.ref(), other.ref()));
+        }
         return new Answer("原文摘录：" + passage.text(), List.of(passage.ref()));
     }
 }
