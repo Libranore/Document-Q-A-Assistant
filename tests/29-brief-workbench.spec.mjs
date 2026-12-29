@@ -124,6 +124,7 @@ test('仅可见范围订阅，连续发布合并更新，周期检查不重复�
 if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外发同范围统计', async ({ playwright }, info) => {
   test.setTimeout(155000)
   const api = await playwright.request.newContext({ baseURL })
+  const owner = await playwright.request.newContext({ baseURL })
   const calls = []
   let release
   const hold = new Promise(resolve => { release = resolve })
@@ -149,8 +150,12 @@ if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17
   })
   try {
     await expect.poll(() => readFileSync(info.outputPath('broker.log'), 'utf8'), { timeout: 20000 }).toContain('RocketMQ ready')
-    await register(api)
-    const { id: project } = await post(api, '/api/projects', { name: '未授权外发名称' })
+    const member = await register(api)
+    await register(owner)
+    const { id: project } = await post(owner, '/api/projects', { name: '未授权外发名称' })
+    const path = '/api/projects/' + project
+    await post(owner, path + '/members', { account: member })
+    await post(api, path + '/accept', {})
     await post(api, '/api/projects', { name: '另一项目' })
     const refresh = data => post(api, briefs + '/refresh', data)
     const status = async job => (await api.get(briefs + '/' + job.jobId)).json()
@@ -186,8 +191,28 @@ if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17
     expect(await refresh({ ...changed, visible: true })).toMatchObject({ jobId: failed.jobId, state: 'uncertain' })
     expect(await scope(api, project)).toEqual(changed)
     expect(calls).toHaveLength(5)
+
+    const report = async group => {
+      const result = await api.get('/api/workbench/usage?group=' + group)
+      expect(result.status()).toBe(200)
+      return result.json()
+    }
+    // A cached hit and an uncertain job must use the same permission as a completed job.
+    await expect.poll(async () => (await report('task')).totals).toMatchObject({ calls: 5, cacheHits: 1, unconfirmed: 0 })
+    const before = await report('task')
+    const restricted = [f17, f18, follow, failed].map(job => job.jobId)
+    expect(before.groups.map(g => g.key)).toEqual(expect.arrayContaining([...restricted, me.jobId]))
+    expect((await owner.delete(path + '/members/' + member)).ok()).toBe(true)
+    expect((await api.get(briefs + '/' + f18.jobId)).status()).toBe(404)
+    for (const group of ['project', 'task', 'conversation']) {
+      const result = await report(group)
+      expect(result.totals).toEqual(before.totals)
+      for (const id of [...restricted, project, '未授权外发名称']) expect(JSON.stringify(result)).not.toContain(id)
+      if (group === 'task') expect(result.groups.map(g => g.key)).toContain(me.jobId)
+    }
   } finally {
     release()
+    await owner.dispose()
     await stop(app)
     await stop(queue)
     await stop(redis)
