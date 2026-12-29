@@ -5,9 +5,9 @@ const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
 let account, generation, migrating=false, owner=false;
 const projectAccess=new AbortController();
-async function api(url, method='GET', data, headers={}) {
+async function api(url, method='GET', data, headers={}, signal=projectAccess.signal) {
   if(generation) headers={...headers,'X-Session-Generation':generation};
-  const response = await fetch(url,{method, signal:projectAccess.signal, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
+  const response = await fetch(url,{method, signal, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
   if(response.status===409 && generation) {
     const current=await fetch('/api/account-session',{cache:'no-store'});
@@ -65,9 +65,24 @@ async function members() {
     return li;
   }));
 }
+let listRequest=0, listApplied=0, listSnapshot;
 async function home() {
-  $('home').hidden=false;
-  const projects=await api('/api/projects');
+  const request=++listRequest;
+  let projects;
+  try {
+    projects=await api('/api/projects','GET',undefined,{},AbortSignal.timeout(6000));
+  } catch(error) {
+    if(request<=listApplied) return;
+    listApplied=request;
+    listSnapshot=undefined;
+    $('list').replaceChildren();
+    throw error;
+  }
+  if(request<=listApplied) return;
+  listApplied=request;
+  // Include membershipRevision even when a reinvitation has the same name.
+  if(JSON.stringify(projects)===JSON.stringify(listSnapshot)) return;
+  listSnapshot=projects;
   $('list').replaceChildren(...projects.map(p=>{
     const li=node('li',p.name+' ');
     li.append(p.accepted?button('进入项目',()=>go(p.id)):button('接受邀请',async()=>{
@@ -77,10 +92,17 @@ async function home() {
         if(error.status===409) await home();
         throw error;
       }
-      go(p.id);
+      if(listSnapshot?.some(row=>row.id===p.id && row.membershipRevision===p.membershipRevision)) go(p.id);
     }));
     return li;
   }));
+}
+function watchList() {
+  $('home').hidden=false;
+  const refresh=()=>home().catch(fail);
+  setInterval(refresh,3000);
+  document.addEventListener('visibilitychange',refresh);
+  refresh();
 }
 function showChat(chat) {
   const article=node('article','');
@@ -176,7 +198,7 @@ async function start() {
     await connection();
     return;
   }
-  if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
+  if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} watchList(); return; }
   const project=await api(path);
   watchMembership(project.membershipRevision);
   if(params.has('evidence')) {

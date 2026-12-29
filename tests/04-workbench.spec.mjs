@@ -199,3 +199,50 @@ test('旧项目页的撤回和接受只对所见邀请生效', async ({ page, re
     await expect(tab).toHaveURL(new RegExp('project='+id));
   } finally { await guest.close(); }
 });
+
+test('跨设备移除后列表清除旧标题和入口，迟到列表不能覆盖新邀请', async ({ page, request }) => {
+  await register(request);
+  const { account } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '跨设备资料库' } })).json();
+  const path = projects + '/' + id;
+  const invite = async () => expect((await request.post(path + '/members', { data: { account } })).ok()).toBe(true);
+  await invite();
+  expect((await page.request.post(path + '/accept', { data: {} })).ok()).toBe(true);
+  await page.goto('/projects.html');
+  const list = page.locator('#list');
+  await expect(list).toContainText('跨设备资料库');
+  await expect(button(page, '进入项目')).toBeVisible();
+
+  let release, ready;
+  const held = new Promise(resolve => { release = resolve });
+  const loaded = new Promise(resolve => { ready = resolve });
+  await page.route('**/api/projects', async route => {
+    const response = await route.fetch();
+    ready(response.status());
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await refresh();
+    expect(await loaded).toBe(200);
+    expect((await request.delete(path + '/members/' + account)).ok()).toBe(true);
+    expect((await page.request.get(path + '/documents')).status()).toBe(404);
+    await expect(list).toBeEmpty({ timeout: 10000 });
+    await expect(button(page, '进入项目')).toHaveCount(0);
+    expect((await request.patch(path, { data: { expectedName: '跨设备资料库', name: '重邀资料库' } })).ok()).toBe(true);
+    await invite();
+    await refresh();
+    await expect(button(page, '接受邀请')).toBeVisible();
+    const delayed = page.waitForResponse(async response => response.url().endsWith(projects)
+      && (await response.text()).includes('跨设备资料库'));
+    release();
+    await delayed;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(list).not.toContainText('跨设备资料库');
+    await expect(list).toContainText('重邀资料库');
+    await expect(button(page, '进入项目')).toHaveCount(0);
+    await button(page, '接受邀请').click();
+    await expect(page.locator('#title')).toHaveText('重邀资料库');
+  } finally { release() }
+});
