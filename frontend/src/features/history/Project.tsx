@@ -1,3 +1,4 @@
+import { Answer, AnswerReport, type Citation, type Report, type Source as ReportSource } from './Answer'
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
 import { Materials, type Selection } from './Materials'
 import { Organization } from './Organization'
@@ -15,9 +16,9 @@ type Props = { identity: Identity; project: Project; assistant?: ProjectAssistan
 type Entry = { id: string; question: string }
 type Chat = Entry & {
   scope: string; depth?: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
-  citations?: { repository?: string; href: string; path: string; sha: string; label: string; quote: string }[]
+  citations?: Citation[]
   run?: { status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
-  deliverySources?: { url: string; quote: string; digest: string }[]
+  deliverySources?: ReportSource[]; reports?: Report[]
 }
 type Listing = { repositories: { id: number; path: string }[]; partial: boolean }
 type Result = { id: string | null; candidates?: { repositoryId: number }[] }
@@ -366,7 +367,7 @@ function Workspace(props: Props) {
           <article aria-label="当前会话" aria-live="polite" className="space-y-3 rounded-xl border p-4">
             <h2 className="font-semibold">{current.question}</h2>
             <p className="text-sm text-muted">本轮范围 · <span>{current.scope}</span></p>
-            <p className="whitespace-pre-wrap leading-7">{current.answer}</p>
+            <Answer key={current.id} text={current.answer} citations={busy ? undefined : current.citations} />
             {run && run.status !== 'complete' && (
               <div role="status" className="space-y-2 rounded-lg bg-sidebar p-3 text-sm">
                 <strong>{run.status === 'stopped' ? '已停止' : run.status === 'paused' ? '已暂停' : run.status === 'waiting' ? '等待处理' : '正在查证'}</strong>
@@ -382,16 +383,22 @@ function Workspace(props: Props) {
                 {run.status === 'paused' && <Button disabled={sending} onClick={resume}>继续</Button>}
               </div>
             )}
-            {current.citations?.map(citation => (
-              <EvidenceLink key={citation.href} {...props} chat={current} citation={citation} />
-            ))}
-            {current.deliverySources?.map(source => (
-              <p key={source.digest}>
-                {/^https?:\/\//i.test(source.url)
-                  ? <a className="text-link underline" target="_blank" rel="noreferrer" href={source.url}>{source.quote}</a>
-                  : source.quote}
-              </p>
-            ))}
+            {!!current.citations?.length && (
+              <details open className="text-sm [overflow-wrap:anywhere]">
+                <summary className="cursor-pointer font-semibold">实际引用 · {current.citations.length}</summary>
+                <ol aria-label="证据清单" className="mt-1 divide-y">
+                  {current.citations.map(citation => (
+                    <li key={citation.href} className="py-1">
+                      <EvidenceLink {...props} chat={current} citation={citation} />
+                      <p className="px-3 pb-1 text-muted">{citation.quote}{citation.quote?.length === 160 && '…'}</p>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
+            {(!!current.deliverySources?.length || !!current.reports?.length) && (
+              <AnswerReport reports={current.reports} sources={current.deliverySources ?? []} />
+            )}
             {current.previousId && <Button variant="link" disabled={sending || !!queued}
               onClick={() => open(current.previousId)}>查看上一轮</Button>}
           </article>
@@ -475,25 +482,41 @@ function Workspace(props: Props) {
 }
 
 type Document = {
-  ref: { path: string; sha: string; repository: string; mr: number; kind: string }
+  ref: { path: string; sha: string; repository: string; mr: number; kind: string; repositoryId?: number
+    sourceNumber?: number; start?: number; end?: number; at?: string }
+  fileUrl?: string
   heading?: string; text: string
   reviews: { actor: string; at: string; action: string; rules: string }[]
 }
-type Evidence = { document: Document; history: Document[] }
+type Position = { paragraph: number; line: number }
+type Evidence = { document: Document; history: Document[]; position?: Position }
 const reviews: Record<string, string> = {
   approved: '整体获批', unapproved: '整体批准已撤回', approval: '个人批准', unapproval: '个人撤回',
   suggestion: '待审修改建议', adoption: '采纳理由', discussion: '讨论意见', hold: '暂缓通知',
   resume: '恢复通知', rules_met: '审批规则已满足', rules_pending: '审批规则尚未满足',
 }
 
-function Source({ document: { ref, text, heading, reviews: events } }: { document: Document }) {
+function Source({ document: { ref, text, fileUrl, heading, reviews: events }, position }: { document: Document; position?: Position }) {
+  const remote = ref.kind === 'MERGE_REQUEST' || ref.kind === 'ISSUE'
+  const line = ref.kind === 'MERGE_REQUEST' && position ? '#L' + position.line : ''
   return (
     <article className="mt-4 space-y-2 rounded-xl border p-4">
       <h3 className="font-semibold">{ref.path}</h3>
       <p className="text-sm text-muted">
         {ref.kind === 'PERSONAL' ? '个人资料' : ref.kind === 'SHARED' ? '项目共享' : ref.repository}
+        {ref.repositoryId && ' · 仓库 ID ' + ref.repositoryId}
+        {ref.kind === 'ISSUE' && ' · Issue #' + ref.sourceNumber}
         {ref.mr > 0 && ' · MR !' + ref.mr} · {ref.sha}
       </p>
+      {ref.at && <p className="text-sm text-muted">版本时点 · {ref.at}</p>}
+      {position && <p className="text-sm">
+        第 {position.paragraph} 段 · 第 {position.line} 行 · 原文偏移 [{ref.start}, {ref.end})（UTF-16）
+      </p>}
+      {remote && fileUrl && /^https?:\/\//i.test(fileUrl) && (
+        <a href={fileUrl + line} className="text-link underline" target="_blank" rel="noreferrer">
+          在 GitLab 打开{line ? '该提交原文' : '来源'}
+        </a>
+      )}
       {heading && <p>{heading}</p>}
       <blockquote className="whitespace-pre-wrap leading-7">{text}</blockquote>
       {events.map((event, i) => (
@@ -533,12 +556,13 @@ function ReadSource(props: Props & { path: string }) {
   if (!source.data) return <p role="status">正在核对原文…</p>
   return (
     <>
-      <Source document={source.data.document} />
+      <Source document={source.data.document} position={source.data.position} />
       {source.data.document.ref.kind === 'MERGE_REQUEST' && (
         <Button className="mt-4" variant="outline" onClick={() => expand(!expanded)}>
           {expanded ? '收起审批历史' : '展开审批历史'}
         </Button>
       )}
+      {expanded && <h3 className="mt-3 font-semibold">当前可读的审批历史 · 不计入当时回答</h3>}
       {expanded && source.data.history.map((doc, i) => <Source key={i} document={doc} />)}
     </>
   )

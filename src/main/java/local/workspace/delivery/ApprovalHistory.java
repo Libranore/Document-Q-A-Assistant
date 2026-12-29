@@ -157,7 +157,14 @@ class ApprovalHistory {
     }
     Answer investigate(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff,
                        ProjectEvidence.Scope scope,String depth) {
-        var base=answer(question,plan,hits,cutoff);
+        return investigate(question,plan,hits,cutoff,scope,depth,new HashMap<>());
+    }
+    // Collect decision facts only while rechecking readable passages. A search score,
+    // a personal review or a file name cannot establish approval of a requirement.
+    record Decision(Instant approvedAt,String approvedSha,String relation) {}
+    Answer investigate(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff,
+                       ProjectEvidence.Scope scope,String depth,Map<Reference,Decision> decisions) {
+        var base=answer(question,plan,hits,cutoff,decisions);
         if(!"deep".equals(depth) || hits.isEmpty()) return base;
         // Keep the primary decision and its references. Compare only passages already
         // ranked inside the effective scope; pin each version for later reauthorization.
@@ -189,23 +196,27 @@ class ApprovalHistory {
     }
 
     Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
+        return answer(question,plan,hits,cutoff,new HashMap<>());
+    }
+    private Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff,
+                          Map<Reference,Decision> decisions) {
         if(QuickLookup.quick(question)) return QuickLookup.quote(hits);
         var groups=new LinkedHashMap<String,List<EvidenceSearch.Hit>>();
         for(var hit:hits) {
             var ref=hit.document().ref();
             groups.computeIfAbsent(ProjectEvidence.local(ref)?"本地资料":ref.repository(),k->new ArrayList<>()).add(hit);
         }
-        if(groups.size()<2) return sourceAnswer(question,plan,hits,cutoff);
+        if(groups.size()<2) return sourceAnswer(question,plan,hits,cutoff,decisions);
         var lines=new ArrayList<String>();
         var citations=new ArrayList<Reference>();
         groups.forEach((name,group)->{
-            var result=sourceAnswer(question,plan,group,cutoff);
+            var result=sourceAnswer(question,plan,group,cutoff,decisions);
             lines.add(name+" · "+result.text);
             citations.addAll(result.citations);
         });
         return new Answer(String.join("\n",lines),citations);
     }
-    private Answer sourceAnswer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
+    private Answer sourceAnswer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff,Map<Reference,Decision> decisions) {
         String scope=plan.scope().isBlank()?EvidenceSearch.environment(question):plan.scope();
         if(hits.isEmpty()) return new Answer(scope.isBlank()?"目前没有可核实的项目依据。":"在当前可读资料中无法确认"+scope+"的获批要求。",List.of());
         boolean code=plan.intent().equals("code");
@@ -254,6 +265,7 @@ class ApprovalHistory {
             parts.add(doc.text+" — "+summary);
             if(state!=null && approved(state)) {
                 approvedDocs.add(doc);
+                decisions.put(doc.ref,new Decision(state.at(),state.sha(),""));
                 var hit=eligible.stream().filter(h->h.document().ref.equals(doc.ref)).findFirst().orElseThrow();
                 var firstApproval=events.stream().filter(ApprovalHistory::approved).findFirst().orElse(state);
                 for(var condition:hit.conditions()) {
@@ -294,6 +306,11 @@ class ApprovalHistory {
             else if(approvedDocs.size()>1 && approvedDocs.stream().map(Document::text).distinct().count()>1) {
                 boolean replaces=latestStatus!=null && approved(latestStatus) && approvedDocs.stream()
                     .filter(d->!latest.ref.equals(d.ref)).allMatch(d->supersedes(latest,d));
+                for(var approved:approvedDocs) {
+                    var decision=decisions.get(approved.ref);
+                    decisions.put(approved.ref,new Decision(decision.approvedAt,decision.approvedSha,
+                        !replaces?"conflict":approved==latest?"replaces":"previous"));
+                }
                 if(replaces) parts.add("获批修订按原文所列时间与条件替代旧决定："+latest.text);
                 else {
                     parts.add("获批决定存在差异，无法确定替代关系或当前规则。");
