@@ -149,9 +149,12 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
   useEffect(() => {
     // Refresh the displayed facts first. A changed revision also unmounts both previous AI outputs.
     if (permitted || !summary.isSuccess || !access.data?.factsRevision || access.isError || section) return
+    // On a visibility change keep old content hidden until the viewer refreshes.
+    // Automatic updates may only replace facts inside the same authorized scope.
+    if (summary.data.accessRevision !== access.data.accessRevision) return
     setBriefCursor(undefined)
     reload(n => n + 1)
-  }, [permitted, summary.isSuccess, access.data, access.isError, section])
+  }, [permitted, summary.isSuccess, summary.data, access.data, access.isError, section])
   const data = permitted && summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items))
     ? summary.data : undefined
   const receipt = !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
