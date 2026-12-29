@@ -15,7 +15,7 @@ async function project(api) {
 test('业务关联只用当前选定仓库和时点，同号 MR 不合并，解除关联后不命中', async ({ request }) => {
   const root = await project(request)
   // Dedicated fixture identity. The repository management suite revokes its own account.
-  await post(request, '/api/gitlab/token', { token: 'pat-938' })
+  await post(request, '/api/gitlab/token', { token: 'pat-924' })
   await post(request, root + '/repositories', { repositoryIds: [21, 31] })
   await post(request, root + '/sync')
   async function find(extra) {
