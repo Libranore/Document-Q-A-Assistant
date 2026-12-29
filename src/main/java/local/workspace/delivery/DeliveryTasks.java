@@ -309,20 +309,30 @@ class DeliveryTasks {
                 sources.addAll(s.release);
                 var version=releaseVersion(reader,task.target.mr(),s.sha,s.environment,ref.deployments,sources);
                 lines.add(version.deploymentTimes.isEmpty()?"实际部署待确认":"已上线");
-                reports.add(new ReleaseReport(s.revision,s.at,s.environment,List.of(version),s.items.stream().map(ReleaseCheck::new).toList()));
+                var checks=new ArrayList<ReleaseCheck>();
                 for(var item:s.items) {
-                    lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
+                    boolean conflict=false;
                     sources.addAll(item.evidence);
                     for(var job:ref.jobs) {
                         if(!job.scenario().equals(item.scenario) || !reader.allows(job.source())) continue;
                         boolean conflicting=item.test.equals("通过") && job.outcome().equals("fail")
                             || item.test.equals("失败") && job.outcome().equals("pass");
                         if(conflicting && item.evidence.stream().noneMatch(e->e.digest().equals(job.key()))) {
-                            lines.add(item.scenario+" · 新增测试与报告结果矛盾，请重新核对。");
+                            conflict=true;
                             sources.add(reader.citation(job.source()));
                         }
                     }
+                    // Derive both views from the same readable evidence. The stored
+                    // report remains the historical result at its original revision.
+                    var check=conflict
+                        ?new ReleaseCheck(item.scenario,item.approval,item.implementation,"结果矛盾",
+                            item.approval.equals("已获批")?"查明差异并复测":item.approval+"，查明差异并复测")
+                        :new ReleaseCheck(item);
+                    checks.add(check);
+                    lines.add(check.scenario+" · "+check.implementation+" · "+check.test+" "+check.todo);
+                    if(conflict) lines.add(item.scenario+" · 新增测试与报告结果矛盾。历史报告 V"+s.revision+" · "+s.at+" · "+item.test+"。");
                 }
+                reports.add(new ReleaseReport(s.revision,s.at,s.environment,List.of(version),checks));
             }
         });
         return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources),reports);
