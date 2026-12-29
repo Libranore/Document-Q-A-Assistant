@@ -1,6 +1,7 @@
 import { Answer, AnswerReport, type Citation, type Report, type Source as ReportSource } from './Answer'
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
 import { Materials, type Selection } from './Materials'
+import { Knowledge } from './Knowledge'
 import { Organization } from './Organization'
 import { HistoryPicker, Privacy, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
@@ -346,6 +347,9 @@ function Workspace(props: Props) {
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
         {chat.isError && <p role="alert">暂时无法读取该会话，请核对所选资料、版本及权限。
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}
+        {current && !busy && current.question !== '所选资料不可读' && !!current.citations?.length &&
+          <Knowledge key={JSON.stringify([current.id, current.citations.map(c => c.href)])}
+            id={current.id} citations={current.citations} request={(path, signal, data) => request(props, path, signal, data)} />}
         {current && <Privacy key={'privacy-' + current.id} id={current.id} identity={identity} project={project.id}
           summary={current.question === '所选资料不可读' ? undefined : summarize(current)}
           earlier={selection || !current.previousId ? undefined : async signal => {

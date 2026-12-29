@@ -19,7 +19,9 @@ class ProjectLibrary {
     record Upload(String filename,String text,String folder) {}
     record Share(UUID manual,int version,String folder) {}
     record Published(int number,String filename) {}
-    record Entry(String id,String filename,String folder,int version,boolean sharedPersonal) {}
+    record Entry(String id,String filename,String folder,int version,boolean sharedPersonal,
+                 @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+                 boolean knowledge) {}
     final DeliveryDatabase data;
     private final PrivateProjects projects;
     private final Manuals personal;
@@ -55,11 +57,12 @@ class ProjectLibrary {
     List<Entry> list(@PathVariable String id,HttpServletRequest request) {
         member(id,request);
         return data.db.query("""
-            select d.id,v.filename,d.folder,v.number,d.personal_id from delivery_document d
+            select d.id,v.filename,d.folder,v.number,d.personal_id,
+                   exists(select 1 from knowledge_publication k where k.document=d.id) from delivery_document d
             join delivery_document_version v on v.document=d.id where d.project=?
               and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and not w.withdrawn)
             order by d.folder,v.filename,d.id
-            """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null),id);
+            """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null,r.getBoolean(6)),id);
     }
     // A shared manual can have gaps. Never infer other versions from its highest number.
     @GetMapping("/documents/{doc}/versions")
@@ -90,13 +93,37 @@ class ProjectLibrary {
             if(key==null) {
                 key=UUID.randomUUID().toString();
                 data.db.update("insert into delivery_document(id,project,filename,folder) values(?,?,?,?)",key,id,input.filename,folder(id,input.folder));
-            } else if(data.db.queryForList("select id from delivery_document where project=? and id=? and personal_id is null for update",String.class,id,key).isEmpty())
+            } else if(data.db.queryForList("""
+                select id from delivery_document where project=? and id=? and personal_id is null
+                and not exists(select 1 from knowledge_publication k where k.document=delivery_document.id) for update
+                """,String.class,id,key).isEmpty())
                 throw new ResponseStatusException(NOT_FOUND);
             int number=data.db.queryForObject("select coalesce(max(number),0)+1 from delivery_document_version where document=? and not withdrawn",Integer.class,key);
             if(doc!=null && number==1) throw new ResponseStatusException(NOT_FOUND);
             return publish(key,input.filename,number,input.text,id);
         });
     }
+    // Called only after checking the contributor and audience under the project lock.
+    Entry publishKnowledge(String project,String source,int version,String fingerprint,String body) {
+        var prior=data.db.query("""
+            select d.id,d.filename,d.folder,v.withdrawn from knowledge_publication k
+            join delivery_document d on d.id=k.document
+            join delivery_document_version v on v.document=d.id and v.number=1
+            where d.project=? and k.fingerprint=?
+            """,(r,i)->{
+                if(r.getBoolean(4)) throw new ResponseStatusException(CONFLICT);
+                return new Entry(r.getString(1),r.getString(2),r.getString(3),1,false,true);
+            },project,fingerprint);
+        if(!prior.isEmpty()) return prior.get(0);
+        String key=UUID.randomUUID().toString();
+        String filename="团队知识-"+key.substring(0,8)+".md";
+        data.db.update("insert into delivery_document(id,project,filename) values(?,?,?)",key,project,filename);
+        data.db.update("""
+            insert into knowledge_publication(document,fingerprint,source_document,source_version) values(?,?,?,?)
+            """,key,fingerprint,source,version);
+        return publish(key,filename,1,body,project);
+    }
+
     private Entry publish(String key,String filename,int number,String body,String project) {
         // Avoid rounding a just-published version past a question asked in the same clock tick.
         var published=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
@@ -104,8 +131,8 @@ class ProjectLibrary {
             java.sql.Timestamp.from(published));
         keywords.changed(project,key,number);
         briefs.changed(project);
-        return data.db.queryForObject("select folder,personal_id from delivery_document where project=? and id=?",
-            (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null),project,key);
+        return data.db.queryForObject("select folder,personal_id,exists(select 1 from knowledge_publication k where k.document=delivery_document.id) from delivery_document where project=? and id=?",
+            (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null,r.getBoolean(3)),project,key);
     }
     @PostMapping("/shares")
     Entry share(@PathVariable String id,@RequestBody Share input,HttpServletRequest request) {
@@ -129,7 +156,7 @@ class ProjectLibrary {
                 keywords.changed(id,key,input.version);
                 briefs.changed(id);
             }
-            if(!existing.isEmpty()) return new Entry(key,version.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true);
+            if(!existing.isEmpty()) return new Entry(key,version.filename(),data.db.queryForObject("select folder from delivery_document where id=?",String.class,key),input.version,true,false);
             return publish(key,version.filename(),input.version,body,id);
         });
     }
@@ -152,6 +179,7 @@ class ProjectLibrary {
                 @RequestHeader("X-Confirm-Version") int expected,HttpServletRequest request) {
         var account=Accounts.current(request);
         data.tx.executeWithoutResult(tx->{
+            data.db.queryForList("select id from delivery_project where id=? for update",String.class,id);
             projects.owner(id,account);
             if(data.db.queryForList("""
                 select id from delivery_document where project=? and id=? and personal_id is null for update
@@ -184,10 +212,24 @@ class ProjectLibrary {
     }
 
     private void withdrawVersion(String project,String doc,int number) {
-        if(data.db.update("""
-            update delivery_document_version set withdrawn=true where document=? and number=? and not withdrawn
-            """,doc,number)!=1) throw new ResponseStatusException(NOT_FOUND);
-        keywords.changed(project,doc,number);
+        // Knowledge only ever cites this project's shared versions. All readers recheck
+        // membership and withdrawn. Invalidate the full chain in the source transaction,
+        // including retrieval, search indexes and brief caches. Re-sharing does not revive it.
+        record Version(String id,int number) {}
+        var queue=new ArrayDeque<Version>();
+        queue.add(new Version(doc,number));
+        while(!queue.isEmpty()) {
+            var version=queue.remove();
+            if(data.db.update("""
+                update delivery_document_version set withdrawn=true where document=? and number=? and not withdrawn
+                """,version.id,version.number)!=1) throw new ResponseStatusException(NOT_FOUND);
+            keywords.changed(project,version.id,version.number);
+            queue.addAll(data.db.query("""
+                select k.document from knowledge_publication k
+                join delivery_document_version v on v.document=k.document and v.number=1
+                where k.source_document=? and k.source_version=? and not v.withdrawn
+                """,(r,i)->new Version(r.getString(1),1),version.id,version.number));
+        }
         briefs.changed(project);
     }
 

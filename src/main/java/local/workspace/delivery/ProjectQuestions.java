@@ -684,6 +684,20 @@ class ProjectQuestions {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();
         return docs.stream().filter(d->ref.sameVersion(d.ref()) && (ref.note()==null || d.reviews().stream().anyMatch(r->r.note().equals(ref.note())))).findFirst();
     }
+    // Publishing may reuse a single cited project excerpt, never the rest of the private
+    // answer, the prompt, a personal version or a GitLab response scoped to its author.
+    Document sharedExcerpt(String project,String account,String chat,String citation) {
+        var turn=saved(project,chat,account);
+        if(!"complete".equals(runs.progress(chat).status())) throw new ResponseStatusException(CONFLICT);
+        var scope=turn.result.scope();
+        var ref=turn.result.answer().citations().stream()
+            .filter(r->r.kind()==SourceKind.SHARED && EvidenceSearch.digest(sync.encode(r)).equals(citation))
+            .filter(r->scope==null || !scope.strict() || scope.selected(r))
+            .findFirst().orElseThrow(()->new ResponseStatusException(FORBIDDEN));
+        return evidence.sources(project,account,turn.cutoff,ref).documents().stream()
+            .filter(d->ref.sameVersion(d.ref())).map(d->slice(d,ref)).findFirst()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+    }
     record Position(int paragraph,int line) {}
     record Evidence(Document document,List<Document> history,Position position) {}
     private static Position position(String original,Reference ref) {
