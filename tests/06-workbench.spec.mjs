@@ -91,18 +91,25 @@ test('版本查询首次验权后移除或重邀成员，旧响应不返回新�
     for(const [step,version] of [['removed',3],['rejoined',4]]) {
       const filename='移除后发布'+version+'.md';
       await upload(owner,manual,filename,'合成资料');
-      const pending=reader.get(url,{headers:{'X-Test-Barrier':step}});
+      const reads=[['versions',url],['documents',root+'/documents'],['body',url+'/'+version]];
+      const pending=reads.map(([key,path])=>reader.get(path,{headers:{'X-Test-Barrier':step+'-'+key}}));
       try {
-        await expect.poll(()=>existsSync(info.outputPath(step+'.ready'))).toBe(true);
+        await expect.poll(()=>reads.every(([key])=>existsSync(info.outputPath(step+'-'+key+'.ready')))).toBe(true);
         expect((await owner.delete(root+'/members/'+account)).ok()).toBe(true);
         await publish(version);
         if(step==='rejoined') await join();
-      } finally {writeFileSync(info.outputPath(step+'.release'),'')}
-      const response=await pending;
-      expect.soft(response.status()).toBe(step==='removed'?404:409);
-      expect.soft(await response.text()).not.toMatch(/"number"|"filename"|移除后发布/);
+      } finally {
+        for(const [key] of reads) writeFileSync(info.outputPath(step+'-'+key+'.release'),'');
+      }
+      for(const [index,response] of (await Promise.all(pending)).entries()) {
+        const label=step+' '+reads[index][0];
+        expect.soft(response.status(),label).toBe(step==='removed'?404:409);
+        expect.soft(await response.text(),label).not.toMatch(/"number"|"version"|"filename"|"text"|移除后发布|合成资料/);
+      }
       if(step==='removed') await join();
       for(const api of [owner,reader]) {
+        expect(await (await api.get(root+'/documents')).json()).toMatchObject([{version,filename}]);
+        expect((await (await api.get(url+'/'+version)).json()).text).toBe('合成资料');
         const rows=await (await api.get(url)).json();
         expect(rows[0]).toEqual({number:version,filename});
         expect(rows.map(row=>row.number)).toEqual(version===3?[3,1]:[4,3,1]);

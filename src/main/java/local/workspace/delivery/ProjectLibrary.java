@@ -47,33 +47,44 @@ class ProjectLibrary {
             throw new ResponseStatusException(NOT_FOUND);
         return folder;
     }
+    private record Access(String account,Object login,String revision) {}
+    private Access access(String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        Object login=request.getSession(false).getAttribute("generation");
+        return new Access(account,login,projects.require(id,account).membershipRevision());
+    }
+    private void recheck(String id,HttpServletRequest request,Access expected) {
+        if(!expected.equals(access(id,request))) throw new ResponseStatusException(CONFLICT);
+    }
+    // A newly accepted invitation must not authorize a read begun under the old membership.
+    private static final String SAME_MEMBERSHIP="""
+        and exists (select 1 from delivery_member m
+            left join delivery_membership_revision r on r.project=m.project and r.account=m.account
+            where m.project=d.project and m.account=? and m.accepted=true and coalesce(r.revision,'initial')=?)
+        """;
     @GetMapping("/documents")
     List<Entry> list(@PathVariable String id,HttpServletRequest request) {
-        member(id,request);
-        return data.db.query("""
+        var access=access(id,request);
+        var rows=data.db.query("""
             select d.id,v.filename,d.folder,v.number,d.personal_id from delivery_document d
             join delivery_document_version v on v.document=d.id where d.project=?
               and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id)
-            order by d.folder,v.filename,d.id
-            """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null),id);
+            """+SAME_MEMBERSHIP+" order by d.folder,v.filename,d.id",
+            (r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null),
+            id,access.account(),access.revision());
+        recheck(id,request,access);
+        return rows;
     }
     // A shared manual can have gaps. Never infer other versions from its highest number.
     @GetMapping("/documents/{doc}/versions")
     List<Published> versions(@PathVariable String id,@PathVariable String doc,HttpServletRequest request) {
-        String account=Accounts.current(request);
-        Object login=request.getSession(false).getAttribute("generation");
-        String revision=projects.require(id,account).membershipRevision();
+        var access=access(id,request);
         var rows=data.db.query("""
             select v.number,v.filename from delivery_document_version v
-            join delivery_document d on d.id=v.document
-            join delivery_member m on m.project=d.project and m.account=? and m.accepted=true
-            left join delivery_membership_revision r on r.project=m.project and r.account=m.account
-            where d.project=? and d.id=? and coalesce(r.revision,'initial')=?
-            order by v.number desc
-            """,(r,i)->new Published(r.getInt(1),r.getString(2)),account,id,doc,revision);
-        if(!account.equals(Accounts.current(request)) || !Objects.equals(login,request.getSession(false).getAttribute("generation"))
-            || !revision.equals(projects.require(id,account).membershipRevision()))
-            throw new ResponseStatusException(CONFLICT);
+            join delivery_document d on d.id=v.document where d.project=? and d.id=?
+            """+SAME_MEMBERSHIP+" order by v.number desc",
+            (r,i)->new Published(r.getInt(1),r.getString(2)),id,doc,access.account(),access.revision());
+        recheck(id,request,access);
         if(rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
         return rows;
     }
@@ -125,11 +136,19 @@ class ProjectLibrary {
         });
     }
     List<Document> readable(String project,Instant at,Reference pinned) {
+        return readable(project,at,pinned,null);
+    }
+    private List<Document> readable(String project,Instant at,Reference pinned,Access access) {
         String query="""
             select d.id,v.filename,v.number,v.body,v.published from delivery_document d
             join delivery_document_version v on v.document=d.id where d.project=? and v.published<=?
             """;
         var args=new ArrayList<Object>(List.of(project,java.sql.Timestamp.from(at)));
+        if(access!=null) {
+            query+=SAME_MEMBERSHIP;
+            args.add(access.account());
+            args.add(access.revision());
+        }
         if(pinned!=null) {query+=" and d.id=? and v.number=?";args.add(pinned.blob());args.add(pinned.sourceNumber());}
         else {query+=" and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and w.published<=?)";args.add(java.sql.Timestamp.from(at));}
         return data.db.query(query,(r,i)->{
@@ -154,8 +173,10 @@ class ProjectLibrary {
     }
     @GetMapping("/documents/{doc}/versions/{number}")
     Document version(@PathVariable String id,@PathVariable String doc,@PathVariable int number,HttpServletRequest request) {
-        member(id,request);
-        return readable(id,Instant.now(),Reference.manual(SourceKind.SHARED,doc,number,"",null)).stream().findFirst()
+        var access=access(id,request);
+        var rows=readable(id,Instant.now(),Reference.manual(SourceKind.SHARED,doc,number,"",null),access);
+        recheck(id,request,access);
+        return rows.stream().findFirst()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
 }

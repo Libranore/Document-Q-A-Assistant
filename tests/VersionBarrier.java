@@ -19,9 +19,9 @@ public class VersionBarrier implements BeanPostProcessor {
             if(!method.getName().equals("require")) return;
             if(!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes context)) return;
             var request=context.getRequest();
-            if(!request.getRequestURI().endsWith("/versions") || request.getAttribute("paused")!=null) return;
+            if(!"GET".equals(request.getMethod()) || request.getAttribute("paused")!=null) return;
             String step=request.getHeader("X-Test-Barrier");
-            if(!"removed".equals(step) && !"rejoined".equals(step)) return;
+            if(step==null || !step.matches("(removed|rejoined)-(versions|documents|body)")) return;
             request.setAttribute("paused",true);
             var dir=Path.of(System.getenv("VERSION_BARRIER"));
             Files.createFile(dir.resolve(step+".ready"));
