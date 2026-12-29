@@ -178,9 +178,13 @@ class DecisionInquiry {
         throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"交付核对工作进程中断");
     }
     record Plan(String topic,String scope,String intent) {}
-    record FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical,String askedAt) {
+    record FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical,
+                    String askedAt,long arrivalOrder) {
+        // Wall clocks can give consecutive requests the exact same instant. Keep a
+        // tie-breaker in the saved payload, separate from the historical evidence cutoff.
+        private static final java.util.concurrent.atomic.AtomicLong arrivals=new java.util.concurrent.atomic.AtomicLong();
         FollowUp(String previousId,String query,String previousEnvironment,boolean reason,boolean historical) {
-            this(previousId,query,previousEnvironment,reason,historical,java.time.Instant.now().toString());
+            this(previousId,query,previousEnvironment,reason,historical,java.time.Instant.now().toString(),arrivals.incrementAndGet());
         }
     }
     record Investigation(Plan plan,ApprovalHistory.Answer answer,ProjectEvidence.Scope scope,FollowUp followUp,String depth,DeepInvestigation.Findings findings) {

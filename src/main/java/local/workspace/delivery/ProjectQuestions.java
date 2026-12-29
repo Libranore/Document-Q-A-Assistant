@@ -255,7 +255,7 @@ class ProjectQuestions {
         if(prior!=null && query.matches("(改查|换成|我问的是|我指的是|那)?[呢？?。 ]*")) query=prior.result.query(prior.question);
         if(query.isBlank()) query="写了什么？";
         return new Resolution(scope,new DecisionInquiry.FollowUp(follow.previousId(),query,follow.previousEnvironment(),
-            follow.reason(),follow.historical()),choices,partial);
+            follow.reason(),follow.historical(),follow.askedAt(),follow.arrivalOrder()),choices,partial);
     }
     private static boolean releaseStatus(String question) {
         return question.matches("(?s).*(?:上线了[吗么]|实际部署了吗|部署了吗|部署状态|上线状态|"+
@@ -405,6 +405,7 @@ class ProjectQuestions {
     }
 
     private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
+        long arrivalOrder() { return payload.path("followUp").path("arrivalOrder").asLong(0); }
         Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
         String parent() { return payload.path("followUp").path("previousId").asText(null); }
     }
@@ -469,7 +470,7 @@ class ProjectQuestions {
                 !visibleNames(row.organization().title(),readable))) blocked.add(root.key());
         }
         var hidden=new ConversationOrganization(null,null,false,0);
-        return rows.stream().sorted(Comparator.comparing(Title::askedAt).reversed()).map(row -> {
+        return rows.stream().sorted(Comparator.comparing(Title::askedAt).thenComparingLong(Title::arrivalOrder).reversed()).map(row -> {
             Title root=roots.get(row.key());
             return new HistoryEntry(row.key(),titles.get(row.key()),
                 root==null || blocked.contains(root.key()) ? hidden : root.organization());

@@ -13,6 +13,19 @@ async function project(api) {
   return '/api/projects/' + id
 }
 
+test('连续提问按实际请求顺序恢复，查询过去版本不改变排列', async ({ request }) => {
+  const root = await project(request)
+  const ids = []
+  for (let i = 0; i < 8; i++) {
+    const chat = await post(request, root + '/questions', {
+      question: '第 ' + i + ' 次查证', scope: { repositoryId: 0 }, asOf: i % 2 ? '2008-01-01' : '2020-01-01',
+    })
+    ids.unshift(chat.id)
+  }
+  const history = await request.get(root + '/conversations?history=true')
+  expect((await history.json()).map(item => item.id)).toEqual(ids)
+})
+
 async function decisions(api) {
   const root = await project(api)
   const link = await post(api, root + '/repository', { repository: 'team/collab' })
