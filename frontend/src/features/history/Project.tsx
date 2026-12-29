@@ -2,6 +2,7 @@ import { Answer, AnswerReport, type Citation, type Report, type Source as Report
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
 import { Materials, type Selection } from './Materials'
 import { Knowledge } from './Knowledge'
+import { Feedback } from './Feedback'
 import { Organization } from './Organization'
 import { HistoryPicker, Privacy, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
@@ -403,6 +404,9 @@ function Workspace(props: Props) {
             {(!!current.deliverySources?.length || !!current.reports?.length) && (
               <AnswerReport reports={current.reports} sources={current.deliverySources ?? []} />
             )}
+            {(!run || run.status === 'complete') && current.question !== '所选资料不可读' &&
+              <Feedback key={'feedback-' + current.id} generation={identity.generation} turn={current.id}
+                project={project.id} repositories={sources} />}
             {current.previousId && <Button variant="link" disabled={sending || !!queued}
               onClick={() => open(current.previousId)}>查看上一轮</Button>}
           </article>

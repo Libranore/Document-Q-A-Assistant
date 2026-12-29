@@ -1,3 +1,4 @@
+import { Feedback } from './Feedback'
 import { Organization } from './Organization'
 import { HistoryPicker, Privacy, personalSummary, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
@@ -46,7 +47,7 @@ function Original({ identity, quote }: { identity: Identity; quote: Quote }) {
   )
 }
 
-function Answer({ turn, identity }: { turn: Turn; identity: Identity }) {
+function Answer({ turn, identity, conversation }: { turn: Turn; identity: Identity; conversation?: string }) {
   return (
     <article className="grid gap-3 border-b py-5">
       <h3 className="justify-self-end rounded-xl bg-tint px-4 py-3 font-medium">{turn.question}</h3>
@@ -67,6 +68,8 @@ function Answer({ turn, identity }: { turn: Turn; identity: Identity }) {
           }
         }
       })}
+      {conversation && turn.status === 'COMPLETE' &&
+        <Feedback generation={identity.generation} conversation={conversation} turn={turn.id} />}
       {turn.status === 'RUNNING' && <p role="status">正在查找手册…</p>}
       {turn.status === 'STOPPED' && <p role="status">已停止，仅保留本轮已核实的依据。</p>}
       {turn.status === 'INTERRUPTED' && <p role="alert">回答已中断，仅显示已保存的依据。</p>}
@@ -337,7 +340,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
         <section aria-label={assistant ? '助手会话' : '当前会话'} aria-live="polite" className="max-h-[46dvh] overflow-y-auto">
           {id && history.isPending && <p role="status">正在读取会话…</p>}
           {id && history.isError && <p role="alert">无法读取此会话。</p>}
-          {turns.filter(turn => turn.id !== pending?.id).map(turn => <Answer key={turn.id} turn={turn} identity={identity} />)}
+          {turns.filter(turn => turn.id !== pending?.id).map(turn => <Answer key={turn.id} turn={turn} identity={identity} conversation={id} />)}
           {pending && <Answer turn={pending} identity={identity} />}
         </section>
         {disconnected && busy && <p role="status">连接断线，正在从历史回读本轮进度。</p>}

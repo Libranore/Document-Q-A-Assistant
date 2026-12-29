@@ -307,7 +307,7 @@ class ProjectQuestions {
                     data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,id,account,input.question,Instant.now().toString(),
                         sync.encode(Map.of("deliveryTasks",refs,"scope",scope,"runId",DeliveryRuns.id(),"partial",resolution.partial,"followUp",follow)));
                 });
-                var trace=traces.begin("release",key,key);
+                var trace=traces.begin("release",key,key).owner(account);
                 trace.stage("delivery-lookup");
                 var chat=conversation(id,key,request,response);
                 trace.finish("complete",resolution.partial || chat.deliverySources().isEmpty(),
