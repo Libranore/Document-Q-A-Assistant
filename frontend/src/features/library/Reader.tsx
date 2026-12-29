@@ -1,3 +1,6 @@
+import { useMemo } from 'react'
+import type { PageObject } from '@/features/history/ContextPanel'
+import { AssistantFrame } from '@/features/history/Assistant'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
@@ -9,12 +12,13 @@ function Source({ api, generation, project, path, version }: Scope & {
   path: string; version: Pick<Version, 'number' | 'filename'>
 }) {
   const source = useQuery({
+    refetchInterval: project ? 3000 : false,
     queryKey: [generation, project ?? 'me', 'source', path],
     queryFn: ({ signal }) => api.read<{ text: string }>(path, signal),
   })
   return (
     <>
-      <DialogTitle className="pr-10">{version.filename} · V{version.number}</DialogTitle>
+      <DialogTitle className="pr-10">{source.isError ? '资料不可读' : version.filename + ' · V' + version.number}</DialogTitle>
       <p className="my-3 text-sm text-muted">{project ? '项目共享' : '仅自己可见'} · 原文</p>
       {source.isPending ? <p role="status">正在读取…</p>
         : source.isError ? <p role="alert">{message(source.error)}</p>
@@ -23,14 +27,23 @@ function Source({ api, generation, project, path, version }: Scope & {
   )
 }
 
-export function Reader(props: Parameters<typeof Source>[0]) {
+export function Reader(props: Parameters<typeof Source>[0] & { manual?: string; document?: string }) {
+  const { manual, document, version: { number: version, filename } } = props
+  const page = useMemo<PageObject>(() => {
+    const label = filename + ' · V' + version
+    if (document) return { kind: 'document', document, version, label }
+    if (manual) return { kind: 'manual', id: manual, version, label }
+    return { kind: 'readonly', label: label + '（仅供阅读）' }
+  }, [manual, document, version, filename])
   return (
     <Dialog>
       <DialogTrigger asChild>
         <Button size="sm" variant="link">查看 V{props.version.number} 原文</Button>
       </DialogTrigger>
-      <DialogContent className="inset-y-0 right-0 w-full max-w-[700px] max-h-dvh p-6">
-        <Source {...props} />
+      <DialogContent className="inset-0 h-dvh max-h-dvh w-full">
+        <AssistantFrame detail page={page}>
+          <div className="mx-auto max-w-3xl p-6"><Source {...props} /></div>
+        </AssistantFrame>
       </DialogContent>
     </Dialog>
   )
