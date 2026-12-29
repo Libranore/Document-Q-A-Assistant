@@ -575,6 +575,14 @@ class ProjectQuestions {
             (r,i)->new Saved(r.getString(1),Instant.parse(r.getString(2)),decode(r.getString(3))),id,account,key)
             .stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
+    record RecommendationContext(ProjectEvidence.Scope scope,Instant cutoff,String question) {}
+    RecommendationContext recommendationContext(String id,String key,String account) {
+        var previous=saved(id,key,account);
+        var result=previous.result;
+        var historical=result.followUp()!=null && result.followUp().historical();
+        return new RecommendationContext(Objects.requireNonNullElse(result.scope(),ProjectEvidence.Scope.ALL),
+            historical?previous.cutoff:null,result.query(previous.question));
+    }
     private record View(Saved saved,InquiryRuns.Progress run) {}
     @GetMapping("/conversations/{key}") Chat conversation(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);

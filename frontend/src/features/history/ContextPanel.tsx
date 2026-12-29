@@ -104,7 +104,7 @@ export function usePageContext(assistant: ProjectAssistant | undefined, project:
       <Button size="sm" variant="outline" onClick={() => { reset(); choose({ page }) }}>新开会话</Button>
     </div>}
   </div>
-  return { fields, materials, setMaterials, controls, resolve, compare: choice?.compare,
+  return { fields, attached, materials, setMaterials, controls, resolve, compare: choice?.compare,
     capture(form: HTMLFormElement) {
       if (assistant) setFields(Object.fromEntries(Array.from(new FormData(form), ([k, v]) => [k, String(v)])))
     },

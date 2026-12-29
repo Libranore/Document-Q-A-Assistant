@@ -91,6 +91,14 @@ test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、�
     const scope = { mode: 'strict', references: [...pages, merge] }
     await reads()
     const before = await calls()
+    const recommended = await post(api, '/api/workbench/recommendations', { project: root.split('/').at(-1), scope })
+    expect(recommended.items.map(row => row.item)).toEqual([...pages, merge])
+    const recommendedReads = await reads()
+    expect(recommendedReads.some(path => path.includes('/merge_requests/128'))).toBe(true)
+    for (const path of recommendedReads) {
+      expect(path).toMatch(/^\/api\/v4\/projects\/21(?:$|\/repository\/tree\?per_page=1$|\/repository\/files\/Spec.md\?ref=|\/merge_requests\/128(?:$|\/notes\/31$))/)
+      if (path.includes('/repository/files/')) expect(path).toContain(merge.sha)
+    }
     const first = await post(api, root + '/questions', { question: '限定范围验收，已经上线了吗？', scope })
     expect(first.answer).toContain('部署状态未知')
     expect(first.scope).toContain('!128')
@@ -151,6 +159,7 @@ test('旧服务缺少选材入口时停止，不重发至全项目问答', async
   const { root } = await setup(page.request)
   await page.goto('/workbench/p/' + root.split('/').at(-1) + '?view=history')
   await page.getByText('选择参考资料', { exact: true }).click()
+  await page.getByRole('button', { name: '浏览', exact: true }).click()
   await page.getByLabel('支付重试.md · V3').check()
   await page.getByLabel('仅使用所选资料').check()
   const paths = []
@@ -174,6 +183,7 @@ test('独立页面失权时清除未发仓库和问题，不静默扩围', async
   await page.goto('/workbench/p/' + root.split('/').at(-1) + '?view=history')
   await page.getByText('选择参考资料', { exact: true }).click()
   await page.getByLabel('仅使用所选资料').check()
+  await page.getByRole('button', { name: '浏览', exact: true }).click()
   await page.getByRole('checkbox', { name: /!128/ }).first().check({ timeout: 15000 })
   await page.getByLabel('你的问题').fill('未发内容')
   const state = 'http://127.0.0.1:18173/source-state?user=9825&repo=21&mode=revoke'

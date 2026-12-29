@@ -422,7 +422,7 @@ function Workspace(props: Props) {
             onChange={event => { setChoices([]); context.capture(event.currentTarget) }}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>
             <fieldset disabled={sending || !!queued} className="min-w-0 space-y-3">
-              <Materials owner={[identity.account, identity.generation, project.id]} repositories={sources}
+              <Materials page={context.attached} conversationId={selected} owner={[identity.account, identity.generation, project.id]} repositories={sources}
                 value={selection} change={context.setMaterials} read={(path, signal) => request(props, path, signal)} />
               <div className="grid gap-3 @md:grid-cols-2">
                 <label>问答仓库
