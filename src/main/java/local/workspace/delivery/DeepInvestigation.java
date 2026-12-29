@@ -74,6 +74,38 @@ class DeepInvestigation {
 
     private static Findings missing(String reason) { return new Findings(null,null,null,List.of(),reason); }
 
+    private static Set<String> scenarios(String body,Scope scope,String repository) {
+        var selected=new DeliveryTasks.SelectedMerge(scope.repositoryId(),repository,scope.mr());
+        List<Requirement> requirements;
+        try {
+            requirements=TaskInvestigation.requirements(body,List.of(selected),false);
+        } catch(ResponseStatusException ex) {
+            if(ex.getStatusCode()==UNPROCESSABLE_ENTITY) return Set.of();
+            throw ex;
+        }
+        // Only include a scenario after its entire dependency chain is in scope.
+        // Missing, cyclic and cross-MR dependencies never enter this set.
+        var valid=new HashSet<String>();
+        int previous;
+        do {
+            previous=valid.size();
+            for(var req:requirements)
+                if(!req.incomplete() && valid.containsAll(req.dependencies())) valid.add(req.text());
+        } while(valid.size()>previous);
+        return valid;
+    }
+
+    private static List<TestResult> forDisplay(List<TestResult> tests) {
+        if(tests.size()<=12) return tests;
+        // jobs() already pins environment, configuration and commit. Keep one
+        // readable source for each outcome, with contradictory pairs first.
+        var outcomes=new LinkedHashMap<String,Map<String,TestResult>>();
+        for(var test:tests)
+            outcomes.computeIfAbsent(test.scenario(),key->new LinkedHashMap<>()).putIfAbsent(test.outcome(),test);
+        return outcomes.values().stream().sorted(Comparator.comparing(group->group.size()<2))
+            .flatMap(group->group.values().stream()).limit(12).toList();
+    }
+
     Findings investigate(String project,String account,Scope scope,String environment,IntConsumer charge,Runnable renew) {
         Long id=scope.repositoryId();
         if(id==null || id<1 || scope.issue()<=0 || scope.mr()<=0)
@@ -102,18 +134,14 @@ class DeepInvestigation {
             if(!same(access,verified)) return missing("仓库授权已变更");
             var live=budget.read(()->sync.git.optional(verified.token(),GitLab.mr(access.repository(),scope.mr())));
             if(!sha.equals(live.path("sha").asText())) return missing("最新提交已变化");
-            var scenarios=new HashSet<String>();
-            for(String line:issue.body().lines().toList()) {
-                var text=line.strip().replaceFirst("^[-*] \\[[ xX]\\] ","").replaceFirst("（(?:MR|依赖)：.*$","").strip();
-                if(!text.isBlank()) scenarios.add(text);
-            }
-            if(scenarios.isEmpty()) return missing("需求正文没有可核实的场景");
+            var scenarios=scenarios(issue.body(),scope,access.repository());
+            if(scenarios.isEmpty()) return missing("需求场景或其依赖与指定 MR 无法匹配");
             var tests=budget.read(()->tasks.jobs(target,verified.token(),sha)).stream()
                 .filter(test->scenarios.contains(test.scenario()))
                 .sorted(Comparator.comparing(test->!"fail".equals(test.outcome()))).toList();
             budget.left();
-            return new Findings(access.repository(),issue.revision(),sha,tests.stream().limit(12).toList(),
-                tests.size()>12?"测试记录较长，已截断，未核实其余记录":"");
+            return new Findings(access.repository(),issue.revision(),sha,forDisplay(tests),
+                tests.size()>12?"测试记录较长，展示已截断，优先列出冲突证据":"");
         } catch(ExecutionException | ResponseStatusException | RejectedExecutionException ex) {
             Throwable cause=ex instanceof ExecutionException?ex.getCause():ex;
             if(cause instanceof ResponseStatusException error) {
@@ -147,6 +175,8 @@ class DeepInvestigation {
         if(issue==null || !issue.revision().equals(result.issueRevision())) return unavailable;
         var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),scope.mr()));
         if(!result.sha().equals(merge.path("sha").asText())) return unavailable;
+        var valid=scenarios(issue.body(),scope,access.repository());
+        if(result.tests().stream().anyMatch(test->!valid.contains(test.scenario()))) return unavailable;
         var links=new LinkedHashSet<DeliveryTasks.Citation>();
         String root=sync.git.host+"/"+access.repository()+"/-/";
         links.add(new DeliveryTasks.Citation(root+"issues/"+scope.issue(),"票据 #"+scope.issue()+" · "+issue.title()));

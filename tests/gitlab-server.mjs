@@ -34,7 +34,7 @@ createServer(async(req,res)=>{
   }
   if (url.pathname === '/deep') {
     const key = url.searchParams.get('token')
-    if (req.method === 'PUT') deepReads.set(key, { held: true, reads: [] })
+    if (req.method === 'PUT') deepReads.set(key, { held: true, reads: [], fixture: url.searchParams.get('fixture') })
     if (req.method === 'DELETE') deepReads.get(key).held = false
     return send(deepReads.get(key))
   }
@@ -176,7 +176,16 @@ createServer(async(req,res)=>{
       if (path === '/issues/52') {
         run.reads.push('issue')
         return send({ iid: 52, id: 57, project_id: 21, updated_at: date(1),
-          title: '支付', description: '- [ ] 联调失败后最多重试 5 次。' })
+          title: '支付', description: '- [ ] 联调失败后最多重试 5 次。' + ({
+            mismatch: '（MR：team/pay!53）',
+            dependency: '（MR：team/pay!52）（依赖：退款。）\n- [ ] 退款。（MR：team/pay!53）',
+            conflict: '（MR：team/pay!52）',
+          }[run.fixture] ?? '') })
+      }
+      if (run.fixture === 'conflict' && path === '/jobs/4/artifacts/delivery-tests.json') {
+        const row = { scenario: '联调失败后最多重试 5 次。', sha: code, environment: 'production' }
+        return send([...Array.from({ length: 12 }, (_, i) => ({ ...row, result: 'fail', observation: String(i) })),
+          { ...row, result: 'pass' }])
       }
       if (path === '/merge_requests/52') {
         run.reads.push('mr')
