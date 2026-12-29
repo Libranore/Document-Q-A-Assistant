@@ -105,10 +105,17 @@ test('问题中的双编号保留，部分失败、超时、无限分页都停�
     ['pat-25007', '预算耗尽', 12]]) {
     const root = await project(api, token)
     await api.put(fixture(token))
-    await api.delete(fixture(token))
-    const answer = await post(api, root + '/questions', {
+    // Fail the MR while both independent reads are in flight. An immediate 503
+    // can cancel the issue request before it reaches the fixture.
+    const pending = post(api, root + '/questions', {
       ...deep, question: '#52 和 !52 ' + question, scope: { repositoryId: 21 },
     })
+    try {
+      await expect.poll(async () => (await reads(api, token)).sort()).toEqual(['issue', 'mr'])
+    } finally {
+      await api.delete(fixture(token))
+    }
+    const answer = await pending
     expect(answer.answer).toContain(expected)
     expect(answer.answer).toContain('未核实')
     expect(answer.run.calls).toBe(attempts)
