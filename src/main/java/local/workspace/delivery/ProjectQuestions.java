@@ -509,12 +509,21 @@ class ProjectQuestions {
     }
 
     // Check GitLab's project path before stripping API paths and URL hosts.
-    private static final Pattern GITLAB_LINK=Pattern.compile("(?i)https?://[^/\\s?#]+/([^\\s?#]+?)/-/");
-    private static boolean visibleNames(String question,Map<Long,String> readable) {
+    private static final Pattern GITLAB_LINK=Pattern.compile("(?i)(https?://[^/\\s?#]+)/([a-z0-9_.%/-]+)");
+    private boolean visibleNames(String question,Map<Long,String> readable) {
         var links=GITLAB_LINK.matcher(question);
         while(links.find()) {
             try {
-                var path=org.springframework.web.util.UriUtils.decode(links.group(1),java.nio.charset.StandardCharsets.UTF_8);
+                String origin=links.group(1);
+                String path=org.springframework.web.util.UriUtils.decode(links.group(2),java.nio.charset.StandardCharsets.UTF_8);
+                int marker=path.indexOf("/-/");
+                if(marker>=0) path=path.substring(0,marker);
+                else {
+                    // Leave ordinary API and documentation URLs alone.
+                    if(!origin.equalsIgnoreCase(sync.git.host) && !origin.toLowerCase(Locale.ROOT).contains("gitlab")) continue;
+                    path=path.replaceFirst("/+$","").replaceFirst("\\.git$","");
+                    if(!path.contains("/")) continue;
+                }
                 if(!readable.containsValue(path)) return false;
             } catch(IllegalArgumentException invalid) {
                 return false;

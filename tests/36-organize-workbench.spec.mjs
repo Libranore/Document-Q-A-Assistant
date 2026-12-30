@@ -156,7 +156,8 @@ test('交付问答未显式限制仓库时也随来源撤权清除收藏', async
   expect((await edit(api, path, { revision: 1, title: '拒绝写入' })).status()).toBe(404)
 })
 
-test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏', async ({request: api, baseURL}) => {
+for (const suffix of ['/-/merge_requests/12', '', '.git?ref=main'])
+test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏 ' + (suffix || '仓库首页'), async ({request: api, baseURL}) => {
   await register(api)
   const root = '/api/projects/' + (await post(api, '/api/projects', {name:'资料'})).id
   await post(api, '/api/gitlab/token', {token:'pat-9837'})
@@ -167,7 +168,7 @@ test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限
     question:'/v1/foo', scope:{mode:'strict', references:[{document:doc.id,version:1}]},
   })
   const path = root + '/conversations/' + reply.id
-  const title = 'https://gitlab.example/team/pay/-/merge_requests/12'
+  const title = 'https://gitlab.example/team/pay' + suffix
   expect((await edit(api,path,{revision:0,title})).status()).toBe(204)
   expect((await edit(api,path,{revision:1,favorite:true})).status()).toBe(204)
   expect((await list(api,root))[0].organization).toMatchObject({title,favorite:true})
