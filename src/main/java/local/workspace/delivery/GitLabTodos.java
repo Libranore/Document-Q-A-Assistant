@@ -223,7 +223,7 @@ class GitLabTodos {
                 };
                 items.add(new WorkbenchTodos.Item(r.getString(1),r.getString(2),account,role,due,
                     rank.level(),rank.reason(),rank.today(),rank.overdue(),false,closed,false,
-                    closed?"职责已结束":status,r.getInt(6),r.getString(9),null,rank.deadline(),link));
+                    closed?"职责已结束":status,r.getInt(6),r.getString(9),null,rank.deadline(),link,null));
             },now.getEpochSecond(),account,git.host,Objects.toString(project,""),Objects.toString(project,""));
         return partial[0];
     }

@@ -114,6 +114,8 @@ test('本地不能解除源职责，部分失权、过期、换绑后按当前�
   const api = page.request
   const { root, id } = await setup(api, 4305)
   const [item] = (await todos(api)).items
+  expect((await api.patch('/api/workbench/personal-todos/' + item.task,
+    { data: { version: 1, closed: true } })).status()).toBe(404)
   expect((await api.post('/api/workbench/todos/' + id + '/' + item.task,
     { data: { term: 1, version: 0 } })).status()).toBe(404)
   expect((await todos(api)).count).toBe(2)
