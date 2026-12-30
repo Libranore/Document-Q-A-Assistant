@@ -445,6 +445,10 @@ class ProjectQuestions {
         return sources;
     }
 
+    List<HistoryEntry> readableTurns(String id,String account) {
+        return searchableHistory(id,account,readableRepositories(id,account));
+    }
+
     private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,
                                                  Map<String,Set<Long>> sources) {
         var rows=data.db.query("""

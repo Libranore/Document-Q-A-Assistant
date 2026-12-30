@@ -26,6 +26,8 @@ const libraryRoutes = [
   { path: library + '/tasks/' + objectId + '/draft', methods: ['PUT'] },
   { path: '/api/workbench/activity(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
   { path: '/api/workbench/activity/seen', methods: ['POST'] },
+  { path: '/api/workbench/jobs', methods: ['GET'] },
+  { path: '/api/workbench/jobs/' + uuid + '/(?:cancel|retry)', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid + '/cancel', methods: ['POST'] },
   { path: '/api/workbench/briefs/refresh', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid, methods: ['GET'] },
