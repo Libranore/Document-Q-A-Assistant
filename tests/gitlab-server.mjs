@@ -263,6 +263,7 @@ createServer(async(req,res)=>{
     if(url.pathname.endsWith('/issues') || url.pathname.endsWith('/merge_requests')) return send([]);
     return send({id:repositories.get(projectPath),path_with_namespace:projectPath});
   }
+  if(hiddenRules.has(token) && url.pathname.endsWith('/approval_state')) return send({},403);
   if(deliveryCase(url,token,send,{hideMr:hiddenMrs.has(token),hideIssue:hiddenIssues.has(token)})) return;
   if(teamCase(req,url,token,send)) return;
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');

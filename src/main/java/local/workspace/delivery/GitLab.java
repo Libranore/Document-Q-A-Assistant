@@ -150,7 +150,8 @@ class GitLab {
         }
         java.util.stream.Stream<PinnedRead> pinned() {
             return pages.entrySet().stream()
-                .filter(e->e.getKey().token.repository!=null && !e.getValue().body.isNull())
+                .filter(e->e.getKey().token.repository!=null && !e.getValue().body.isNull()
+                        && e.getKey().endpoint.startsWith(project(e.getKey().token.repository)+"/"))
                 .map(e->{
                     var key=e.getKey();
                     String path=key.endpoint.substring(project(key.token.repository).length());

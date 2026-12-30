@@ -298,6 +298,19 @@ isolated('同仓多个 Issue 和 MR 各批查一次，受限来源不影响独�
   }
 });
 
+isolated('审批依据单独失权或 MR 换提交时列表不复用旧确认',async({duties:api})=>{
+  test.setTimeout(60000);
+  for(const mode of ['rules','sha']) {
+    const {id,control,detail,stageTo}=await reviewFixture(api,'passed');
+    const count=async()=> (await (await api.get('/api/workbench/todos',{params:{project:id,filter:'pending'}})).json()).count;
+    expect((await detail()).items[0].pending).toBe(true);
+    expect(await count()).toBe(1);
+    if(mode==='rules') await control('hide-rules','POST');
+    else await stageTo('new');
+    expect(await count()).toBe(0);
+  }
+});
+
 isolated('仅 CI 工件撤权或删除失败记录时直接刷新列表即撤销 P0',async({duties:api})=>{
   test.setTimeout(60000);
   const {id,detail,stageTo}=await reviewFixture(api,'failed');

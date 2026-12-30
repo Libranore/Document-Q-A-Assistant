@@ -7,7 +7,7 @@ import org.springframework.web.server.ResponseStatusException;
 // Only revisit sources of explicitly checked duties. All projects share one time and request budget.
 final class TodoSources {
     private static final int MAX_TARGETS=32;
-    private static final int MAX_RECORDS=4;
+    private static final int MAX_RECORDS=16;
     private record Repository(String project,long id) {}
     record Target(String project,long repository,String path,int iid,String digest) {}
 
@@ -21,7 +21,14 @@ final class TodoSources {
         // Retain only pinned identifiers and digests, never tokens or response bodies.
         reads.pinned().forEach(read->{
             String path=read.path();
-            if(path.matches("/jobs/[0-9]+/artifacts/delivery-(tests|trace)[.]json") ||
+            if(path.matches("/merge_requests/[0-9]+") && read.body().hasNonNull("sha")) {
+                int iid=read.body().path("iid").asInt();
+                var mr=new Target(project,read.repository(),"/merge_requests",iid,null);
+                if(targets.remove(mr)) targets.add(new Target(project,read.repository(),mr.path,iid,read.body().get("sha").asText()));
+            }
+            if(path.matches("/merge_requests/[0-9]+/(approval_state|approvals|notes/[0-9]+|versions/[0-9]+)") ||
+                path.startsWith("/repository/files/") ||
+                path.matches("/jobs/[0-9]+/artifacts/delivery-(tests|trace)[.]json") ||
                 path.matches("/issues/[0-9]+/notes/[0-9]+") && read.body().path("body").asText().strip().startsWith("交付测试\n"))
                 targets.add(new Target(project,read.repository(),path,0,EvidenceSearch.digest(read.body().toString())));
         });
@@ -52,6 +59,8 @@ final class TodoSources {
                             var iid=row.path("iid");
                             if(!iid.isIntegralNumber() || !iid.canConvertToInt()) continue;
                             var target=new Target(repo.project,repo.id,path,iid.intValue(),null);
+                            if(path.equals("/merge_requests") && row.hasNonNull("sha") && !sources.contains(target))
+                                target=new Target(repo.project,repo.id,path,iid.intValue(),row.path("sha").asText());
                             if(!sources.contains(target)) continue;
                             if(path.equals("/merge_requests") &&
                                 !new DeliveryTasks.MergeRequestId(repo.id,target.iid).matches(row)) continue;
@@ -60,7 +69,7 @@ final class TodoSources {
                     }
                     // GitLab has no multi-artifact read. Share a fixed set of probes per repository,
                     // regardless of duty count. Unchecked records cannot authorize a verdict.
-                    var paths=sources.stream().filter(t->t.digest!=null).map(Target::path).distinct()
+                    var paths=sources.stream().filter(t->t.iid==0 && t.digest!=null).map(Target::path).distinct()
                         .limit(MAX_RECORDS).toList();
                     for(String path:paths) {
                         var live=sync.git.optional(access.token(),GitLab.project(access.repository())+path);
