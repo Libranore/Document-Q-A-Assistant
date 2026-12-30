@@ -156,11 +156,11 @@ test('交付问答未显式限制仓库时也随来源撤权清除收藏', async
   expect((await edit(api, path, { revision: 1, title: '拒绝写入' })).status()).toBe(404)
 })
 
-for (const suffix of ['/-/merge_requests/12', '', '.git?ref=main'])
+for (const [user,suffix] of [[9837,'/-/merge_requests/12'],[9838,''],[9839,'.git?ref=main']])
 test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏 ' + (suffix || '仓库首页'), async ({request: api, baseURL}) => {
   await register(api)
   const root = '/api/projects/' + (await post(api, '/api/projects', {name:'资料'})).id
-  await post(api, '/api/gitlab/token', {token:'pat-9837'})
+  await post(api, '/api/gitlab/token', {token:'pat-'+user})
   await post(api, root + '/repositories', {repositoryIds:[21]})
   await post(api, root + '/sync', {})
   const doc = await post(api, root + '/documents', {filename:'指南.md', text:'/v1/foo 请求返回成功。'})
@@ -169,15 +169,16 @@ test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限
   })
   const path = root + '/conversations/' + reply.id
   const title = 'https://gitlab.example/team/pay' + suffix
-  expect((await edit(api,path,{revision:0,title})).status()).toBe(204)
-  expect((await edit(api,path,{revision:1,favorite:true})).status()).toBe(204)
+  expect((await edit(api,path,{revision:0,title:'https://docs.gitlab.com/api/issues/'})).status()).toBe(204)
+  expect((await edit(api,path,{revision:1,title})).status()).toBe(204)
+  expect((await edit(api,path,{revision:2,favorite:true})).status()).toBe(204)
   expect((await list(api,root))[0].organization).toMatchObject({title,favorite:true})
-  const revoke = new URL('/source-state?user=9837&repo=21&mode=revoke',baseURL)
+  const revoke = new URL('/source-state?user='+user+'&repo=21&mode=revoke',baseURL)
   revoke.port = baseURL.includes(':19085') ? '19173' : '18173'
   await api.post(revoke.href)
   try {
     const rows = await list(api,root)
     expect(rows).toEqual([{id:reply.id,question:'/v1/foo'}])
-    expect((await edit(api,path,{revision:2,favorite:false})).status()).toBe(404)
+    expect((await edit(api,path,{revision:3,favorite:false})).status()).toBe(404)
   } finally { await api.delete(revoke.href) }
 })

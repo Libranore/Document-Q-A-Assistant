@@ -520,7 +520,7 @@ class ProjectQuestions {
                 if(marker>=0) path=path.substring(0,marker);
                 else {
                     // Leave ordinary API and documentation URLs alone.
-                    if(!origin.equalsIgnoreCase(sync.git.host) && !origin.toLowerCase(Locale.ROOT).contains("gitlab")) continue;
+                    if(!origin.equalsIgnoreCase(sync.git.host) && !origin.matches("(?i)https?://gitlab[.:-].*")) continue;
                     path=path.replaceFirst("/+$","").replaceFirst("\\.git$","");
                     if(!path.contains("/")) continue;
                 }
