@@ -34,7 +34,7 @@ function server(info, config = {}) {
 }
 
 async function sameCode(api, root, indexed) {
-  const pay = 'PAY_404 如何处理：订单不存在。'
+  const pay = 'PAY_404 如何处理，处理方法：订单不存在。'
   const refund = 'PAY_404 表示退款过期。'
   const doc = await post(api, root + '/documents', upload('# 支付\n' + pay + '\n# 退款\n' + refund))
   const query = '退款 PAY_404'
@@ -49,6 +49,7 @@ async function sameCode(api, root, indexed) {
   const qualified = '退款 PAY_404 如何处理？'
   expect((await search(api, root, qualified)).hits.map(h => h.passage)).toEqual([refund])
   expect((await ask(qualified)).citations.map(c => c.quote)).toEqual([refund])
+  expect((await ask('退款 PAY_404 处理方法？')).citations.map(c => c.quote)).toEqual([refund])
   const generic = await ask('PAY_404 如何处理？')
   expect(generic.answer).toContain('冲突')
   expect(generic.citations.map(c => c.quote)).toEqual([pay, refund])
