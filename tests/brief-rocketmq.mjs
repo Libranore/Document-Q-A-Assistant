@@ -91,6 +91,7 @@ public class LocalRocketMQ {
             var sent = producer.send(new org.apache.rocketmq.common.message.Message("BriefTest", original.getTags(), body));
             String group = switch (original.getTags()) {
                 case "KeywordChanged" -> "BriefTestConsumerKeyword";
+                case "WorkbenchNotice" -> "BriefTestConsumerNotice";
                 case "GitLabDutyChanged" -> "BriefTestConsumerGitLabTodo";
                 default -> "BriefTestConsumer";
             };

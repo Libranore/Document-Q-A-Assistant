@@ -175,7 +175,9 @@ class DeliveryTasks {
     private final ProjectEvidence evidence;
     private final DeliveryRuns runs;
     private final BriefCache briefs;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs) {
+    private final NotificationEvents notices;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs,NotificationEvents notices) {
+        this.notices=notices;
         this.briefs=briefs;
         this.runs=runs;
         this.evidence=evidence;
@@ -750,6 +752,7 @@ class DeliveryTasks {
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=?,"+RESET_READING+" where id=?",input.account,id);
             event(id,"转交",account,input.account);
+            notices.transfer(project,id,input.account,task.responsibilityVersion+1);
             if(input.responsibilityVersion!=null) return responsibilityOnly(task(project,id),account,account);
             return report(project,task(project,id),account,false,null);
         }));
@@ -759,8 +762,10 @@ class DeliveryTasks {
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         try {
             var view=readableReport(project,task,account,membership,refresh,selected);
-            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner))
+            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner)) {
                 DutyCycles.observe(data,sync,project,view);
+                notices.report(project,view);
+            }
             return view;
         } catch(ResponseStatusException failure) {
             // Cancellation is local. If GitLab is unavailable, expose only the project event history.

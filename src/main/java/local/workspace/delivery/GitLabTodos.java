@@ -14,7 +14,9 @@ class GitLabTodos {
 
     private final GitLabTodoEvents events;
 
-    GitLabTodos(DeliveryDatabase data,GitLab git,GitLabTodoEvents events) {
+    private final NotificationEvents notices;
+    GitLabTodos(DeliveryDatabase data,GitLab git,GitLabTodoEvents events,NotificationEvents notices) {
+        this.notices=notices;
         this.events=events;
         this.data=data;
         this.git=git;
@@ -196,6 +198,7 @@ class GitLabTodos {
             where source_id=? and cycle=?
             """,title,due,at,!active,event,last.id,cycle);
         events.changed(last.id,cycle,event);
+        if(start) notices.gitlab(scope.project,scope.account,last.id,cycle,role);
     }
 
     boolean append(List<WorkbenchTodos.Item> items,String account,String project,Instant now,ZoneId zone) {

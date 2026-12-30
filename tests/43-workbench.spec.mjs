@@ -32,6 +32,10 @@ test('只按本人 GitLab ID 汇总指派，同号 Issue 跨仓独立，作者�
   expect(items).toContainEqual(expect.objectContaining({ role: 'issue', closed: false, cycle: 1,
     gitlab: expect.objectContaining({ iid: 12, title: '核对发布 31' }) }))
   expect((await todos(request)).count).toBe(0)
+  const inbox = '/api/workbench/notifications'
+  const notices = async api => (await api.get(inbox)).json()
+  expect((await notices(page.request)).items.map(n => n.gitlab.repository).sort()).toEqual(['team/frontend', 'team/pay'])
+  expect((await notices(request)).unread).toBe(0)
 })
 
 const fixture = 'http://127.0.0.1:18173'
@@ -113,6 +117,9 @@ test('GitLab 事件在队列恢复后只发布有效来源，重复消费保留�
 test('本地不能解除源职责，部分失权、过期、换绑后按当前授权过滤计数和历史', async ({ page }) => {
   const api = page.request
   const { root, id } = await setup(api, 4305)
+  const inbox = '/api/workbench/notifications'
+  const before = await (await api.get(inbox)).json()
+  expect(before.unread).toBe(2)
   const [item] = (await todos(api)).items
   expect((await api.patch('/api/workbench/personal-todos/' + item.task,
     { data: { version: 1, closed: true } })).status()).toBe(404)
@@ -127,9 +134,12 @@ test('本地不能解除源职责，部分失权、过期、换绑后按当前�
   await post(api, root + '/sync')
   expect((await todos(api)).items.map(i => i.gitlab.repository)).toEqual(['team/pay'])
   expect((await todos(api, '?filter=completed')).count).toBe(0)
+  expect((await (await api.get(inbox)).json()).items.map(i => i.gitlab.repository)).toEqual(['team/pay'])
   await api.post(fixture + '/deny?token=pat-4305')
   await post(api, root + '/sync')
   expect((await todos(api)).count).toBe(0)
+  expect(await (await api.get(inbox)).json()).toMatchObject({ items: [], unread: 0 })
+  expect((await api.post(inbox + '/read', { data: { ids: before.items[0].ids } })).status()).toBe(404)
   expect((await api.delete('/api/gitlab')).ok()).toBe(true)
   await post(api, '/api/gitlab/token', { token: 'pat-4306' })
   await post(api, root + '/sync')

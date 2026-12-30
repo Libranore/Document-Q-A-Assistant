@@ -2,9 +2,6 @@ package local.workspace.delivery;
 
 import com.fasterxml.jackson.databind.*;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
-import org.apache.rocketmq.client.producer.SendStatus;
-import org.apache.rocketmq.common.message.Message;
-import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -13,7 +10,6 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class GitLabTodoEvents {
     static final String TAG="GitLabDutyChanged";
-    private static final Logger log=LoggerFactory.getLogger(GitLabTodoEvents.class);
     record Event(String eventId,String type,int contract,String source,int cycle,long occurredAt,String traceId) {}
     private final DeliveryDatabase data;
     private final ObjectMapper json;
@@ -39,33 +35,7 @@ class GitLabTodoEvents {
     }
 
     void dispatch(DefaultMQProducer producer,String topic) {
-        long now=System.currentTimeMillis();
-        var pending=data.db.queryForList("""
-            select event_id from gitlab_todo_outbox where received_at is null and attempts<8
-            and retry_at<=? and lease_until<=? order by occurred_at limit 8
-            """,String.class,now,now);
-        for(String id:pending) {
-            long start=System.currentTimeMillis();
-            if(data.db.update("""
-                update gitlab_todo_outbox set attempts=attempts+1,lease_until=?
-                where event_id=? and received_at is null and attempts<8 and retry_at<=? and lease_until<=?
-                """,start+10000,id,start,start)!=1) continue;
-            var expected=event(id);
-            if(expected==null) continue;
-            boolean sent=false;
-            try {
-                var message=new Message(topic,TAG,id,json.writeValueAsBytes(expected));
-                sent=producer.send(message,1500).getSendStatus()==SendStatus.SEND_OK;
-            } catch(Exception failure) {
-                log.warn("GitLab duty delivery deferred event={} ({})",id,failure.getClass().getSimpleName());
-            }
-            long end=System.currentTimeMillis();
-            data.db.update("""
-                update gitlab_todo_outbox set sent_at=?,lease_until=0,
-                retry_at=cast(? as bigint)+case when attempts<=2 then 1000 when attempts<=5 then 5000 else 30000 end
-                where event_id=? and lease_until=?
-                """,sent?end:null,end,id,start+10000);
-        }
+        WorkbenchOutbox.DUTIES.dispatch(data,json,producer,topic,TAG,this::event);
     }
 
     void receive(String group,JsonNode packet) {

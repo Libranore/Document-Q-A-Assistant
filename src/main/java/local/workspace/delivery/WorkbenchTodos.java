@@ -20,8 +20,11 @@ class WorkbenchTodos {
     private final BriefCache briefs;
     private final GitLabTodos gitlab;
     private final PersonalTodos personal;
-    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs,GitLabTodos gitlab,PersonalTodos personal) {
+    private final NotificationEvents notices;
+    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs,
+                   GitLabTodos gitlab,PersonalTodos personal,NotificationEvents notices) {
         this.personal=personal;
+        this.notices=notices;
         this.gitlab=gitlab;
         this.briefs=briefs;
         this.data=data;
@@ -78,10 +81,14 @@ class WorkbenchTodos {
                 """,tester,due,task,task);
             boolean assigned=!Objects.equals(tester,before.assignee);
             // Match the overview cutoff precision. A rounded timestamp can land in the next microsecond.
-            if(tester!=null && (assigned || !Objects.equals(due,before.due))) db.update("""
-                insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
-                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),
-                    assigned?"指派补证":"调整补证期限");
+            if(tester!=null && (assigned || !Objects.equals(due,before.due))) {
+                db.update("""
+                    insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
+                    """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),
+                        assigned?"指派补证":"调整补证期限");
+                notices.assigned(project,task,tester,input.version+1,assigned);
+            }
+            if(!Objects.equals(due,before.due)) notices.deadline(project,task);
             briefs.changed(project);
             return Map.of("version",input.version+1);
         });
