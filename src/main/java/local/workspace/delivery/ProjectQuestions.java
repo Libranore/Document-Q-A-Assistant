@@ -341,7 +341,8 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if (REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find() && !visibleNames(original.question,readableRepositories(id,account)))
+        if ((GITLAB_LINK.matcher(original.question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find())
+                && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
             if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
@@ -507,7 +508,18 @@ class ProjectQuestions {
         return visible;
     }
 
+    // Check GitLab's project path before stripping API paths and URL hosts.
+    private static final Pattern GITLAB_LINK=Pattern.compile("(?i)https?://[^/\\s?#]+/([^\\s?#]+?)/-/");
     private static boolean visibleNames(String question,Map<Long,String> readable) {
+        var links=GITLAB_LINK.matcher(question);
+        while(links.find()) {
+            try {
+                var path=org.springframework.web.util.UriUtils.decode(links.group(1),java.nio.charset.StandardCharsets.UTF_8);
+                if(!readable.containsValue(path)) return false;
+            } catch(IllegalArgumentException invalid) {
+                return false;
+            }
+        }
         var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
         while(names.find()) if(!readable.containsValue(names.group())) return false;
         return true;

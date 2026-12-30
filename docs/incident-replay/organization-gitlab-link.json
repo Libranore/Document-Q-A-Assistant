@@ -1,0 +1,15 @@
+{
+  "source": "PR #29，原提交 673f4f0，本地合成数据复验。",
+  "impact": "撤权后收藏标题仍显示 GitLab 仓库链接。",
+  "cause": "检查仓库名前先移除了链接。",
+  "gap": "本地问题的标题可独立引用仓库。",
+  "risk": "高，撤权后收藏标题仍显示 GitLab 仓库链接。",
+  "prevention": "提取链接中的项目路径并核对当前权限。",
+  "regression": "用例先保存链接并收藏，再撤权回读和编辑。",
+  "evidence": "原版仍返回链接，修复后 5 项通过。",
+  "pending": "待修复提交稳定后补齐盲审快照。",
+  "test": {
+    "file": "tests/36-organize-workbench.spec.mjs",
+    "anchor": "本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏"
+  }
+}
