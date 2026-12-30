@@ -18,7 +18,9 @@ class WorkbenchTodos {
     private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
 
     private final BriefCache briefs;
-    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs) {
+    private final GitLabTodos gitlab;
+    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs,GitLabTodos gitlab) {
+        this.gitlab=gitlab;
         this.briefs=briefs;
         this.data=data;
         this.projects=projects;
@@ -28,7 +30,8 @@ class WorkbenchTodos {
     record Plan(String assignee,String due,Integer version,Integer term) {}
     record Item(String project,String task,String account,String role,String due,String priority,
                 String reason,boolean today,boolean overdue,boolean pending,boolean closed,boolean unassigned,
-                String status,int cycle,String at,Plan plan,Instant deadline) {
+                String status,int cycle,String at,Plan plan,Instant deadline,GitLabTodos.Link gitlab) {
+        String source() { return role.equals("review") || role.equals("follow")?"mr":role; }
         String key() { return task+"/"+role+"/"+cycle; }
     }
     record Page(String asOf,String zone,String coverage,String factsRevision,int count,List<Item> items,String nextCursor) {}
@@ -89,13 +92,13 @@ class WorkbenchTodos {
               @RequestParam(required=false) String cursor,HttpServletRequest request) {
         String account=Accounts.current(request);
         if(project!=null) projects.require(project,account);
-        if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
+        if(!Set.of("all","confirm","evidence","issue","mr").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
         var items=visibleDuties(account,project,now,Projection.TODOS);
         if(!Accounts.current(request).equals(account)) throw new ResponseStatusException(CONFLICT);
-        boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
-        items.removeIf(i->!source.equals("all") && !source.equals(i.role)
+        boolean partial=gitlab.append(items,account,project,now,ZONE) || items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
+        items.removeIf(i->!source.equals("all") && !source.equals(i.source())
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
                 case all -> true;
                 case today -> i.today;
@@ -188,6 +191,6 @@ class WorkbenchTodos {
                       boolean vacant,String status,int cycle,String at,Plan plan,Instant now) {
         var rank=TodoPriority.rank(due,vacant?"duty":action,closed,now,ZONE);
         return new Item(project,task,account,role,due,rank.level(),rank.reason(),rank.today(),rank.overdue(),
-            !closed && !vacant && action.equals("confirm"),closed,vacant,status,cycle,at,plan,rank.deadline());
+            !closed && !vacant && action.equals("confirm"),closed,vacant,status,cycle,at,plan,rank.deadline(),null);
     }
 }
