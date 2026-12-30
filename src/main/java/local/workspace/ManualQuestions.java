@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Map;
+import local.workspace.delivery.AnswerDetails;
+import org.springframework.beans.factory.ObjectProvider;
 import java.util.UUID;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -30,7 +32,7 @@ import static org.springframework.http.HttpStatus.*;
 @RequestMapping("/api")
 class ManualQuestions {
     record Question(String question, List<UUID> manualIds, boolean all, UUID conversationId,
-                    UUID retryOf, UUID afterTurn, Map<UUID, Integer> versions) {}
+                    UUID retryOf, UUID afterTurn, Map<UUID, Integer> versions, String detail) {}
     record ScopeEntry(UUID id, String filename, Manuals.Status status, int version) {}
     record Evidence(UUID manualId, String filename, int version, int position, int offset, String heading, String text) {
         Citation citation(int start, int end) {
@@ -62,12 +64,14 @@ class ManualQuestions {
     private final PersonalScope personal;
     private final ModelPolicy policy;
     private final ModelTrace traces;
+    private final ObjectProvider<AnswerDetails> details;
     private final String key;
     private final HttpClient model = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
-    ManualQuestions(PersonalScope personal,Manuals manuals, Conversations conversations, ObjectMapper json, ModelPolicy policy,
+    ManualQuestions(ObjectProvider<AnswerDetails> details, PersonalScope personal,Manuals manuals, Conversations conversations, ObjectMapper json, ModelPolicy policy,
                     ModelTrace traces, @Value("${manual.model.key:}") String key) {
+        this.details=details;
         this.personal=personal;
         this.manuals = manuals;
         this.conversations = conversations;
@@ -177,8 +181,9 @@ class ManualQuestions {
             }
         }
         UUID turn = UUID.randomUUID();
-        var scopeEvent = Map.of("type", "scope", "scope", answerScope, "conversationId", conversation,
-                "turnId", turn, "sequence", 0);
+        var scopeEvent = new java.util.LinkedHashMap<String, Object>(Map.of("type", "scope", "scope", answerScope,
+                "conversationId", conversation, "turnId", turn, "sequence", 0));
+        if (personal.multiUser()) scopeEvent.put("detail", details.getObject().resolve(personal.owner(), input.detail()));
         conversations.begin(conversation, turn, question, json.writeValueAsString(List.of(scopeEvent)),
                 input.retryOf() == null ? input.afterTurn() : input.retryOf());
         String account=personal.owner();
@@ -191,6 +196,10 @@ class ManualQuestions {
                 events.write(scopeEvent);
                 var stream = new ModelItems(events, passages);
                 var payload = json.valueToTree(Map.of("question",question,"passages",passages,"history",context));
+                // Presentation metadata is local to the reader. Never send it as follow-up context.
+                for (var prior : payload.path("history"))
+                    for (var event : prior.path("events"))
+                        if (event instanceof com.fasterxml.jackson.databind.node.ObjectNode object) object.remove("detail");
                 try (var lease = policy.authorize("personal","manual",INSTRUCTIONS,payload,account,java.util.Set.of())) {
                     events.checkRunning();
                     trace.call(lease,INSTRUCTIONS,input.retryOf()!=null);

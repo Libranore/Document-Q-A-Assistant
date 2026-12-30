@@ -1,3 +1,4 @@
+import { DetailSelect, detailLabel } from './Detail'
 import { Feedback } from './Feedback'
 import { Organization } from './Organization'
 import { HistoryPicker, Privacy, personalSummary, useRemoval } from './Privacy'
@@ -48,10 +49,13 @@ function Original({ identity, quote }: { identity: Identity; quote: Quote }) {
 }
 
 function Answer({ turn, identity, conversation }: { turn: Turn; identity: Identity; conversation?: string }) {
+  const events = ordered(turn)
+  const detail = events.find(event => event.type === 'scope')?.detail
   return (
-    <article className="grid gap-3 border-b py-5">
+    <article className={detail === 'concise' ? 'grid gap-1 border-b py-3' : 'grid gap-3 border-b py-5'}>
       <h3 className="justify-self-end rounded-xl bg-tint px-4 py-3 font-medium">{turn.question}</h3>
-      {ordered(turn).map((event, i) => {
+      {detail && <p className="text-xs text-muted">{detailLabel(detail)}</p>}
+      {events.map((event, i) => {
         switch (event.type) {
           case 'scope': return <p key={i} className="text-xs text-muted">本轮范围 · {event.scope.map(m => m.filename + ' V' + (m.version ?? 1)).join('、')}</p>
           case 'error': return <p key={i} role="alert">{event.message}</p>
@@ -63,7 +67,12 @@ function Answer({ turn, identity, conversation }: { turn: Turn; identity: Identi
             return <div key={i}>
               <h4 className="mb-1 font-semibold">{item.item}{event.type === 'conflict' && ' · 来源存在冲突'}</h4>
               {('sources' in item ? item.sources : [item]).map((quote, index) =>
-                <div key={index}><p>{quote.text}</p><Original identity={identity} quote={quote} /></div>)}
+                <div key={index} className={detail === 'concise' ? 'flex flex-wrap items-center gap-x-2' : undefined}>
+                  <p>{quote.text}</p><Original identity={identity} quote={quote} />
+                  {detail === 'detailed' && <p className="text-xs text-muted">
+                    原文定位 · 第 {quote.citation.position + 1} 段 · 段内偏移 [{quote.citation.start}, {quote.citation.end})
+                  </p>}
+                </div>)}
             </div>
           }
         }
@@ -78,7 +87,7 @@ function Answer({ turn, identity, conversation }: { turn: Turn; identity: Identi
 }
 
 type Choice = { ids: string[] | 'all'; versions: Record<string, number> }
-type Submission = { question: string; versions: Choice['versions']; retryOf?: string }
+type Submission = { question: string; detail?: string; versions: Choice['versions']; retryOf?: string }
 type Queued = { blocked?: boolean; after: string; status: 'STOPPED' | 'COMPLETE'; input: Submission }
 function sameSubmission(turn: Turn, input: Submission) {
   const selected = turn.events.find(event => event.type === 'scope')?.scope
@@ -88,7 +97,7 @@ function sameSubmission(turn: Turn, input: Submission) {
   return expected.length === versions.size && expected.every(([id, version]) => versions.get(id) === version)
 }
 
-export type Draft = { text: string; choice?: Choice; queued?: Queued }
+export type Draft = { text: string; detail?: string; choice?: Choice; queued?: Queued }
 type Assistant = {
   draft?: Draft
   save?: (value: Draft) => void
@@ -101,6 +110,7 @@ type Assistant = {
 export function PersonalHistory({ identity, assistant }: { identity: Identity; assistant?: Assistant }) {
   const [id, select] = useState(assistant?.conversation)
   const [text, type] = useState(assistant?.draft?.text ?? '')
+  const [detail, setDetail] = useState(assistant?.draft?.detail ?? '')
   const [choice, setChoice] = useState<Choice | undefined>(() => {
     const manual = assistant?.manual
     return assistant?.draft ? assistant.draft.choice : manual
@@ -118,7 +128,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   const stopping = useRef<AbortController | null>(null)
   const [savingStop, setSavingStop] = useState(false)
   const [queued, queue] = useState<Queued | undefined>(assistant?.draft?.queued)
-  useLayoutEffect(() => { assistant?.save?.({ text, choice, queued }) }, [assistant, text, choice, queued])
+  useLayoutEffect(() => { assistant?.save?.({ text, detail, choice, queued }) }, [assistant, text, detail, choice, queued])
   const [disconnected, setDisconnected] = useState(false)
   useEffect(() => () => {
     controller.current?.abort()
@@ -168,6 +178,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     queue(undefined)
     assistant?.remember(key)
     select(key)
+    setDetail('')
     choose(undefined)
     type('')
     fail('')
@@ -202,6 +213,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     if (text) queue({ ...item, blocked: true })
     else {
       type(item.input.question)
+      setDetail(item.input.detail ?? '')
       queue(undefined)
     }
   }
@@ -226,12 +238,14 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
         fail('请重新核对手册和版本。')
         return
       }
-      await ask(identity.generation, { question, conversationId: id, all: false,
+      const override = input && input === queued?.input ? input.detail : detail
+      await ask(identity.generation, { question, detail: override || undefined, conversationId: id, all: false,
         manualIds: Object.keys(snapshot), versions: snapshot, retryOf: input?.retryOf, afterTurn: last?.id }, abort.signal, event => {
         if (abort.signal.aborted) return
         if (event.type === 'scope') {
           conversationId = event.conversationId
           if (input && input === queued?.input) queue(undefined)
+          else setDetail('')
           if (!input) type('')
           assistant?.remember(conversationId)
         }
@@ -260,7 +274,8 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
 
   function stage(status: Queued['status']) {
     if (!active || !canReplace) return
-    queue({ after: active.id, status, input: { question: text.trim() || active.question, versions } })
+    queue({ after: active.id, status, input: { question: text.trim() || active.question, detail, versions } })
+    setDetail('')
     type('')
   }
 
@@ -371,6 +386,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
             <Button size="sm" variant="outline" onClick={() => choose([])}>{changed ? '原范围版本变化，请重新选择' : '原范围包含不可用手册，重新选择'}</Button>}
         </fieldset>
         <form onSubmit={e => { e.preventDefault(); void send() }}>
+          <DetailSelect identity={identity} value={detail} change={setDetail} disabled={editing || savingStop} />
           <textarea autoComplete="off" aria-label={assistant ? '向助手提问' : '你的问题'} className="min-h-24 w-full rounded-lg border bg-background p-3"
             placeholder="根据所选手册提问…" maxLength={500} value={text} disabled={editing || savingStop} onChange={e => type(e.target.value)} />
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">

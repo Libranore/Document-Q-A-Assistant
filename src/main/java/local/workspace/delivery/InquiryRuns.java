@@ -36,13 +36,15 @@ class InquiryRuns {
     private final ApprovalHistory history;
     private final DecisionInquiry worker;
     private final DeepInvestigation deep;
+    private final AnswerDetails details;
     private final int budget;
     private final ModelTrace traces;
-    InquiryRuns(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,ProjectEvidence evidence,
+    InquiryRuns(AnswerDetails details,DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,ProjectEvidence evidence,
                 CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,ModelTrace traces,DeepInvestigation deep,
                 @Value("${delivery.inquiry-step-budget:3}") int budget,
                 @Value("${delivery.inquiry-lease-ms:90000}") long leaseMs) {
         if(leaseMs<1000) throw new IllegalArgumentException("delivery.inquiry-lease-ms must be at least 1000");
+        this.details=details;
         this.traces=traces; this.deep=deep;
         this.leaseMs=leaseMs;
         if(budget<1) throw new IllegalArgumentException("delivery.inquiry-step-budget must be positive");
@@ -93,13 +95,14 @@ class InquiryRuns {
         return List.copyOf(deleted);
     }
 
-    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial,String depth) {
+    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial,String depth,String detail) {
         String key=UUID.randomUUID().toString();
         var plan=new Plan("",EvidenceSearch.environment(followUp.query()),followUp.reason()?"reason":"decision");
         var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp,depth);
         data.tx.executeWithoutResult(tx->{
             guardParent(project,account,followUp.previousId());
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
+            details.remember(key,detail);
             data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources',?,'等待查证')",
                 key,followUp.historical()?at.toString():"current",background?"waiting":"paused");
         });
@@ -143,7 +146,7 @@ class InquiryRuns {
             var old = result.followUp();
             var follow = new FollowUp(key,result.query(original.question),old == null ? "" : old.previousEnvironment(),
                 old != null && old.reason(),!"current".equals(original.timeScope));
-            var next = create(project,account,original.question,original.at,result.scope(),follow,true,result.answer().partial(),result.depth());
+            var next = create(project,account,original.question,original.at,result.scope(),follow,true,result.answer().partial(),result.depth(),details.saved(key));
             data.db.update("insert into delivery_inquiry_event(chat,event_id,description,payload) values(?,'retry','',?)",key,next);
             return next;
         });

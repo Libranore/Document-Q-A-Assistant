@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { Gitlab, Settings } from 'lucide-react'
 import { RequestError, type Identity } from '@/transport/api'
 import { changeGitLab, gitLabIdentity, type GrantAction } from '@/transport/identity'
+import { DefaultDetail } from '@/features/history/Detail'
 import { Button } from '@/ui/button'
 
 // Match the legacy project page. Share one channel per document so invalidation
@@ -44,6 +45,7 @@ export function IdentityDialog(props: Omit<Props, 'onChange'>) {
         <DialogTitle>账号设置</DialogTitle>
         <p className="text-muted">{props.identity.account} · 个人账号</p>
         {result && messages.has(result) && <p role="alert">{messages.get(result)}</p>}
+        <DefaultDetail identity={props.identity} />
         <GitLabSettings {...props} onChange={() => {
           // Reload this space with a fresh session check, with no retained protected observers.
           window.location.replace(location.pathname + '?oauth=updated')

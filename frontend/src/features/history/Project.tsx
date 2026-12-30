@@ -1,4 +1,5 @@
 import { Answer, AnswerReport, type Citation, type Report, type Source as ReportSource } from './Answer'
+import { DetailSelect, detailLabel, type Detail } from './Detail'
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
 import { Materials, type Selection } from './Materials'
 import { Knowledge } from './Knowledge'
@@ -17,7 +18,7 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 type Props = { identity: Identity; project: Project; assistant?: ProjectAssistant }
 type Entry = { id: string; question: string }
 type Chat = Entry & {
-  scope: string; depth?: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
+  scope: string; detail?: Detail; depth?: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
   citations?: Citation[]
   run?: { status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
   deliverySources?: ReportSource[]; reports?: Report[]
@@ -252,7 +253,7 @@ function Workspace(props: Props) {
     const question = (!selection && context.compare ? '对比：' : '') + input
     if (question.length > 500) return setError('请缩短问题后再试。')
     const body = {
-      question, conversationId: selected ?? null, asOf: field('asOf'),
+      question, conversationId: selected ?? null, asOf: field('asOf'), detail: field('detail') || undefined,
       scope: Object.values(resolved.scope).some(value => value !== '' && value !== null) ? resolved.scope : null,
     }
     function dispatch(depth: string) {
@@ -371,8 +372,9 @@ function Workspace(props: Props) {
         {current && (
           <article aria-label="当前会话" aria-live="polite" className="space-y-3 rounded-xl border p-4">
             <h2 className="font-semibold">{current.question}</h2>
+            <p className="text-xs text-muted">{detailLabel(current.detail)}</p>
             <p className="text-sm text-muted">本轮范围 · <span>{current.scope}</span></p>
-            <Answer key={current.id} text={current.answer} citations={busy ? undefined : current.citations} />
+            <Answer key={current.id} text={current.answer} detail={current.detail} citations={busy ? undefined : current.citations} />
             {run && run.status !== 'complete' && (
               <div role="status" className="space-y-2 rounded-lg bg-sidebar p-3 text-sm">
                 <strong>{run.status === 'stopped' ? '已停止' : run.status === 'paused' ? '已暂停' : run.status === 'waiting' ? '等待处理' : '正在查证'}</strong>
@@ -395,14 +397,15 @@ function Workspace(props: Props) {
                   {current.citations.map(citation => (
                     <li key={citation.href} className="py-1">
                       <EvidenceLink {...props} chat={current} citation={citation} />
-                      <p className="px-3 pb-1 text-muted">{citation.quote}{citation.quote?.length === 160 && '…'}</p>
+                        {(current.detail !== 'concise' || !current.answer.includes(citation.quote)) &&
+                        <p className="px-3 pb-1 text-muted">{citation.quote}{citation.quote?.length === 160 && '…'}</p>}
                     </li>
                   ))}
                 </ol>
               </details>
             )}
             {(!!current.deliverySources?.length || !!current.reports?.length) && (
-              <AnswerReport reports={current.reports} sources={current.deliverySources ?? []} />
+              <AnswerReport key={current.id} detail={current.detail} reports={current.reports} sources={current.deliverySources ?? []} />
             )}
             {(!run || run.status === 'complete') && current.question !== '所选资料不可读' &&
               <Feedback key={'feedback-' + current.id} generation={identity.generation} turn={current.id}
@@ -442,7 +445,10 @@ function Workspace(props: Props) {
               </div>
               {(listing.isError || listing.data?.partial) &&
                 <p className="text-sm text-muted">部分仓库暂不可读，仍可查询本地资料。</p>}
-              <Depth initial={context.fields.depth} />
+              <div className="flex flex-wrap items-center gap-3">
+                <Depth initial={context.fields.depth} />
+                <DetailSelect identity={identity} initial={context.fields.detail} />
+              </div>
               <details ref={filters}>
                 <summary className="cursor-pointer text-sm text-link">限定查证范围</summary>
                 <div className="mt-2 grid gap-3 @md:grid-cols-2">

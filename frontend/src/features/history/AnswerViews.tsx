@@ -5,8 +5,8 @@ import type { Citation } from './Answer'
 const modes = ['解释', '举例', '简化', '对比版本'] as const
 type Mode = typeof modes[number]
 
-export function AnswerViews({ citations }: { citations: Citation[] }) {
-  const [mode, setMode] = useState<Mode>()
+export function AnswerViews({ citations, detailed }: { citations: Citation[]; detailed?: boolean }) {
+  const [mode, setMode] = useState<Mode | undefined>(detailed ? '解释' : undefined)
   const approved = citations.filter(c => c.version?.decision)
   const conflict = approved.some(c => c.version?.decision?.relation === 'conflict')
   const samples = approved.length ? approved : citations

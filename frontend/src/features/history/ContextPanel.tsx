@@ -13,7 +13,7 @@ type Source = { id: number; path: string }
 type Attachment = Extract<PageObject, { kind: 'report' | 'document' }>
 type Choice = { page?: Attachment; compare?: boolean }
 export type QuestionBody = {
-  question: string; conversationId: string | null; asOf: string
+  question: string; detail?: string; conversationId: string | null; asOf: string
   scope: (Filters & Partial<Selection>) | null
 }
 export type ProjectQueue = { after: string; status: 'complete' | 'stopped'; body: QuestionBody }

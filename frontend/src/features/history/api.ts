@@ -1,3 +1,4 @@
+import type { Detail } from './Detail'
 import { RequestError } from '@/transport/api'
 
 export type Entry = { id: string; question: string }
@@ -7,7 +8,7 @@ export type Quote = {
   citation: { manualId: string; filename: string; version?: number; position: number; start: number; end: number }
 }
 export type AnswerEvent = { turnId?: string; sequence?: number } & (
-  | { type: 'scope'; scope: Selection[]; conversationId: string }
+  | { type: 'scope'; detail?: Detail; scope: Selection[]; conversationId: string }
   | { type: 'supported' | 'conflict'; item: { item: string } & (Quote | { sources: Quote[] }) }
   | { type: 'complete'; missing: string[] }
   | { type: 'error'; message: string }
@@ -15,7 +16,7 @@ export type AnswerEvent = { turnId?: string; sequence?: number } & (
 export type Turn = Entry & { status: string; events: AnswerEvent[] }
 
 type Question = {
-  conversationId?: string; question: string; manualIds: string[]; all: boolean
+  conversationId?: string; detail?: string; question: string; manualIds: string[]; all: boolean
   retryOf?: string; afterTurn?: string; versions: Record<string, number>
 }
 

@@ -1,3 +1,4 @@
+import type { Detail } from './Detail'
 import { AnswerViews } from './AnswerViews'
 
 type Decision = { approvedAt: string; approvedSha: string; relation: 'conflict' | 'replaces' | 'previous' | '' }
@@ -20,7 +21,7 @@ function Review({ citation, decision }: { citation: Citation; decision: Decision
   )
 }
 
-export function Answer({ text, citations }: { text: string; citations?: Citation[] }) {
+export function Answer({ text, citations, detail }: { text: string; citations?: Citation[]; detail?: Detail }) {
   const commits = (citations ?? []).flatMap(c => c.version ? [{ citation: c, version: c.version }] : [])
   const approvals = commits.flatMap(({ citation, version }) => version.decision
     ? [{ citation, decision: version.decision }] : [])
@@ -55,7 +56,14 @@ export function Answer({ text, citations }: { text: string; citations?: Citation
         </section>
       )}
       {!!approvals.length && <p className="whitespace-pre-wrap leading-7">{text}</p>}
-      {!!citations?.length && citations.every(c => c.quote) && <AnswerViews citations={citations} />}
+      {detail === 'detailed' && !!citations?.length && (
+        <section className="space-y-1 rounded-lg bg-sidebar p-3 text-sm">
+          <h3 className="font-semibold">依据说明</h3>
+          <p>本轮核对了 {citations.length} 个引用片段。请按下方来源和版本打开原文，逐项核对适用条件。</p>
+          {commits.length > 0 && <p>提交记录用于确认代码版本。批准、测试和实际部署需分别核实。</p>}
+        </section>
+      )}
+      {!!citations?.length && citations.every(c => c.quote) && <AnswerViews citations={citations} detailed={detail === 'detailed'} />}
     </div>
   )
 }
@@ -65,11 +73,11 @@ type Release = { repository: string; mr: number; sha: string; deploymentTimes: s
 export type Report = { revision: number; at: string; environment: string; versions: Release[]; checks: Check[] }
 export type Source = { url: string; quote: string; digest: string }
 
-export function AnswerReport({ reports = [], sources }: { reports?: Report[]; sources: Source[] }) {
+export function AnswerReport({ reports = [], sources, detail }: { reports?: Report[]; sources: Source[]; detail?: Detail }) {
   return (
     <div className="space-y-2 [overflow-wrap:anywhere]">
       {reports.map((report, i) => (
-        <div key={i} className="space-y-1 rounded-lg bg-sidebar p-3 text-sm">
+        <div key={i} className={detail === 'concise' ? 'text-sm' : 'space-y-1 rounded-lg bg-sidebar p-3 text-sm'}>
           {report.versions.map(v => (
             <p key={v.repository + v.mr}>
               事实 · {report.environment} · {v.repository} !{v.mr} · {v.sha.slice(0, 8)} ·
@@ -82,8 +90,8 @@ export function AnswerReport({ reports = [], sources }: { reports?: Report[]; so
           ))}
         </div>
       ))}
-      <details>
-        <summary className="cursor-pointer font-semibold">展开交付证据 · {sources.length}</summary>
+      <details open={detail === 'detailed'}>
+        <summary className="cursor-pointer font-semibold">{detail === 'detailed' ? '交付证据' : '展开交付证据'} · {sources.length}</summary>
         <section aria-label="交付证据" className="space-y-2 text-sm">
           {reports.map((report, i) => (
             <div key={i} className="space-y-2 pt-2">
