@@ -19,6 +19,7 @@ const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
 const conversation = library + '/conversations/' + objectId
 const libraryRoutes = [
+  { path: '/api/workbench/search(?:/open)?', methods: ['POST'] },
   { path: library + '/decision-review(?:[?].*)?', methods: ['GET'] },
   { path: library + '/tasks(?:/sources|/' + objectId + '/scope)?', methods: ['GET'] },
   { path: library + '/tasks/(?:drafts|' + objectId + '/(?:start|copy))', methods: ['POST'] },

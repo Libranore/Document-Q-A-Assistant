@@ -16,7 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.CONFLICT;
 
 @Service
-class Conversations {
+public class Conversations {
     record Turn(UUID id, String question, List<JsonNode> events, String status) {}
     private final JdbcClient db;
     private final ObjectMapper json;
@@ -31,7 +31,7 @@ class Conversations {
         db.sql("update conversation set busy=false").update();
     }
 
-    record Entry(UUID id, String question, @JsonInclude(JsonInclude.Include.NON_NULL) ConversationOrganization organization) {}
+    public record Entry(UUID id, String question, @JsonInclude(JsonInclude.Include.NON_NULL) ConversationOrganization organization) {}
 
     @Transactional
     public void organize(UUID id, ConversationOrganization.Change change) {
@@ -46,7 +46,7 @@ class Conversations {
                 .param(1, next.title()).param(2, next.favorite()).param(3, next.revision()).param(4, id).update();
     }
 
-    List<Entry> list() {
+    public List<Entry> list() {
         return db.sql("""
                 select t.conversation_id,t.question%s from conversation_turn t
                 join (select c.id,min(s.turn_order) as first_turn,max(s.turn_order) as latest_turn

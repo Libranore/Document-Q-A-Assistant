@@ -107,8 +107,8 @@ type Assistant = {
   remember: (id?: string) => void
 }
 
-export function PersonalHistory({ identity, assistant }: { identity: Identity; assistant?: Assistant }) {
-  const [id, select] = useState(assistant?.conversation)
+export function PersonalHistory({ identity, assistant, initial }: { identity: Identity; assistant?: Assistant; initial?: string }) {
+  const [id, select] = useState(assistant?.conversation ?? initial)
   const [text, type] = useState(assistant?.draft?.text ?? '')
   const [detail, setDetail] = useState(assistant?.draft?.detail ?? '')
   const [choice, setChoice] = useState<Choice | undefined>(() => {

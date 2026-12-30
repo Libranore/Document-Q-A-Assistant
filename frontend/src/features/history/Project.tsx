@@ -15,7 +15,7 @@ import { RequestError, type Identity, type Project } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 
-type Props = { identity: Identity; project: Project; assistant?: ProjectAssistant }
+type Props = { identity: Identity; project: Project; initial?: string; assistant?: ProjectAssistant }
 type Entry = { id: string; question: string }
 type Chat = Entry & {
   scope: string; detail?: Detail; depth?: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
@@ -105,7 +105,7 @@ function Workspace(props: Props) {
   const history = useRead<Entry[]>(props, '/conversations?history=true')
   const listing = useRead<Listing>(props, '/repositories')
   const { assistant } = props
-  const [selected, select] = useState<string | undefined>(assistant?.draft?.selected)
+  const [selected, select] = useState<string | undefined>(assistant?.draft?.selected ?? props.initial)
   const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected), active)
   const [repository, setRepository] = useState(assistant?.draft?.fields?.repository ?? '')
   const [estimate, setEstimate] = useState<Estimate>()
