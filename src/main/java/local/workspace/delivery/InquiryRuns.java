@@ -168,11 +168,36 @@ class InquiryRuns {
         return data.db.query("""
             select status,reason,phase,due,(select count(*) from delivery_inquiry_event where chat=r.chat and description='' and event_id<>'retry'),
                    wait_ms,waiting_since from delivery_inquiry r where chat=?
-            """,(r,i)->{
-            boolean expired=r.getString(1).equals("running") && r.getLong(4)<=time;
-            String pending="stopped".equals(r.getString(1))?"":Phase.read(r.getString(3)).pending;
-            return new Progress(expired?"paused":r.getString(1),expired?"工作进程中断，租约已过期":r.getString(2),pending,r.getInt(5),r.getLong(6)+(r.getLong(7)==0?0:Math.max(0,time-r.getLong(7))),completed);
-        },key).stream().findFirst().orElse(new Progress("complete","","",0,0,List.of()));
+            """,(r,i)->progress(r,time,completed),key).stream().findFirst().orElse(new Progress("complete","","",0,0,List.of()));
+    }
+    private Progress progress(java.sql.ResultSet r,long time,List<String> completed) throws java.sql.SQLException {
+        boolean expired=r.getString(1).equals("running") && r.getLong(4)<=time;
+        String pending="stopped".equals(r.getString(1))?"":Phase.read(r.getString(3)).pending;
+        return new Progress(expired?"paused":r.getString(1),expired?"工作进程中断，租约已过期":r.getString(2),pending,r.getInt(5),
+            r.getLong(6)+(r.getLong(7)==0?0:Math.max(0,time-r.getLong(7))),completed);
+    }
+
+    record Activity(Instant at,Progress run,boolean partial,boolean deep,boolean retried) {}
+    Map<String,Activity> activities(String project,String account) {
+        long time=now();
+        var rows=new HashMap<String,Activity>();
+        data.db.query("""
+            select r.status,r.reason,r.phase,r.due,0,r.wait_ms,r.waiting_since,c.id,c.payload,c.cutoff,
+                exists(select 1 from delivery_inquiry_event where chat=c.id and event_id='retry'),e.description
+            from delivery_inquiry r join delivery_chat c on c.id=r.chat
+            left join delivery_inquiry_event e on e.chat=c.id and e.description<>''
+            where c.project=? and c.account=? order by c.id,e.event_id
+            """,r->{
+                String key=r.getString(8);
+                if(!rows.containsKey(key)) {
+                    var tree=sync.decode(r.getString(9),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+                    var at=Instant.parse(tree.path("followUp").path("askedAt").asText(r.getString(10)));
+                    rows.put(key,new Activity(at,progress(r,time,new ArrayList<>()),tree.path("answer").path("partial").asBoolean(),
+                        "deep".equals(tree.path("depth").asText()),r.getBoolean(11)));
+                }
+                if(r.getString(12)!=null) rows.get(key).run.completed.add(r.getString(12));
+            },project,account);
+        return rows;
     }
     void advance(String project,String key,String account) {
         projects.require(project,account);

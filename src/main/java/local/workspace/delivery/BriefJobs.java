@@ -49,7 +49,9 @@ class BriefJobs {
         }
     }
     record Status(String jobId,long generation,String project,Topic topic,Window window,String factsRevision,String accessRevision,String state,
-                  String result,Instant analyzedAt) {}
+                  String result,Instant analyzedAt) {
+        boolean canRetry() {return Set.of("failed","cancelled").contains(state);}
+    }
     private static final Set<String> REPLACE=Set.of("failed","stale","cancelled","uncertain","dead");
     private static String id() {return UUID.randomUUID().toString();}
 
@@ -170,6 +172,20 @@ class BriefJobs {
                 """,valid?state:"stale",success?text:null,success?now:null,retryAt,claim.id(),claim.execution(),now);
             return valid && changed==1;
         }));
+    }
+
+    // Serialize a center command with business-page refreshes of the same target.
+    Status command(String account,String job,boolean retry) {
+        return data.tx.execute(tx->{
+            var target=data.db.queryForList("select job_id from brief_target where account=? and job_id=? for update",
+                String.class,account,job);
+            if(target.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            var current=get(account,job);
+            if("stale".equals(current.state)) throw new ResponseStatusException(NOT_FOUND);
+            if(!retry) return cancel(account,job);
+            if(!current.canRetry()) throw new ResponseStatusException(CONFLICT);
+            return refresh(account,new Scope(current.window,current.factsRevision,current.accessRevision,current.project,false,current.topic));
+        });
     }
 
     Status cancel(String account,String job) {
