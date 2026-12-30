@@ -308,6 +308,8 @@ isolated('审批依据单独失权或 MR 换提交时列表不复用旧确认',a
     if(mode==='rules') await control('hide-rules','POST');
     else await stageTo('new');
     expect(await count()).toBe(0);
+    expect((await detail()).items[0].pending).toBe(false);
+    expect(await count()).toBe(0);
   }
 });
 

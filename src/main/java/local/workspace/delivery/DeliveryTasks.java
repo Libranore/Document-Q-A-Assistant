@@ -584,7 +584,19 @@ class DeliveryTasks {
             var source=sync.verified(project,account,task.issueRepositoryId);
             if(source==null || !source.healthy()) return Optional.empty();
             var view=readableReport(project,task,account,membership,false,null,source);
-            return view.target()==null?Optional.empty():Optional.of(view);
+            if(view.target()==null || view.snapshots().isEmpty()) return Optional.empty();
+            if(view.status()==Status.IN_PROGRESS) {
+                // Reopening a duty must not attest an older snapshot against a newly observed head.
+                // An intentionally selected historical revision has a separate observed head.
+                var versions=view.latest().versions();
+                if(!task.needsMultiReport() && !view.mergeRequests().isEmpty()) {
+                    var mr=view.mergeRequests().get(0);
+                    var observed=data.db.queryForObject("select observed_head from delivery_task where id=?",String.class,id);
+                    versions=List.of(new TestedVersion(mr.repositoryId(),mr.mr(),observed));
+                }
+                if(!currentVersions(project,account,view.mergeRequests(),versions)) return Optional.empty();
+            }
+            return Optional.of(view);
         } catch(ResponseStatusException inaccessible) {
             return Optional.empty();
         }
