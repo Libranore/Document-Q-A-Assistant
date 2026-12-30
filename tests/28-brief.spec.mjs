@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { broker, namesrv } from './brief-rocketmq.mjs'
 import { startRedis } from './redis-server.mjs'
 import { randomUUID } from 'node:crypto'
@@ -116,11 +116,13 @@ test('真实 RocketMQ 离线不执行，恢复补投，按组去重并复用本�
   const db = database(info)
   const api = await playwright.request.newContext({ baseURL })
   const calls = []
+  let firstDispatch
   let release
   const paused = new Promise(resolve => { release = resolve })
   const provider = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
+    if (!calls.length) firstDispatch = performance.now()
     calls.push(JSON.parse(body))
     if (calls.length === 2) await paused
     res.end(JSON.stringify({ choices: [{ message: { content: '今日无未结职责，可查看近期动态。' } }], usage: { total_tokens: 33 } }))
@@ -139,7 +141,9 @@ test('真实 RocketMQ 离线不执行，恢复补投，按组去重并复用本�
     await register(api, login())
     const data = await scope(api)
     const refresh = () => api.post(root + '/refresh', { data })
+    const requested = performance.now()
     const response = await refresh()
+    const accepted = performance.now()
     expect(response.status()).toBe(202)
     const { jobId } = await response.json()
     const status = async () => (await api.get(root + '/' + jobId)).json()
@@ -155,7 +159,9 @@ test('真实 RocketMQ 离线不执行，恢复补投，按组去重并复用本�
     const envelope = JSON.parse(readFileSync(info.outputPath('envelope.json'), 'utf8'))
     expect(envelope).toEqual({ jobId, traceId: jobId, eventId: expect.stringMatching(/^[a-f0-9-]{36}$/),
       occurredAt: expect.any(Number), type: 'BriefRequested', contract: 1 })
+    const hitStart = performance.now()
     const hit = await refresh()
+    const cachedMs = [performance.now() - hitStart]
     expect(hit.status()).toBe(200)
     expect(await hit.json()).toMatchObject({ jobId, state: 'complete' })
     expect(calls).toHaveLength(1)
@@ -166,6 +172,20 @@ test('真实 RocketMQ 离线不执行，恢复补投，按组去重并复用本�
     expect(usage.groups).toMatchObject([{ key: jobId, totals: {
       calls: 1, cacheHits: 1, retries: 0, tokens: 33, costMicros: 33,
     } }])
+    // Keep the original one-hit accounting assertion above. Time four more
+    // authorized reuses without allowing a second model invocation.
+    for (let i = 0; i < 4; i++) {
+      const start = performance.now()
+      const cached = await refresh()
+      cachedMs.push(performance.now() - start)
+      expect(cached.status()).toBe(200)
+      expect(await cached.json()).toMatchObject({ jobId, state: 'complete' })
+    }
+    expect(calls).toHaveLength(1)
+    expect(firstDispatch).toBeGreaterThan(accepted)
+    writeFileSync(info.outputPath('brief-timings.json'), JSON.stringify({
+      acceptedMs: accepted - requested, offlineQueueToProviderMs: firstDispatch - accepted, cachedMs,
+    }))
     const owner = await playwright.request.newContext({ baseURL })
     try {
       await register(owner, login())
@@ -379,7 +399,6 @@ test('到达投递上限的旧租约进入死信，可按作业与事件定位�
 })
 
 test('容量隔离：项目预算、供应方、全局和后台并发上限保留交互名额', async ({}, info) => {
-  const { writeFileSync } = await import('node:fs')
   const { delimiter } = await import('node:path')
   info.outputPath('Capacity.java')
   const dir = info.outputDir
@@ -443,7 +462,6 @@ public class Capacity {
 test('真实消费断点：事务已提交丢失偏移，重投确认后进程退出，重启仅发布一次', async ({ playwright }, info) => {
   test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要隔离的 RocketMQ')
   test.setTimeout(210000)
-  const { writeFileSync } = await import('node:fs')
   const db = database(info)
   const api = await playwright.request.newContext({ baseURL })
   const redis = startRedis(redisPort)
