@@ -32,7 +32,10 @@ final class KeywordTerms {
         if(QuickLookup.analysis(question)) return baseline.get();
         var targets=QuickLookup.targets(question);
         var context=new HashSet<String>();
-        if(!targets.isEmpty()) addBigrams(question.replaceAll("错误码|参数|字段|状态码|配置项|什么意思|含义|表示"," "),context);
+        // Generic question wording can also occur in a heading or definition. It must
+        // not outweigh a business qualifier or break a tie for an unqualified code.
+        if(!targets.isEmpty()) addBigrams(question.replaceAll(
+            "错误码|参数|字段|状态码|配置项|请问|什么意思|是什么|含义|表示|(?:如何|怎么)(?:处理|解决|理解|使用|办)?"," "),context);
         String phrase=question.strip().replaceFirst("[？?。]+$","");
         if(targets.isEmpty() && !phrase.matches("[\\p{IsHan}]{2,40}")) return baseline.get();
         var exact=new ArrayList<Hit>();
