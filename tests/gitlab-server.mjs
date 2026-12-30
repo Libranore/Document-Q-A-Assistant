@@ -3,6 +3,7 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const todoStates = new Map()
 const deepReads = new Map()
 const toolReads = []
 const selectedReads = []
@@ -25,6 +26,12 @@ const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), reading
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
+  if (url.pathname === '/todo-state') {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    todoStates.set(url.searchParams.get('key'), JSON.parse(body))
+    return send({})
+  }
   if(url.pathname==='/integration') {
     let body=''; for await(const chunk of req) body+=chunk;
     const rows=JSON.parse(body).map((result,index)=>({id:101+index,body:'交付测试\n'+JSON.stringify(result)}));
@@ -142,6 +149,13 @@ createServer(async(req,res)=>{
     if(req.method==='DELETE') set.delete(key); else set.add(key);
     return send({});
   }
+  if (url.pathname === '/api/v4/todos' && userId === 4304) {
+    const id = Number(url.searchParams.get('project_id'))
+    const row = { id: 87, project: { id }, state: 'pending', target_type: 'MergeRequest',
+      target: { id: id * 100 + 1, project_id: id, iid: 12 },
+      action_name: id === 31 ? 'review_requested' : 'review_changes_requested' }
+    return send(todoStates.get(userId + '/' + id)?.done ? [] : [row, row])
+  }
   const visibleProjects=new Map(repositories);
   if(updates.has(userId+'/rename')) {
     visibleProjects.delete('team/frontend');
@@ -168,7 +182,7 @@ createServer(async(req,res)=>{
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if (userId === 9929 && updates.has('9929/timeout') && url.pathname.endsWith('/repository/tree')) return send({}, 504)
   if(match && !allowed(projectPath)) return send({},403);
-  if((userId === 4101 || (userId >= 25001 && userId <= 25009) || [921,922,923,924,9836,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if((userId === 4101 || (userId >= 25001 && userId <= 25009) || [4301,4302,4303,4304,4305,4306,4307,921,922,923,924,9836,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     const run = deepReads.get(token)
@@ -195,6 +209,16 @@ createServer(async(req,res)=>{
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
+    if (userId >= 4301 && userId <= 4307) {
+      if (path === '/merge_requests/12') return send({
+        project_id: id, target_project_id: id, iid: 12, sha, id: id * 100 + 1,
+        updated_at: date(1), state: 'opened', title: '支付变更 ' + id,
+        reviewers: [{ id: 4304 }], author: { id: id === 21 ? 4304 : 4301 }
+      })
+      Object.assign(issue, { project_id: id, title: '核对发布 ' + id, state: 'opened',
+        assignees: [{ id: [4302, 4306].includes(userId) ? 4301 : userId, username: 'reader4302' }], author: { id: 4302 },
+        ...todoStates.get(key) })
+    }
     if(!path && updates.has(userId+'/metadata-offline-'+id)) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
     if(path==='/repository/tree' && heldRepositories.has(key)) {
