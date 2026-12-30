@@ -7,7 +7,8 @@ export const namesrv = '127.0.0.1:18530'
 // Use only the distribution's libraries. The store, logs and consumer offsets live under this test.
 // RocketMQ 5.5's replication port ignores bindAddress. Skip that listener during single-node startup,
 // then return to standalone commit offsets before the client is allowed to publish anything.
-export function broker(info, loseOffset = false) {
+export function broker(info, loseOffset = false, port = 18530) {
+  const namesrv = '127.0.0.1:' + port
   const cwd = info.outputDir
   const home = resolve(process.env.BRIEF_ROCKETMQ_HOME)
   const cp = '.' + delimiter + resolve(home, 'lib', '*')
@@ -29,7 +30,7 @@ public class LocalRocketMQ {
     }
     public static void main(String[] args) throws Exception {
         System.setProperty("rocketmq.remoting.version", String.valueOf(org.apache.rocketmq.common.MQVersion.CURRENT_VERSION));
-        var ns = new NamesrvController(new NamesrvConfig(), server(18530));
+        var ns = new NamesrvController(new NamesrvConfig(), server(${port}));
         if (!ns.initialize()) throw new IllegalStateException();
         ns.getRemotingServer().start();
         ns.getRemotingClient().updateNameServerAddressList(java.util.List.of("${namesrv}"));
@@ -48,7 +49,7 @@ public class LocalRocketMQ {
         store.setMappedFileSizeConsumeQueue(10000);
         store.setMessageIndexEnable(false);
         store.setTimerWheelEnable(false);
-        var broker = new BrokerController(config, server(18534), new NettyClientConfig(), store);
+        var broker = new BrokerController(config, server(${port + 4}), new NettyClientConfig(), store);
         if (!broker.initialize()) throw new IllegalStateException();
         if (${loseOffset}) {
             broker.setConsumerOffsetManager(new org.apache.rocketmq.broker.offset.ConsumerOffsetManager(broker) {

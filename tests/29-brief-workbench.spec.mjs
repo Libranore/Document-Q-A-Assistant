@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { broker, namesrv } from './brief-rocketmq.mjs'
+import { broker } from './brief-rocketmq.mjs'
 import { startRedis } from './redis-server.mjs'
 
 import { test, expect } from '@playwright/test'
@@ -120,8 +120,9 @@ test('仅可见范围订阅，连续发布合并更新，周期检查不重复�
   }
 })
 
-// Explicitly serialized with ticket 28 because the isolated broker fixture owns fixed ports.
-if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外发同范围统计', async ({ playwright }, info) => {
+// Keep the dynamic brief regression in the full run, isolated from ticket 28's broker.
+test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外发同范围统计', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要本地 RocketMQ')
   test.setTimeout(155000)
   const api = await playwright.request.newContext({ baseURL })
   const owner = await playwright.request.newContext({ baseURL })
@@ -142,7 +143,9 @@ if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17
   await once(provider, 'listening')
   const url = 'http://127.0.0.1:' + provider.address().port + '/fixture'
   const redis = startRedis(redisPort)
-  const queue = broker(info)
+  const brokerPort = 20293
+  const namesrv = '127.0.0.1:' + brokerPort
+  const queue = broker(info, false, brokerPort)
   const app = start(info, {
     BRIEF_NAMESRV: namesrv, BRIEF_TOPIC: 'BriefTest', BRIEF_GROUP: 'BriefTestConsumer',
     MANUAL_MODEL_URL: url, MANUAL_MODEL_TIMEOUT: '15000', DELIVERY_MODEL_LIMIT: '30',
