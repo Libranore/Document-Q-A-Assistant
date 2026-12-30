@@ -17,9 +17,10 @@ class WorkbenchTodos {
     private final RepositorySync sync;
     private final DeliveryTasks reports;
     private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
-    private final TodoVerifications verifications=new TodoVerifications();
+    private final TodoVerifications verifications;
 
-    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,DeliveryTasks reports) {
+    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,DeliveryTasks reports,TodoVerifications verifications) {
+        this.verifications=verifications;
         this.reports=reports;
         this.data=data;
         this.projects=projects;
@@ -32,7 +33,7 @@ class WorkbenchTodos {
                 String status,int cycle,String at,Plan plan,Instant deadline) {
         String key() { return task+"/"+role+"/"+cycle; }
     }
-    record Page(String asOf,String zone,String coverage,String factsRevision,int count,List<Item> items,String nextCursor) {}
+    record Page(String asOf,String zone,String coverage,String factsRevision,int count,List<Item> items,String nextCursor,String verification) {}
 
     @PostMapping("/{project}/{task}")
     Map<String,Integer> assign(@PathVariable String project,@PathVariable String task,@RequestBody Plan input,
@@ -82,7 +83,7 @@ class WorkbenchTodos {
         return page(filter,project,source,priority,cursor,request,null);
     }
 
-    // Only the explicitly opened duty may inspect remote evidence. Polling and pagination stay local.
+    // Only an explicitly opened duty may project a report and establish a new proof.
     @GetMapping("/{project}/{task}")
     Page detail(@PathVariable String project,@PathVariable String task,
                 @RequestParam(required=false) String cursor,HttpServletRequest request) {
@@ -99,8 +100,11 @@ class WorkbenchTodos {
         String login=(String)request.getSession(false).getAttribute("generation");
         var key=selected==null?null:new TodoVerifications.Key(account,project,selected);
         var attempt=key==null?null:verifications.begin(key,login);
-        var before=key==null?null:DutyCycles.authorized(data,sync,account);
-        Set<String> checked=selected==null?Set.of():verifiedCycles(project,selected,account);
+        var before=DutyCycles.authorized(data,sync,account);
+        Set<String> checked=selected==null?Set.of():verifiedCycles(project,selected,account,attempt);
+        Map<TodoVerifications.Key,TodoVerifications.Check> proofs=
+            selected==null && filter!=Filter.completed && !source.equals("evidence")
+                ?verifications.readable(account,login,project,before,sync):Map.of();
         // An offline source can mark itself unhealthy during verification. Use the resulting
         // local permissions and check them again after projecting the page.
         var access=DutyCycles.authorized(data,sync,account);
@@ -139,8 +143,8 @@ class WorkbenchTodos {
                             attempt.stage(version);
                     } else if(!closed && generation!=null) {
                         var subject=new TodoVerifications.Key(account,space,task);
-                        var proof=verifications.match(subject,login,version);
-                        if(proof!=null) {
+                        var proof=proofs.get(subject);
+                        if(proof!=null && proof.matches(version)) {
                             used.put(subject,proof);
                             visible=true;
                         }
@@ -204,9 +208,10 @@ class WorkbenchTodos {
         if(attempt!=null) verifications.finish(key,attempt,latest);
         else verifications.requireCurrent(used,latest);
         return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
-            items.subList(start,end),end<items.size()?token(end,revision):null);
+            items.subList(start,end),end<items.size()?token(end,revision):null,
+            attempt==null?null:attempt.revision);
     }
-    private Set<String> verifiedCycles(String project,String task,String account) {
+    private Set<String> verifiedCycles(String project,String task,String account,TodoVerifications.Check attempt) {
         if(data.db.queryForList("""
             select 1 from delivery_task t join delivery_duty_cycle c on c.task=t.id
             where t.project=? and t.id=? and t.draft_version is null and c.checked_by=? and c.access_key<>''
@@ -214,7 +219,10 @@ class WorkbenchTodos {
             """,Integer.class,project,task,account,account,account).isEmpty()) return Set.of();
         try(var reads=sync.git.beginTodos()) {
             var stamps=new HashSet<String>();
-            for(var snapshot:reports.visibleChecks(project,task,account))
+            var visible=reports.visibleChecks(project,task,account);
+            if(visible.isEmpty()) return Set.of();
+            attempt.bind(project,visible.get());
+            for(var snapshot:visible.get().snapshots()) if(snapshot.fullyVisible())
                 stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
             return stamps;
         } catch(GitLab.BudgetExceeded limit) {

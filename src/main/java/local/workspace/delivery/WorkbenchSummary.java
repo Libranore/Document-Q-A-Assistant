@@ -18,7 +18,11 @@ class WorkbenchSummary {
     private final RepositorySync sync;
     private final SummaryEvidence evidenceReader;
 
-    WorkbenchSummary(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,SummaryEvidence evidenceReader) {
+    private final TodoVerifications verifications;
+
+    WorkbenchSummary(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,SummaryEvidence evidenceReader,
+                     TodoVerifications verifications) {
+        this.verifications=verifications;
         this.evidenceReader=evidenceReader;
         this.data=data;
         this.projects=projects;
@@ -31,7 +35,7 @@ class WorkbenchSummary {
     record Source(String repository,int mr,String sha,String at,String accessKey) {}
     record Sections(Tasks tasks,Evidence evidence) {}
     record Result(String asOf,String factsRevision,Sections sections,String accessRevision) {}
-    record Access(String accessRevision) {}
+    record Access(String accessRevision,boolean confirmationCurrent) {}
 
     // Used only by an open drawer. Never refresh GitLab or the report on a timer.
     @GetMapping("/projects/{project}/tasks/{task}/summary/access")
@@ -40,7 +44,10 @@ class WorkbenchSummary {
         String account=Accounts.current(request);
         projects.require(project,account);
         if(shown!=null) evidenceReader.requireSources(project,account,shown);
-        return new Access(accessRevision(account,project,task));
+        String proof=request.getHeader("X-Todo-Verification");
+        boolean current=proof==null || verifications.current(new TodoVerifications.Key(account,project,task),
+            (String)request.getSession(false).getAttribute("generation"),proof,data,sync);
+        return new Access(accessRevision(account,project,task),current);
     }
 
     private String accessRevision(String account,String project,String task) {

@@ -17,7 +17,7 @@ const hiddenTrees=new Set(), replaced=new Set(), hiddenMrs=new Set(), offline=ne
 // The recovery drill restarts the GitLab fixture with each restored database.
 const repositories=new Map([['team/pay',21],['team/collab',12],['team/frontend',31],['team/docs',32],['team/hidden',33],
   ['delivery/recovery',105]]);
-const dutyReads=new Map();
+const dutyReads=new Map(), dutyMerges=new Map();
 const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -48,6 +48,11 @@ createServer(async(req,res)=>{
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/duty-merges') {
+    const key=url.searchParams.get('token'),reads=dutyMerges.get(key);
+    if(req.method==='PUT') dutyMerges.set(key,0); else dutyMerges.delete(key);
+    return send({reads});
+  }
   if(url.pathname==='/duty-reads') {
     const key=url.searchParams.get('token'),reads=dutyReads.get(key);
     if(req.method==='PUT') dutyReads.set(key,0); else dutyReads.delete(key);
@@ -86,6 +91,7 @@ createServer(async(req,res)=>{
   }
   const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+)(?:-renewed)?)$/);
   const token=bearer?.[1] || req.headers['private-token'];
+  if(dutyMerges.has(token) && url.pathname.endsWith('/merge_requests/8')) dutyMerges.set(token,dutyMerges.get(token)+1);
   if(dutyReads.has(token) && url.pathname.endsWith('/issues/17')) dutyReads.set(token,dutyReads.get(token)+1);
   if(token==='oauth-secret-709' && url.pathname.endsWith('/merge_requests')) {
     await new Promise(resolve=>setTimeout(resolve,3100));

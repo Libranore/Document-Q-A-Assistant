@@ -255,7 +255,7 @@ for(const [title,stage,filter,priority] of [
     expect((await list()).items).toMatchObject([expected]);
     await control('hide-mr','POST');
     try {
-      expect((await detail()).items[0]).toMatchObject({cycle:0,pending:false});
+      // Direct list refresh must revoke the proof before any explicit detail check.
       expect(await list(filter)).toMatchObject({items:[],count:0,coverage:'partial'});
       const unknown=(await list()).items[0];
       expect(unknown).toMatchObject({cycle:0,priority:'P2',pending:false});
@@ -264,6 +264,12 @@ for(const [title,stage,filter,priority] of [
     expect((await list(filter)).count).toBe(0);
     expect((await detail()).items).toMatchObject([expected]);
     expect((await list(filter)).count).toBe(1);
+    await control('hide-mr','POST');
+    try {
+      expect((await detail()).items[0]).toMatchObject({cycle:0,pending:false});
+      expect((await list(filter)).count).toBe(0);
+    } finally {await control('hide-mr','DELETE')}
+    expect((await detail()).items).toMatchObject([expected]);
     expect((await api.delete(root+'/connection')).ok()).toBeTruthy();
     expect((await list(filter)).count).toBe(0);
   });
@@ -289,6 +295,8 @@ isolated('刷新摘要期间遮蔽确认结论，MR 撤权后不再出现优先�
     await expect(dialog).toContainText('核实优先级 P0 · 交付测试失败');
     await control('hide-mr','POST');
     expect((await detail()).items[0].cycle).toBe(0);
+    await expect(dialog).toContainText('确认依据尚未核实',{timeout:10000});
+    await expect(dialog).not.toContainText(/核实优先级|交付测试失败/);
     await page.route('**/summary',async route=>{await held; await route.continue()});
     await dialog.getByRole('button',{name:'刷新摘要'}).click();
     await expect(dialog).toContainText('正在读取摘要');
@@ -307,7 +315,7 @@ test('开发代理允许单项核对 GET 和同源安排 POST，拒绝越界访�
   execFileSync(process.execPath,['tests/todo-proxy.mjs'],{windowsHide:true});
 });
 
-isolated('同源待办列表与翻页只读本地，单项核对复用读取，慢来源仅保留本地职责',async({duties:api})=>{
+isolated('同源待办列表与翻页只读本地，单项核对复用读取，慢来源仅保留本地职责',async({duties:api,browser})=>{
   test.setTimeout(240000);
   await register(api);
   const {id}=await post(api,'/api/projects',{name:'待办复核范围'});
@@ -364,12 +372,34 @@ isolated('同源待办列表与翻页只读本地，单项核对复用读取，�
   const ranked=await list();
   expect(ranked.reads).toBe(0);
   expect(ranked.items[0]).toMatchObject({task:task.id,priority:'P0',cycle:1});
+  const another=page.items.find(i=>i.role==='confirm' && i.task!==task.id);
+  expect((await confirmation(api,id,another.task)).items[0].priority).toBe('P0');
+  await control('duty-merges','PUT');
+  const shared=await list();
+  expect(await (await control('duty-merges','DELETE')).json()).toEqual({reads:1});
+  expect(shared.reads).toBe(0);
+  expect(shared.items.filter(i=>i.priority==='P0')).toHaveLength(2);
   await control('hide-mr','POST');
   try {
+    expect((await list({priority:'P0'})).count).toBe(0);
     const hidden=await detail();
     expect(hidden.items.every(row=>row.cycle===0 && row.priority==='P2')).toBe(true);
     expect(hidden.coverage).toBe('partial');
   } finally {await control('hide-mr','DELETE')}
+  const preview=await browser.newPage({storageState:await api.storageState()});
+  try {
+    const conflicts=[];
+    preview.on('response',r=>{if(r.url().includes('/todos?') && r.status()===409) conflicts.push(r.url())});
+    await preview.goto('http://127.0.0.1:18770/workbench/');
+    await preview.getByRole('button',{name:'更多待办'}).click();
+    await preview.getByRole('button',{name:/确认 · 待办复核范围/}).click();
+    await preview.getByRole('button',{name:'核对本项交付'}).click();
+    await expect(preview.getByRole('dialog')).toContainText('核实优先级 P0');
+    await preview.keyboard.press('Escape');
+    await expect(preview.getByRole('button',{name:'首批待办'})).toHaveCount(0);
+    await expect(preview.getByRole('button',{name:/P0 确认 · 待办复核范围/})).toHaveCount(1);
+    expect(conflicts).toEqual([]);
+  } finally {await preview.close()}
   await control('hold-task-tool','PUT');
   try {
     const slow=await detail();

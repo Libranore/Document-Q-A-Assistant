@@ -577,16 +577,16 @@ class DeliveryTasks {
         return readableReport(project,task,account,membership,refresh,selected,sync.access(project,account,task.issueRepositoryId));
     }
     // Re-project stored reports with the reader's current source access. No investigation or formal read.
-    List<Snapshot> visibleChecks(String project,String id,String account) {
+    Optional<View> visibleChecks(String project,String id,String account) {
         try {
             var membership=projects.require(project,account);
             var task=task(project,id,false);
             var source=sync.verified(project,account,task.issueRepositoryId);
-            if(source==null || !source.healthy()) return List.of();
+            if(source==null || !source.healthy()) return Optional.empty();
             var view=readableReport(project,task,account,membership,false,null,source);
-            return view.target()==null?List.of():view.snapshots().stream().filter(Snapshot::fullyVisible).toList();
+            return view.target()==null?Optional.empty():Optional.of(view);
         } catch(ResponseStatusException inaccessible) {
-            return List.of();
+            return Optional.empty();
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,

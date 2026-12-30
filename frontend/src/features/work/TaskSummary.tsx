@@ -19,7 +19,8 @@ type Facts = {
   sections: { tasks: Section<Task> & { count?: number; nextCursor?: string | null }; evidence: Section<Evidence> }
 }
 
-type Verify = (signal: AbortSignal) => Promise<string>
+type Confirmation = { text: string; revision?: string }
+type Verify = (signal: AbortSignal) => Promise<Confirmation>
 type Query = { generation: string; project?: string; task?: string; revision?: string; cursor?: string; verify?: Verify }
 
 function useFacts({ generation, project, task, revision, cursor, verify }: Query) {
@@ -32,7 +33,7 @@ function useFacts({ generation, project, task, revision, cursor, verify }: Query
   return useQuery({
     queryKey: [generation, project ?? 'me', 'workbench', task ?? 'overview', revision, cursor, !!verify],
     gcTime: verify ? 0 : undefined,
-    queryFn: async ({ signal }): Promise<Facts & { confirmation?: string }> => {
+    queryFn: async ({ signal }): Promise<Facts & { confirmation?: Confirmation }> => {
       // A refresh must mask both results and discard them together if the drawer changes.
       const [response, confirmation] = await Promise.all([
         fetch('/api/workbench' + path, {
@@ -60,23 +61,26 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen, 
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision, verify })
   const access = result.data?.accessRevision
   const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
+  const proof = result.data?.confirmation?.revision
   const check = useQuery({
-    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access, sources],
+    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access, sources, proof],
+    gcTime: 0,
     enabled: !!access,
     refetchInterval: 2000,
     queryFn: async ({ signal }) => {
       const path = '/api/workbench/projects/' + encodeURIComponent(task.projectId)
         + '/tasks/' + encodeURIComponent(task.taskId) + '/summary/access'
       const headers = new Headers({ 'X-Session-Generation': generation })
+      if (proof) headers.set('X-Todo-Verification', proof)
       if (sources) headers.set('X-Preview-Sources', sources)
       const response = await fetch(path, {
         signal, headers, cache: 'no-store', redirect: 'error',
       })
       if (!response.ok) throw new RequestError(response.status)
-      return (await response.json()).accessRevision === access
+      return await response.json() as { accessRevision: string; confirmationCurrent: boolean }
     },
   })
-  const invalid = check.isError || check.data === false
+  const invalid = check.isError || (check.isSuccess && check.data.accessRevision !== access)
   useEffect(() => { if (invalid) setOpen(false) }, [invalid, setOpen])
   if (invalid) return null
   const current = result.data?.sections.tasks.items.find(item =>
@@ -94,7 +98,9 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen, 
   const { evidence } = result.data.sections
   return (
     <>
-      {result.data.confirmation && <p role="status">{result.data.confirmation}</p>}
+      {result.data.confirmation && <p role="status">
+        {proof && !check.data?.confirmationCurrent ? '确认依据尚未核实，请打开完整报告。' : result.data.confirmation.text}
+      </p>}
       <p className="mt-3 font-medium">{projectName} · 交付任务 {task.taskId.slice(0, 8)}</p>
       <p className="mt-1 text-sm text-muted">截至 {time(result.data.asOf)} · 仅预览，不记录正式阅读</p>
       <div className="my-5 rounded-xl bg-sidebar p-4">

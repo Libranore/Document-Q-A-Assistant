@@ -11,14 +11,14 @@ type Item = {
   priority: string; reason: string; status: string; due?: string; at?: string
   closed: boolean; unassigned: boolean; plan?: { version: number; term: number; assignee?: string }
 }
-type Page = { items: Item[]; count: number; zone: string; coverage: string; nextCursor?: string }
+type Page = { items: Item[]; count: number; zone: string; coverage: string; nextCursor?: string; verification?: string }
 const label = { confirm: '确认', evidence: '补证' }
 const key = (item: Item) => [item.task, item.role, item.cycle].join('/')
 const filters = { all: '全部', today: '今天', overdue: '逾期', pending: '待确认', completed: '已完成' }
 const endpoint = '/api/workbench/todos'
 
 async function confirmation(item: Item, generation: string, signal: AbortSignal) {
-  const unknown = '确认依据尚未核实，请打开完整报告。'
+  const unknown = { text: '确认依据尚未核实，请打开完整报告。' }
   try {
     const response = await fetch(endpoint + '/' + item.project + '/' + item.task, {
       headers: { 'X-Session-Generation': generation }, signal, cache: 'no-store', redirect: 'error',
@@ -26,7 +26,8 @@ async function confirmation(item: Item, generation: string, signal: AbortSignal)
     if (!response.ok) return unknown
     const data: Page = await response.json()
     const current = data.items.find(row => !row.closed && row.role === 'confirm' && row.task === item.task && row.account === item.account)
-    return current?.cycle ? `核实优先级 ${current.priority} · ${current.reason}` : unknown
+    return current?.cycle && data.verification
+      ? { text: `核实优先级 ${current.priority} · ${current.reason}`, revision: data.verification } : unknown
   } catch { return unknown }
 }
 
@@ -68,7 +69,10 @@ export function Todos({ identity, joined }: Space) {
   function setOpen(open: boolean) {
     if (open) void client.cancelQueries({ queryKey: [identity.generation, 'todos'] })
     show(open ? key(current) : '')
-    if (!open && canVerify) void client.resetQueries({ queryKey: [identity.generation, 'todos'] })
+    if (!open && canVerify) {
+      if (params.cursor) change('cursor', '')
+      void client.resetQueries({ queryKey: [identity.generation, 'todos'] })
+    }
   }
   async function assign(item: Item, form: HTMLFormElement) {
     if (saving) return
