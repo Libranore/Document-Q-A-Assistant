@@ -68,7 +68,7 @@ class CandidateSearch {
                 if(!candidates.notice().isBlank()) coverage.put("keyword",candidates.notice());
                 QuestionTools.checkDeadline();
                 routes.put("keyword",KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,
-                    ()->search.rank(question,plan,candidates.documents(),scope.filters)));
+                    ()->search.rank(question,plan,authorized,scope.filters)));
             } else {
                 var local=local(question,plan,authorized,scope,cache);
                 cached=local.hit();

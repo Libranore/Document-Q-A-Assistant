@@ -97,8 +97,8 @@ class ProjectEvidence {
             doc.context().passage(ref.start()),heading);
     }
     record Business(String module,String name,boolean excluded) {}
-    record Sources(List<Document> documents,boolean online,List<String> roots,Map<String,Long> repositories,boolean partial) {
-        Sources(List<Document> documents,boolean online,List<String> roots) {this(documents,online,roots,Map.of(),false);}
+    record Sources(List<Document> documents,boolean online,List<String> roots,Map<String,Long> repositories,boolean partial,Map<Long,String> generations) {
+        Sources(List<Document> documents,boolean online,List<String> roots) {this(documents,online,roots,Map.of(),false,Map.of());}
         Sources(List<Document> documents,boolean online) { this(documents,online,List.of()); }
         String visibility() {return online?"个人手册、项目共享文档及本人可读 GitLab 资料":"个人手册和项目共享文档（GitLab 未连接或不可读）";}
     }
@@ -202,10 +202,13 @@ class ProjectEvidence {
                 var extra=sources(project,account,at,null,Selection.ALL,ReadMode.HISTORICAL);
                 recheck(project,account,generation,checked);
                 for(var doc:extra.documents()) if(!scope.selected(doc.ref())) docs.add(doc);
-                return new Sources(docs,extra.online(),extra.roots(),extra.repositories(),extra.partial());
+                var revisions=new HashMap<>(extra.generations());
+                revisions.putAll(generations(checked));
+                repos.putAll(extra.repositories());
+                return new Sources(docs,extra.online(),extra.roots(),repos,extra.partial(),Map.copyOf(revisions));
             }
             recheck(project,account,generation,checked);
-            return new Sources(docs,false,List.of(),repos,false);
+            return new Sources(docs,false,List.of(),repos,false,generations(checked));
         }
         if(scope==null || scope.repositoryId==null) return sources(project,account,at,null,Selection.ALL);
         if(scope.repositoryId==0) return sources(project,account,at,null,new Selection(true,Set.of()));
@@ -221,6 +224,31 @@ class ProjectEvidence {
         return sources(project,account,at,pinned,selection,ReadMode.STANDARD);
     }
     // A workbench review reads project material only. Rechecking access must not initiate reconciliation.
+    private static Map<Long,String> generations(Map<Long,RepositorySync.Access> access) {
+        var result=new HashMap<Long,String>();
+        access.forEach((id,source)->result.put(id,source.generation()));
+        return Map.copyOf(result);
+    }
+
+    // Only carry revision identifiers across retrieval, never GitLab credentials.
+    void recheckRanked(String project,String account,Sources sources) {
+        if(sources.repositories().isEmpty()) return;
+        for(var entry:sources.repositories().entrySet()) {
+            var current=sync.verified(project,account,entry.getValue());
+            if(current==null || !current.healthy() || !entry.getKey().equals(current.repository())
+                || !current.generation().equals(sources.generations().get(entry.getValue())))
+                throw new ResponseStatusException(NOT_FOUND);
+        }
+        // Detachment can also race a later repository's network check.
+        var active=new HashMap<Long,String>();
+        library.data.db.query("""
+            select s.repository_id,s.generation from delivery_repository_sync s
+            join delivery_repository r on r.project=s.project and r.instance=s.instance and r.repository_id=s.repository_id
+            where s.project=? and s.account=? and s.instance=? and s.healthy=true and r.attached=true
+            """,row->{ active.put(row.getLong(1),row.getString(2)); },project,account,sync.git.host);
+        for(long id:sources.repositories().values())
+            if(!Objects.equals(active.get(id),sources.generations().get(id))) throw new ResponseStatusException(NOT_FOUND);
+    }
     private String connectionGeneration(String project,String account) {
         return library.data.db.queryForList("""
             select generation from delivery_connection where project=? and account=? and paused=false
@@ -264,7 +292,8 @@ class ProjectEvidence {
                     .filter(entry->"tree".equals(entry.path("type").asText())).map(entry->entry.path("name").asText()).toList();
                 var current=sync.verified(project,account,number);
                 if(current==null || !current.healthy() || !current.token().equals(access.token())) continue;
-                if(review) verified.put(number,current);
+                if(!current.generation().equals(access.generation())) throw new ResponseStatusException(NOT_FOUND);
+                verified.put(number,current);
                 docs.addAll(remote);
                 roots.addAll(modules);
                 readable.put(access.repository(),number);
@@ -297,7 +326,7 @@ class ProjectEvidence {
             roots.clear();
         }
         int expected=selection.ids==null?associated.size():selection.ids.size();
-        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,review?incomplete:readable.size()<expected);
+        return new Sources(docs,!readable.isEmpty(),List.copyOf(roots),readable,review?incomplete:readable.size()<expected,generations(verified));
     }
     List<Business> businesses(String project,Sources sources) {
         var modules=new TreeSet<String>(sources.roots);

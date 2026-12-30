@@ -65,6 +65,7 @@ class ProjectSearch {
         if(selection.local()) labels.add("本地资料");
         labels.addAll(sources.repositories().keySet());
         String range=selection.ids()==null?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
+        evidence.recheckRanked(id,account,sources);
         return new Results(search.config(),scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics(),ranked.notice(),ranked.coverage(),ranked.reranked());
     }
     private static String businessLabel(Document doc) {

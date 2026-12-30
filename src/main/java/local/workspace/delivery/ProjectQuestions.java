@@ -247,6 +247,7 @@ class ProjectQuestions {
                     var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false).hits();
                     if(!hits.isEmpty()) matches.put(repo.getKey(),history.answer(query,plan,hits,at).text());
                 }
+                evidence.recheckRanked(id,account,sources);
                 if(matches.values().stream().distinct().count()>1)
                     matches.keySet().forEach(repo->choices.add(new Candidate(sources.repositories().get(repo),repo)));
                 else if(!matches.isEmpty()) scope=scope.in(sources.repositories().get(matches.keySet().iterator().next()));
@@ -637,6 +638,7 @@ class ProjectQuestions {
             String query=saved.result.query(saved.question);
             var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
                 new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
+            evidence.recheckRanked(id,account,sources);
             if(!ranked.notice().isBlank()) notice=ranked.notice();
             var hits=ranked.hits();
             var checked=history.investigate(query,saved.result.plan(),hits,saved.cutoff,scope,saved.result.depth(),decisions);
