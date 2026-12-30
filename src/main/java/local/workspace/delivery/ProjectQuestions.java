@@ -341,7 +341,7 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if ((GITLAB_LINK.matcher(original.question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find())
+        if (mentionsRepository(original.question)
                 && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
@@ -510,6 +510,9 @@ class ProjectQuestions {
 
     // Check GitLab's project path before stripping API paths and URL hosts.
     private static final Pattern GITLAB_LINK=Pattern.compile("(?i)(https?://[^/\\s?#]+)/([a-z0-9_.%/-]+)");
+    private static boolean mentionsRepository(String question) {
+        return GITLAB_LINK.matcher(question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find();
+    }
     private boolean visibleNames(String question,Map<Long,String> readable) {
         var links=GITLAB_LINK.matcher(question);
         while(links.find()) {
@@ -552,7 +555,7 @@ class ProjectQuestions {
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+        if(!mentionsRepository(question) && !payload.has("deliveryTasks"))
             return published(id,payload)?question:"所选资料不可读";
         return title(id,question,payload,readableRepositories(id,account));
     }

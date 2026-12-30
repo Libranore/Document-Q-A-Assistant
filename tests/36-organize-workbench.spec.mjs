@@ -173,12 +173,20 @@ test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限
   expect((await edit(api,path,{revision:1,title})).status()).toBe(204)
   expect((await edit(api,path,{revision:2,favorite:true})).status()).toBe(204)
   expect((await list(api,root))[0].organization).toMatchObject({title,favorite:true})
+  const linked = await post(api,root+'/questions/selected',{
+    question:title, scope:{mode:'strict',references:[{document:doc.id,version:1}]},
+  })
+  const detail = root+'/conversations/'+linked.id
+  expect((await (await api.get(detail)).json()).question).toBe(title)
   const revoke = new URL('/source-state?user='+user+'&repo=21&mode=revoke',baseURL)
   revoke.port = baseURL.includes(':19085') ? '19173' : '18173'
   await api.post(revoke.href)
   try {
     const rows = await list(api,root)
-    expect(rows).toEqual([{id:reply.id,question:'/v1/foo'}])
+    expect(rows).toEqual([{id:linked.id,question:'所选资料不可读'},{id:reply.id,question:'/v1/foo'}])
+    const reopened = await api.get(detail)
+    expect((await reopened.json()).question).toBe('所选资料不可读')
+    expect(await reopened.text()).not.toContain('team/pay')
     expect((await edit(api,path,{revision:3,favorite:false})).status()).toBe(404)
   } finally { await api.delete(revoke.href) }
 })
