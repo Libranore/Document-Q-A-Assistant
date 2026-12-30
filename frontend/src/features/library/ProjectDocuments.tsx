@@ -11,6 +11,7 @@ type Props = { scope: Scope; notify: (notice: string) => void }
 function History({ scope, doc }: { scope: Scope; doc: Document }) {
   const path = 'projects/' + scope.project + '/documents/' + doc.id + '/versions'
   const versions = useQuery({
+    refetchInterval: 3000,
     queryKey: [scope.generation, scope.project, 'documents', doc.id, doc.version],
     queryFn: ({ signal }) => scope.api.read<Published[]>(path, signal),
   })
@@ -21,7 +22,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
       {versions.data.map(version => (
         <div className="entry flex-wrap last:border-b-0" key={version.number}>
           <span className="grow">V{version.number} · {version.filename}</span>
-          <Reader {...scope} path={path + '/' + version.number} version={version} />
+          <Reader {...scope} document={doc.id} path={path + '/' + version.number} version={version} />
         </div>
       ))}
     </div>
@@ -48,13 +49,13 @@ function DocumentRow({ scope, doc, folders, notify }: Props & { doc: Document; f
     <section className="entry flex-wrap">
       <div className="min-w-0 grow">
         <h3 className="font-medium">{doc.filename}</h3>
-        <p className="mt-1 text-sm text-muted">V{doc.version} · {doc.sharedPersonal ? '指定版共享' : '项目手册'}</p>
+        <p className="mt-1 text-sm text-muted">V{doc.version} · {doc.knowledge ? '团队知识 · 指定版共享' : doc.sharedPersonal ? '指定版共享' : '项目手册'}</p>
       </div>
       <select className={selectStyle + ' sm:max-w-48'} value={doc.folder ?? ''} disabled={moving}
         aria-label={doc.filename + ' 所在目录'} onChange={event => move(event.target.value)}>
         <FolderOptions folders={folders} />
       </select>
-      {!doc.sharedPersonal && <UploadAction scope={scope} notify={notify} id={doc.id} title={doc.filename} />}
+      {!doc.sharedPersonal && !doc.knowledge && <UploadAction scope={scope} notify={notify} id={doc.id} title={doc.filename} />}
       <Button size="sm" variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>版本记录</Button>
       {error && <p role="alert" className="basis-full text-destructive">{error}</p>}
       {expanded && <History scope={scope} doc={doc} />}
@@ -71,6 +72,7 @@ export function ProjectDocuments({ scope, notify }: Props) {
     queryFn: ({ signal }) => api.read<string[]>(root + '/folders', signal),
   })
   const docs = useQuery({
+    refetchInterval: 3000,
     queryKey: [generation, project, 'documents'],
     queryFn: ({ signal }) => api.read<Document[]>(root + '/documents', signal),
   })
