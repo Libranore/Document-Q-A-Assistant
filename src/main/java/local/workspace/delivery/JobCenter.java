@@ -33,8 +33,9 @@ class JobCenter {
 
     private Job inquiry(String project,ProjectQuestions.HistoryEntry turn,InquiryRuns.Activity activity) {
         var run=activity.run();
-        boolean paused=run.status().equals("paused");
+        boolean paused=Set.of("paused","confirmation").contains(run.status());
         String state=switch(run.status()) {
+            case "confirmation" -> "confirmation";
             case "waiting" -> "queued";
             case "running" -> "running";
             case "stopped" -> "cancelled";
@@ -51,12 +52,12 @@ class JobCenter {
             case "running" -> run.pending();
             case "confirmation" -> "请在原会话确认是否继续查证。";
             case "timeout" -> "查证超时，已保留完成的步骤。";
-            case "failed" -> run.reason().equals("模型暂时不可用")?"模型暂时不可用。":"查证中断，请核对范围后继续。";
+            case "failed" -> run.status().equals("invalid")?InquiryRuns.INVALID:run.reason().equals("模型暂时不可用")?"模型暂时不可用。":"查证中断，请核对范围后继续。";
             default -> "";
         };
         boolean retry=state.equals("cancelled") && !activity.retried();
         return new Job(turn.id(),"inquiry",project,activity.at(),turn.question(),state,run.completed(),reason,
-            paused || state.equals("queued") || state.equals("running"),retry,paused,retry && activity.deep(),null,null);
+            paused || state.equals("queued") || state.equals("running"),retry,paused,(retry || paused) && activity.deep(),null,null);
     }
 
     private Job brief(BriefJobs.Status job,Instant at) {

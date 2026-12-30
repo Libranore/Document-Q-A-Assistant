@@ -85,7 +85,7 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
       {expanded === job.id && job.state === 'success' && <BriefResult id={job.id} generation={generation} />}
       <div className="flex flex-wrap gap-2">
         {job.source === 'inquiry' && <Button variant="outline" onClick={() => open(job)}>
-          {job.canResume ? '回到会话继续' : job.canRetry ? job.confirmationRequired ? '回到会话确认重试' : '回到会话重试' : '打开会话'}
+          {job.canResume ? job.confirmationRequired ? '回到会话确认' : '回到会话继续' : job.canRetry ? job.confirmationRequired ? '回到会话确认重试' : '回到会话重试' : '打开会话'}
         </Button>}
         {job.source === 'brief' && job.state === 'success' &&
           <Button variant="outline" onClick={() => expand(expanded === job.id ? undefined : job.id)}>
