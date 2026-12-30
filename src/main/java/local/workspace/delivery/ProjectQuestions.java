@@ -244,7 +244,8 @@ class ProjectQuestions {
                 for(var repo:sources.repositories().entrySet()) {
                     var docs=scoped.stream().filter(d->d.ref().repository().equals(repo.getKey())).toList();
                     if(docs.isEmpty()) continue;
-                    var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false).hits();
+                    var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false,
+                        ()->{}).hits(); // Recheck the entire repository set together below.
                     if(!hits.isEmpty()) matches.put(repo.getKey(),history.answer(query,plan,hits,at).text());
                 }
                 evidence.recheckRanked(id,account,sources);
@@ -637,8 +638,8 @@ class ProjectQuestions {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
             var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
-                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
-            evidence.recheckRanked(id,account,sources);
+                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true,
+                ()->evidence.recheckRanked(id,account,sources));
             if(!ranked.notice().isBlank()) notice=ranked.notice();
             var hits=ranked.hits();
             var checked=history.investigate(query,saved.result.plan(),hits,saved.cutoff,scope,saved.result.depth(),decisions);

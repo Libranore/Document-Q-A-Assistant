@@ -238,6 +238,7 @@ class ProjectEvidence {
             if(current==null || !current.healthy() || !entry.getKey().equals(current.repository())
                 || !current.generation().equals(sources.generations().get(entry.getValue())))
                 throw new ResponseStatusException(NOT_FOUND);
+            recheckDocuments(project,account,current,sources.documents());
         }
         // Detachment can also race a later repository's network check.
         var active=new HashMap<Long,String>();
@@ -248,6 +249,24 @@ class ProjectEvidence {
             """,row->{ active.put(row.getLong(1),row.getString(2)); },project,account,sync.git.host);
         for(long id:sources.repositories().values())
             if(!Objects.equals(active.get(id),sources.generations().get(id))) throw new ResponseStatusException(NOT_FOUND);
+    }
+    private void recheckDocuments(String project,String account,RepositorySync.Access access,List<Document> documents) {
+        var merges=new HashSet<Integer>();
+        for(var doc:documents) {
+            var ref=doc.ref();
+            if(local(ref) || !access.repository().equals(ref.repository())) continue;
+            QuestionTools.checkDeadline();
+            if(ticket(ref)) {
+                // Recheck the original object's visibility, including archived versions.
+                if(issues.readable(project,account,access,ref.at(),ref,List.of()).stream()
+                    .noneMatch(current->ref.sameVersion(current.ref()))) throw new ResponseStatusException(NOT_FOUND);
+            } else {
+                if(merges.add(ref.mr()) && sync.git.optional(access.token(),GitLab.mr(access.repository(),ref.mr()))
+                        .path("iid").asInt()!=ref.mr()) throw new ResponseStatusException(NOT_FOUND);
+                var file=sync.git.optional(access.token(),GitLab.file(access.repository(),ref.path(),ref.sha()));
+                if(!ref.blob().equals(file.path("blob_id").asText())) throw new ResponseStatusException(NOT_FOUND);
+            }
+        }
     }
     private String connectionGeneration(String project,String account) {
         return library.data.db.queryForList("""

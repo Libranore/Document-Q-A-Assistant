@@ -105,6 +105,15 @@ test('融合检索在请求期间解除仓库关联必须丢弃整份旧结果�
     const query = '列出 !12 关联资料'
     const before = await (await search(query)).json()
     expect(before.hits.some(h=>h.repositoryId===21)).toBeTruthy()
+    const deny = 'http://127.0.0.1:18173/source-state?user=924&repo=issue-21&mode=revoke'
+    const issueQuery = '发布验收 21'
+    expect((await (await search(issueQuery)).json()).hits.some(h=>h.passage.includes('发布验收 21'))).toBeTruthy()
+    interrupt = async () => { await api.post(deny) }
+    try {
+      const revoked = await search(issueQuery)
+      expect([404,409]).toContain(revoked.status())
+      expect(await revoked.text()).not.toContain('发布验收 21')
+    } finally { await api.delete(deny) }
     let detached
     interrupt = async () => { detached = (await api.delete(root+'/repositories/21')).status() }
     const stale = await search(query)

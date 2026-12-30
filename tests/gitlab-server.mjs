@@ -266,6 +266,7 @@ createServer(async(req,res)=>{
       }
     }
     if(path==='/issues') return send([issue]);
+    if(path==='/issues/12' && revoked.has(userId+'/issue-'+id)) return send({},403);
     if(path==='/issues/12') return send(issue);
     if(failures.has(key)) return send({},503);
     if(userId===906) {

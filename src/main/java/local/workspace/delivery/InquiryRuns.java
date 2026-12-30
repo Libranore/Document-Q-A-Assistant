@@ -304,8 +304,8 @@ class InquiryRuns {
             if(!phase.equals(tool.phase()) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             var scope=checkpoint.result.scope();
             var ranked=search.rank(query,plan,evidence.scoped(project,sources,scope),
-                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true);
-            evidence.recheckRanked(project,account,sources);
+                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true,
+                ()->evidence.recheckRanked(project,account,sources));
             if(ranked.metrics().hit()) trace.stage("candidate-cache-hit");
             var hits=ranked.hits();
             boolean quick="quick".equals(checkpoint.result.depth()) || QuickLookup.quick(query);

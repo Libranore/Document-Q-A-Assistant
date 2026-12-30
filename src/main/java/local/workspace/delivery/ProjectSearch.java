@@ -49,7 +49,8 @@ class ProjectSearch {
         var sources=evidence.sources(id,account,at,null,selection);
         var docs=evidence.scoped(id,sources,scope);
         var ranked=search.rank(q,new DecisionInquiry.Plan("",EvidenceSearch.environment(q),"decision"),docs,
-            new CandidateSearch.Scope(id,account,asOf==null?"current":asOf,sources.online(),scope),cache);
+            new CandidateSearch.Scope(id,account,asOf==null?"current":asOf,sources.online(),scope),cache,
+            ()->evidence.recheckRanked(id,account,sources));
         var hits=ranked.hits();
         var matches=hits.stream().map(hit->{
             var doc=hit.document();var ref=doc.ref();
@@ -65,7 +66,6 @@ class ProjectSearch {
         if(selection.local()) labels.add("本地资料");
         labels.addAll(sources.repositories().keySet());
         String range=selection.ids()==null?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
-        evidence.recheckRanked(id,account,sources);
         return new Results(search.config(),scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics(),ranked.notice(),ranked.coverage(),ranked.reranked());
     }
     private static String businessLabel(Document doc) {
