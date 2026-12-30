@@ -408,6 +408,12 @@ class ProjectQuestions {
         });
     }
 
+    List<HistoryEntry> searchableHistory(String id,String account,Map<Long,String> readable) {
+        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+            .filter(entry -> entry.organization().root()!=null)
+            .toList();
+    }
+
     private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
         long arrivalOrder() { return payload.path("followUp").path("arrivalOrder").asLong(0); }
         Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
@@ -437,6 +443,10 @@ class ProjectQuestions {
         }
         projects.require(id,account);
         return sources;
+    }
+
+    List<HistoryEntry> readableTurns(String id,String account) {
+        return searchableHistory(id,account,readableRepositories(id,account));
     }
 
     private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,

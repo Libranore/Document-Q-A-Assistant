@@ -150,6 +150,12 @@ class GitLab {
             throw new ResponseStatusException(BAD_GATEWAY);
         }
     }
+    // The personal To-Do API lives outside /projects. Pin the only allowed project filter here.
+    List<JsonNode> pendingMerges(Token token) {
+        if(token.id()<=0 || token.repository()==null) throw new ResponseStatusException(FORBIDDEN);
+        var credential=new Token(token.value(),token.oauth(),null,0,token.lease());
+        return list(credential,"/todos?type=MergeRequest&state=pending&project_id="+token.id());
+    }
     List<JsonNode> list(Token token,String endpoint) {
         return pages(token,endpoint,false);
     }

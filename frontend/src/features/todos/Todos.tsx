@@ -7,12 +7,16 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { Button } from '@/ui/button'
 
 type Item = {
-  task: string; project: string; account: string | null; role: 'confirm' | 'evidence'; cycle: number
+  task: string; project: string; account: string | null; role: 'confirm' | 'evidence' | 'issue' | 'review' | 'follow'; cycle: number
+  gitlab?: { repository: string; iid: number; title: string; url: string }
   priority: string; reason: string; status: string; due?: string; at?: string
   closed: boolean; unassigned: boolean; plan?: { version: number; term: number; assignee?: string }
 }
 type Page = { items: Item[]; count: number; zone: string; coverage: string; nextCursor?: string }
-const label = { confirm: '确认', evidence: '补证' }
+const label = { confirm: '确认', evidence: '补证', issue: 'GitLab Issue', review: 'MR 审阅', follow: 'MR 跟进' }
+const title = (i: Item) => i.gitlab
+  ? i.gitlab.repository + (i.role === 'issue' ? '#' : '!') + i.gitlab.iid + ' ' + i.gitlab.title
+  : i.task.slice(0, 8)
 const key = (item: Item) => [item.task, item.role, item.cycle].join('/')
 const filters = { all: '全部', today: '今天', overdue: '逾期', pending: '待确认', completed: '已完成' }
 const endpoint = '/api/workbench/todos'
@@ -77,6 +81,7 @@ export function Todos({ identity, joined }: Space) {
         </select>
         <select aria-label="待办来源" className="rounded border p-1" value={params.source ?? ''} onChange={e => change('source', e.target.value)}>
           <option value="">全部来源</option><option value="confirm">交付确认</option><option value="evidence">交付补证</option>
+          <option value="issue">GitLab Issue</option><option value="mr">GitLab MR</option>
         </select>
         <select aria-label="待办优先级" className="rounded border p-1" value={params.priority ?? ''} onChange={e => change('priority', e.target.value)}>
           <option value="">全部优先级</option>{['P0', 'P1', 'P2', 'P3'].map(p => <option key={p}>{p}</option>)}
@@ -92,23 +97,28 @@ export function Todos({ identity, joined }: Space) {
               {rows.filter(i => i.unassigned === vacant).map(i =>
                 <button className="entry w-full flex-wrap rounded-lg px-2 py-3 text-left text-sm hover:bg-accent aria-pressed:bg-tint"
                   key={key(i)} aria-pressed={i === current} onClick={() => { select(key(i)); notify('') }}>
-                  <b className="text-link">{i.priority}</b> {label[i.role]} · {names.get(i.project)} · {i.task.slice(0, 8)}
+                  <b className="text-link">{i.priority}</b> {label[i.role]} · {names.get(i.project)} · <span className="break-all">{title(i)}</span>
                   <span className="text-muted">{i.closed ? i.status : i.reason}</span>
                 </button>)}
             </div>)}</div>
             <article className="min-w-0 space-y-2 rounded-xl border p-4 text-sm break-all">
-              <h3>交付{label[current.role]} · {current.task.slice(0, 8)}</h3>
+              <h3>{!current.gitlab && '交付'}{label[current.role]} · {title(current)}</h3>
               <p>{current.status} · {current.reason}</p>
               <p>{current.unassigned ? '待分配' : current.account} · {current.due || '无截止时间'}</p>
               {current.at && <p className="text-muted">来源时间 {new Date(current.at).toLocaleString('zh-CN', { timeZone: list.data.zone })}</p>}
-              <Dialog key={key(current)} open={preview === key(current)} onOpenChange={open => show(open ? key(current) : '')}>
+              {current.gitlab ? <div className="space-y-2">
+                <p className="text-muted">第 {current.cycle} 次职责 · 源状态同步后自动更新</p>
+                <a className="text-link underline" href={current.gitlab.url} target="_blank" rel="noopener noreferrer">
+                  {current.closed ? '在 GitLab 查看' : '前往 GitLab 处理'}
+                </a>
+              </div> : <Dialog key={key(current)} open={preview === key(current)} onOpenChange={open => show(open ? key(current) : '')}>
                 <DialogTrigger asChild><Button>核对本项交付</Button></DialogTrigger>
                 <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px]">
                   <DialogTitle>交付依据</DialogTitle>
                   <TaskDetails task={{ projectId: current.project, taskId: current.task }} generation={identity.generation}
                     revision={key(current)} projectName={names.get(current.project)!} setOpen={open => show(open ? key(current) : '')} />
                 </DialogContent>
-              </Dialog>
+              </Dialog>}
               <Button variant="link" onClick={() => go(current.project)}>前往项目</Button>
               {current.plan && <details key={key(current) + current.plan.version}>
                 <summary className="cursor-pointer py-2 text-link">安排补证与期限</summary>

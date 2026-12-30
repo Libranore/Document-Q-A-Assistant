@@ -19,12 +19,15 @@ const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
 const conversation = library + '/conversations/' + objectId
 const libraryRoutes = [
+  { path: '/api/workbench/search(?:/open)?', methods: ['POST'] },
   { path: library + '/decision-review(?:[?].*)?', methods: ['GET'] },
   { path: library + '/tasks(?:/sources|/' + objectId + '/scope)?', methods: ['GET'] },
   { path: library + '/tasks/(?:drafts|' + objectId + '/(?:start|copy))', methods: ['POST'] },
   { path: library + '/tasks/' + objectId + '/draft', methods: ['PUT'] },
   { path: '/api/workbench/activity(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
   { path: '/api/workbench/activity/seen', methods: ['POST'] },
+  { path: '/api/workbench/jobs', methods: ['GET'] },
+  { path: '/api/workbench/jobs/' + uuid + '/(?:cancel|retry)', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid + '/cancel', methods: ['POST'] },
   { path: '/api/workbench/briefs/refresh', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid, methods: ['GET'] },
