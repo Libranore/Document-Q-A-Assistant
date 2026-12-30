@@ -98,7 +98,10 @@ class DeliveryTasks {
         }
     }
     private static Status state(boolean completed,Integer version,String cancellationReason) {
-        if(cancellationReason!=null) return Status.CANCELLED;
+        return state(completed,version,cancellationReason!=null);
+    }
+    static Status state(boolean completed,Integer version,boolean cancelled) {
+        if(cancelled) return Status.CANCELLED;
         return completed?Status.COMPLETED:version==null?Status.IN_PROGRESS:Status.DRAFT;
     }
     record Summary(String id,String creator,String owner,boolean completed,Status status) {}
@@ -281,7 +284,10 @@ class DeliveryTasks {
     }
     // Starting a draft and detaching a repository must see one another's committed scope.
     private void lockProject(String project) {
-        data.db.queryForObject("select id from delivery_project where id=? for update",String.class,project);
+        // A concurrent start holds the project until its first report commits.
+        // Use the same bounded H2 wait as the task lock below.
+        String lock=data.postgres?"for update":"for update wait 15";
+        data.db.queryForObject("select id from delivery_project where id=? "+lock,String.class,project);
     }
     List<String> dependingOn(String project,long repositoryId,Long original) {
         var ids=data.db.queryForList("""
@@ -296,8 +302,11 @@ class DeliveryTasks {
         return blockers;
     }
     private Task task(String project,String id) {
+        return task(project,id,true);
+    }
+    private Task task(String project,String id,boolean forUpdate) {
         // An event-driven review can hold this row longer than H2's default two seconds.
-        String lock=data.postgres?"for update":"for update wait 15";
+        String lock=!forUpdate?"":data.postgres?"for update":"for update wait 15";
         return data.db.query("select * from delivery_task where project=? and id=? "+lock,(r,i)->
             new Task(id,new Target(r.getString("repository"),r.getInt("ticket"),r.getInt("mr"),r.getString("environment"),r.getString("configuration")),
                 r.getString("creator"),r.getString("owner_account"),r.getBoolean("completed"),r.getObject("draft_version",Integer.class),r.getString("target_sha"),r.getString("cancellation_reason"),
@@ -553,7 +562,10 @@ class DeliveryTasks {
         var membership=projects.require(project,account);
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         try {
-            return readableReport(project,task,account,membership,refresh,selected);
+            var view=readableReport(project,task,account,membership,refresh,selected);
+            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner))
+                DutyCycles.observe(data,sync,project,view);
+            return view;
         } catch(ResponseStatusException failure) {
             // Cancellation is local. If GitLab is unavailable, expose only the project event history.
             if(task.status()!=Status.CANCELLED || !failure.getStatusCode().is5xxServerError()) throw failure;
@@ -562,7 +574,35 @@ class DeliveryTasks {
         }
     }
     private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,boolean refresh,String selected) {
-        var access=sync.access(project,account,task.issueRepositoryId);
+        return readableReport(project,task,account,membership,refresh,selected,sync.access(project,account,task.issueRepositoryId));
+    }
+    // Re-project stored reports with the reader's current source access. No investigation or formal read.
+    Optional<View> visibleChecks(String project,String id,String account) {
+        try {
+            var membership=projects.require(project,account);
+            var task=task(project,id,false);
+            var source=sync.verified(project,account,task.issueRepositoryId);
+            if(source==null || !source.healthy()) return Optional.empty();
+            var view=readableReport(project,task,account,membership,false,null,source);
+            if(view.target()==null || view.snapshots().isEmpty()) return Optional.empty();
+            if(view.status()==Status.IN_PROGRESS) {
+                // Reopening a duty must not attest an older snapshot against a newly observed head.
+                // An intentionally selected historical revision has a separate observed head.
+                var versions=view.latest().versions();
+                if(!task.needsMultiReport() && !view.mergeRequests().isEmpty()) {
+                    var mr=view.mergeRequests().get(0);
+                    var observed=data.db.queryForObject("select observed_head from delivery_task where id=?",String.class,id);
+                    versions=List.of(new TestedVersion(mr.repositoryId(),mr.mr(),observed));
+                }
+                if(!currentVersions(project,account,view.mergeRequests(),versions)) return Optional.empty();
+            }
+            return Optional.of(view);
+        } catch(ResponseStatusException inaccessible) {
+            return Optional.empty();
+        }
+    }
+    private View readableReport(String project,Task task,String account,PrivateProjects.Project membership,
+                                boolean refresh,String selected,RepositorySync.Access access) {
         var t=access==null?task.target:task.target.at(access.repository());
         var reader=new Reader(project,account,access,task.target.repository());
         var issue=reader.read(issuePath(t));
@@ -614,6 +654,13 @@ class DeliveryTasks {
                 var entry=new Stored(stored.size()+1,Instant.now().toString(),current);
                 data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
                     task.id,entry.revision,entry.at,sync.encode(current));
+                if(!task.owner.equals(account)) {
+                    // A different reader changed the evidence. Only the owner's next check can restore its verdict.
+                    data.db.update("""
+                        update delivery_duty_cycle set access_key='' where task=?
+                        and cycle=(select max(cycle) from delivery_duty_cycle where task=?)
+                        """,task.id,task.id);
+                }
                 stored.add(entry);
             }
         }

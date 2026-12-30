@@ -1,0 +1,12 @@
+{
+  "source": "PR #11 第四轮复审，84941d7，ADR 0007。",
+  "impact": "开发服务器拦截单项核对 GET，前端无法取得核实结论。",
+  "cause": "代理按路径将单项接口限定为 POST，未覆盖同一路径的新读操作。",
+  "gap": "打包后的端到端用例绕过了开发代理。",
+  "risk": "开发和部署行为不一致，扩大代理白名单还可能允许越界写入。",
+  "prevention": "逐路径限制请求方法和来源，使用实际 Vite 配置与本地替身记录到达后端的请求。",
+  "regression": "构建后执行 node tests/todo-proxy.mjs。",
+  "test": {"file": "tests/14-workbench.spec.mjs", "anchor": "开发代理允许单项核对 GET 和同源安排 POST，拒绝越界访问"},
+  "evidence": "84941d7 单项 GET 返回 403。修复后 GET 与同源 POST 均为 200，跨来源请求和无来源写入仍为 403。",
+  "pending": "待配对盲审。"
+}

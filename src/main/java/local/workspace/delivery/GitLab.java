@@ -7,6 +7,7 @@ import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -30,6 +31,9 @@ class GitLab {
             throw new IllegalArgumentException("GitLab requires HTTPS");
     }
     JsonNode exchange(String form) {
+        // Both due credentials and a mid-read 401 can start a one-use rotation. Leave
+        // the whole exchange and identity check to the next unbudgeted sync.
+        if(todoReads.get()!=null) throw new BudgetExceeded();
         var request=HttpRequest.newBuilder(URI.create(host+"/oauth/token")).timeout(timeout)
             .header("Content-Type","application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(form)).build();
@@ -121,14 +125,73 @@ class GitLab {
     static final class InvalidCredential extends ResponseStatusException {
         InvalidCredential() {super(FORBIDDEN);}
     }
+    // One synchronous projection only. Never share source visibility across calls, pins or leases.
+    private final ThreadLocal<TodoReads> todoReads=new ThreadLocal<>();
+    static final class BudgetExceeded extends RuntimeException {}
+    private record ReadKey(Token token,String endpoint,boolean optional) {}
+    record PinnedRead(long repository,String path,JsonNode body) {}
+    final class TodoReads implements AutoCloseable {
+        private final long started=System.nanoTime();
+        private final Map<ReadKey,Page> pages=new HashMap<>();
+        private int attempts;
+        private long remaining() {
+            long nanos=TimeUnit.MILLISECONDS.toNanos(1500)-(System.nanoTime()-started);
+            if(nanos<=0) throw new BudgetExceeded();
+            return nanos;
+        }
+        private Page read(ReadKey key) {
+            remaining();
+            var cached=pages.get(key);
+            if(cached!=null) return cached;
+            if(++attempts>128) throw new BudgetExceeded();
+            var page=fetch(key.token,key.endpoint,key.optional,this);
+            pages.put(key,page);
+            return page;
+        }
+        java.util.stream.Stream<PinnedRead> pinned() {
+            return pages.entrySet().stream()
+                .filter(e->e.getKey().token.repository!=null && !e.getValue().body.isNull()
+                        && e.getKey().endpoint.startsWith(project(e.getKey().token.repository)+"/"))
+                .map(e->{
+                    var key=e.getKey();
+                    String path=key.endpoint.substring(project(key.token.repository).length());
+                    return new PinnedRead(key.token.id,path,e.getValue().body);
+                });
+        }
+        // HttpRequest.timeout alone need not bound reading the body after the headers.
+        private HttpResponse<String> send(HttpRequest request) throws IOException,InterruptedException {
+            long wait=remaining();
+            var result=client.sendAsync(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            try {
+                return result.get(wait,TimeUnit.NANOSECONDS);
+            } catch(ExecutionException e) {
+                if(e.getCause() instanceof IOException io) throw io;
+                throw new IOException(e.getCause());
+            } catch(TimeoutException e) {
+                // Local exhaustion must not mark a healthy repository unavailable.
+                throw new BudgetExceeded();
+            } finally {if(!result.isDone()) result.cancel(true);}
+        }
+        public void close() {todoReads.remove();}
+    }
+    TodoReads beginTodos() {
+        if(todoReads.get()!=null) throw new IllegalStateException();
+        var scope=new TodoReads();
+        todoReads.set(scope);
+        return scope;
+    }
     private Page read(Token token,String endpoint,boolean optional) {
+        var scope=todoReads.get();
+        return scope==null?fetch(token,endpoint,optional,null):scope.read(new ReadKey(token,endpoint,optional));
+    }
+    private Page fetch(Token token,String endpoint,boolean optional,TodoReads scope) {
         long start=System.nanoTime();
         String step=DeliveryRuns.id()==null?"gitlab":tool(endpoint);
         DeliveryRuns.event(step,"start",0,1,-1);
         var request=HttpRequest.newBuilder(URI.create(host+"/api/v4"+token.route(endpoint))).timeout(timeout)
             .header(token.oauth?"Authorization":"PRIVATE-TOKEN",token.oauth?"Bearer "+token.value:token.value).GET().build();
         try {
-            var response=client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            var response=scope==null?client.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)):scope.send(request);
             int status=response.statusCode();
             DeliveryRuns.event(step,status==200?"ok":"http-"+status,DeliveryRuns.elapsed(start),1,-1);
             if(status==504) throw new ResponseStatusException(GATEWAY_TIMEOUT);
