@@ -1,5 +1,6 @@
 package local.workspace.delivery;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.time.Instant;
 import local.workspace.ModelTrace;
@@ -24,9 +25,10 @@ class InquiryRuns {
         String code() {return name().toLowerCase(Locale.ROOT);}
         static Phase read(String code) {return valueOf(code.toUpperCase(Locale.ROOT));}
     }
-    record Progress(String status,String reason,String pending,int calls,long waitMs,List<String> completed) {}
+    record Progress(String status,String reason,String pending,int calls,long waitMs,List<String> completed,
+                    @JsonInclude(JsonInclude.Include.NON_NULL) String checkpoint) {}
     record Entry(String id,String question) {}
-    private record Checkpoint(String question,Instant at,String phase,String timeScope,int retries,Investigation result) {}
+    private record Checkpoint(String question,Instant at,String phase,String timeScope,int retries,Investigation result,String revision,long due) {}
     private final long leaseMs;
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
@@ -36,16 +38,18 @@ class InquiryRuns {
     private final ApprovalHistory history;
     private final DecisionInquiry worker;
     private final DeepInvestigation deep;
+    private final DeepEvidence evidenceVersion;
+    static final String INVALID="范围、权限或证据已变化，请重新核对并新开问答";
     private final AnswerDetails details;
     private final int budget;
     private final ModelTrace traces;
     InquiryRuns(AnswerDetails details,DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,ProjectEvidence evidence,
-                CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,ModelTrace traces,DeepInvestigation deep,
+                CandidateSearch search,ApprovalHistory history,DecisionInquiry worker,ModelTrace traces,DeepInvestigation deep,DeepEvidence evidenceVersion,
                 @Value("${delivery.inquiry-step-budget:3}") int budget,
                 @Value("${delivery.inquiry-lease-ms:90000}") long leaseMs) {
         if(leaseMs<1000) throw new IllegalArgumentException("delivery.inquiry-lease-ms must be at least 1000");
         this.details=details;
-        this.traces=traces; this.deep=deep;
+        this.traces=traces; this.deep=deep; this.evidenceVersion=evidenceVersion;
         this.leaseMs=leaseMs;
         if(budget<1) throw new IllegalArgumentException("delivery.inquiry-step-budget must be positive");
         this.data=data;this.projects=projects;this.sync=sync;this.evidence=evidence;
@@ -95,7 +99,7 @@ class InquiryRuns {
         return List.copyOf(deleted);
     }
 
-    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial,String depth,String detail) {
+    String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial,String depth,String detail,boolean prepare) {
         String key=UUID.randomUUID().toString();
         var plan=new Plan("",EvidenceSearch.environment(followUp.query()),followUp.reason()?"reason":"decision");
         var initial=new Investigation(plan,new Answer("",List.of(),partial),scope,followUp,depth);
@@ -103,10 +107,57 @@ class InquiryRuns {
             guardParent(project,account,followUp.previousId());
             data.db.update("insert into delivery_chat values(?,?,?,?,?,?)",key,project,account,question,at.toString(),sync.encode(initial));
             details.remember(key,detail);
-            data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason) values(?,?,'sources',?,'等待查证')",
-                key,followUp.historical()?at.toString():"current",background?"waiting":"paused");
+            data.db.update("insert into delivery_inquiry(chat,time_scope,phase,status,reason,evidence_revision) values(?,?,'sources',?,?,?)",
+                key,followUp.historical()?at.toString():"current",prepare?"confirmation":background?"waiting":"paused",
+                prepare?"待确认调查范围和开销，尚未开始执行。"+deep.budget(budget):"等待查证",
+                "deep".equals(depth)?evidenceVersion.revision(project,account,scope):null);
         });
         return key;
+    }
+    private boolean changed(String project,String account,Checkpoint checkpoint) {
+        return "deep".equals(checkpoint.result.depth()) &&
+            !evidenceVersion.revision(project,account,checkpoint.result.scope()).equals(checkpoint.revision);
+    }
+
+    private void invalidate(String key,String token) {
+        data.db.update("""
+            update delivery_inquiry set status='invalid',lease=null,reason=?
+            where chat=? and lease=? and due>?
+            """,INVALID,key,token,now());
+    }
+
+    private static String decision(String key,long due) {
+        return EvidenceSearch.digest(key+"/"+due);
+    }
+
+    void confirm(String project,String account,String key,String state,boolean quick,String expected) {
+        projects.require(project,account);
+        if(quick && !"confirmation".equals(state)) throw new ResponseStatusException(CONFLICT);
+        var checkpoint=loadCheckpoint(key,project,account);
+        // A previous approval cannot authorize a second call after a lost reply or expired lease.
+        if("paused".equals(state) && !decision(key,checkpoint.due).equals(expected))
+            throw new ResponseStatusException(PRECONDITION_REQUIRED,"请重新核对中断后的查证范围");
+        if(changed(project,account,checkpoint) ||
+                !evidenceVersion.current(project,account,checkpoint.result.scope(),checkpoint.result.answer().citations())) {
+            data.db.update("""
+                update delivery_inquiry set status='invalid',lease=null,reason=?
+                where chat=? and due=? and (status in ('confirmation','paused') or (status='running' and due<=?))
+                """,INVALID,key,checkpoint.due,now());
+            throw new ResponseStatusException(CONFLICT,INVALID);
+        }
+        // A duplicate decision must not restart an already claimed step.
+        data.tx.executeWithoutResult(tx->{
+            int started=data.db.update("""
+                update delivery_inquiry set status='waiting',reason='等待查证',due=0,lease=null
+                where chat=? and due=? and (status=? or (?='paused' and status='running' and due<=?))
+                and exists(select 1 from delivery_chat where id=chat and project=? and account=?)
+                """,key,checkpoint.due,state,state,now(),project,account);
+            if(started==1 && quick) {
+                var original=checkpoint.result;
+                var reduced=new Investigation(original.plan(),original.answer(),original.scope(),original.followUp(),"quick");
+                data.db.update("update delivery_chat set payload=? where id=?",sync.encode(reduced),key);
+            }
+        });
     }
     void stop(String project,String account,String key) {
         String token = data.tx.execute(tx -> {
@@ -118,7 +169,7 @@ class InquiryRuns {
                 """,(r,i)->new State(r.getString(1),r.getString(2)),key,project,account)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
             if ("stopped".equals(current.status)) return null;
-            if ("complete".equals(current.status)) throw new ResponseStatusException(CONFLICT);
+            if (Set.of("complete","invalid").contains(current.status)) throw new ResponseStatusException(CONFLICT);
             data.db.update("""
                 update delivery_inquiry set status='stopped',lease=null,reason='已停止，仅保留停止前的查证结果',
                 wait_ms=wait_ms+case when waiting_since>0 then ?-waiting_since else 0 end,waiting_since=0
@@ -142,11 +193,12 @@ class InquiryRuns {
                 "select payload from delivery_inquiry_event where chat=? and event_id='retry'",String.class,key);
             if (!existing.isEmpty()) return existing.get(0);
             var original = loadCheckpoint(key,project,account);
+            if(changed(project,account,original)) throw new ResponseStatusException(CONFLICT,INVALID);
             var result = original.result;
             var old = result.followUp();
             var follow = new FollowUp(key,result.query(original.question),old == null ? "" : old.previousEnvironment(),
                 old != null && old.reason(),!"current".equals(original.timeScope));
-            var next = create(project,account,original.question,original.at,result.scope(),follow,true,result.answer().partial(),result.depth(),details.saved(key));
+            var next = create(project,account,original.question,original.at,result.scope(),follow,true,result.answer().partial(),result.depth(),details.saved(key),false);
             data.db.update("insert into delivery_inquiry_event(chat,event_id,description,payload) values(?,'retry','',?)",key,next);
             return next;
         });
@@ -156,7 +208,7 @@ class InquiryRuns {
     List<Unfinished> unfinished(String project,String account) {
         return data.db.query("""
             select c.id,c.question,c.payload from delivery_chat c join delivery_inquiry r on r.chat=c.id
-            where c.project=? and c.account=? and r.status not in ('complete','stopped') order by c.id
+            where c.project=? and c.account=? and r.status not in ('complete','stopped','invalid') order by c.id
             """,(r,i)->new Unfinished(r.getString(1),r.getString(2),r.getString(3)),project,account);
     }
     private long now() {
@@ -167,12 +219,38 @@ class InquiryRuns {
         var completed=data.db.queryForList("select description from delivery_inquiry_event where chat=? and description<>'' order by event_id",String.class,key);
         return data.db.query("""
             select status,reason,phase,due,(select count(*) from delivery_inquiry_event where chat=r.chat and description='' and event_id<>'retry'),
-                   wait_ms,waiting_since from delivery_inquiry r where chat=?
-            """,(r,i)->{
-            boolean expired=r.getString(1).equals("running") && r.getLong(4)<=time;
-            String pending="stopped".equals(r.getString(1))?"":Phase.read(r.getString(3)).pending;
-            return new Progress(expired?"paused":r.getString(1),expired?"工作进程中断，租约已过期":r.getString(2),pending,r.getInt(5),r.getLong(6)+(r.getLong(7)==0?0:Math.max(0,time-r.getLong(7))),completed);
-        },key).stream().findFirst().orElse(new Progress("complete","","",0,0,List.of()));
+                   wait_ms,waiting_since,evidence_revision from delivery_inquiry r where chat=?
+            """,(r,i)->progress(r,time,completed,r.getString(8)==null?null:key),key).stream().findFirst().orElse(new Progress("complete","","",0,0,List.of(),null));
+    }
+    private Progress progress(java.sql.ResultSet r,long time,List<String> completed,String deepKey) throws java.sql.SQLException {
+        boolean expired=r.getString(1).equals("running") && r.getLong(4)<=time;
+        String pending=Set.of("stopped","invalid","confirmation").contains(r.getString(1))?"":Phase.read(r.getString(3)).pending;
+        return new Progress(expired?"paused":r.getString(1),expired?"工作进程中断，租约已过期":r.getString(2),pending,r.getInt(5),
+            r.getLong(6)+(r.getLong(7)==0?0:Math.max(0,time-r.getLong(7))),completed,
+            deepKey!=null && (expired || "paused".equals(r.getString(1)))?decision(deepKey,r.getLong(4)):null);
+    }
+
+    record Activity(Instant at,Progress run,boolean partial,boolean deep,boolean retried) {}
+    Map<String,Activity> activities(String project,String account) {
+        long time=now();
+        var rows=new HashMap<String,Activity>();
+        data.db.query("""
+            select r.status,r.reason,r.phase,r.due,0,r.wait_ms,r.waiting_since,c.id,c.payload,c.cutoff,
+                exists(select 1 from delivery_inquiry_event where chat=c.id and event_id='retry'),e.description
+            from delivery_inquiry r join delivery_chat c on c.id=r.chat
+            left join delivery_inquiry_event e on e.chat=c.id and e.description<>''
+            where c.project=? and c.account=? order by c.id,e.event_id
+            """,r->{
+                String key=r.getString(8);
+                if(!rows.containsKey(key)) {
+                    var tree=sync.decode(r.getString(9),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+                    var at=Instant.parse(tree.path("followUp").path("askedAt").asText(r.getString(10)));
+                    rows.put(key,new Activity(at,progress(r,time,new ArrayList<>(),null),tree.path("answer").path("partial").asBoolean(),
+                        "deep".equals(tree.path("depth").asText()),r.getBoolean(11)));
+                }
+                if(r.getString(12)!=null) rows.get(key).run.completed.add(r.getString(12));
+            },project,account);
+        return rows;
     }
     void advance(String project,String key,String account) {
         projects.require(project,account);
@@ -264,10 +342,10 @@ class InquiryRuns {
     }
     private Checkpoint loadCheckpoint(String key,String project,String account) {
         return data.db.queryForObject("""
-                select question,cutoff,phase,time_scope,retry_count,payload from delivery_chat join delivery_inquiry on chat=id
+                select question,cutoff,phase,time_scope,retry_count,payload,evidence_revision,due from delivery_chat join delivery_inquiry on chat=id
                 where id=? and project=? and account=?
                 """,(r,i)->new Checkpoint(r.getString(1),Instant.parse(r.getString(2)),r.getString(3),r.getString(4),r.getInt(5),
-                    sync.decode(r.getString(6),new TypeReference<Investigation>(){})),key,project,account);
+                    sync.decode(r.getString(6),new TypeReference<Investigation>(){}),r.getString(7),r.getLong(8)),key,project,account);
     }
     private class Attempt {
         final String project,account,key,token;
@@ -284,6 +362,11 @@ class InquiryRuns {
             if(!acquire(token,key,now())) return Map.of("skip",true);
             checkpoint=loadCheckpoint(key,project,account);
             answer=checkpoint.result.answer();
+            if(changed(project,account,checkpoint) || "deep".equals(checkpoint.result.depth()) &&
+                    !evidenceVersion.current(project,account,checkpoint.result.scope(),answer.citations())) {
+                invalidate(key,token);
+                return Map.of("skip",true);
+            }
             phase=checkpoint.phase;
             var plan=checkpoint.result.plan();
             return Map.of("question",checkpoint.result.query(checkpoint.question),"modelRetries",checkpoint.retries,"phase",phase,"remaining",budget,
@@ -372,8 +455,16 @@ class InquiryRuns {
         data.db.update("update delivery_inquiry set status='paused',reason=?,lease=null where chat=? and lease=? and due>?",reason,key,token,now());
     }
     private void save(String project,String account,String key,String token,String phase,Investigation result) {
+        if("deep".equals(result.depth()) && !evidenceVersion.current(project,account,result.scope(),result.answer().citations())) {
+            invalidate(key,token);
+            return;
+        }
         data.tx.executeWithoutResult(tx->{
             projects.require(project,account);
+            if("deep".equals(result.depth()) && changed(project,account,loadCheckpoint(key,project,account))) {
+                invalidate(key,token);
+                return;
+            }
             boolean done=phase.equals("done");
             long time=now();
             if(data.db.update("""

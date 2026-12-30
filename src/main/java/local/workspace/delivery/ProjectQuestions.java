@@ -276,6 +276,17 @@ class ProjectQuestions {
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
              HttpServletRequest request,HttpServletResponse response) {
+        return ask(id,input,background,false,request,response);
+    }
+
+    // Preparing a deep question records a decision point, never a runnable job.
+    @PostMapping(value="/questions/prepare",consumes="application/json")
+    Chat prepare(@PathVariable String id,@RequestBody Question input,HttpServletRequest request,HttpServletResponse response) {
+        return ask(id,input,true,true,request,response);
+    }
+
+    private Chat ask(String id,Question input,boolean background,boolean prepare,
+                     HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(id,account);
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
@@ -285,7 +296,8 @@ class ProjectQuestions {
         if(depth.equals("auto") && input.question.matches("(?s).*(交付|测试|验收).*") &&
                 (input.scope!=null && input.scope.issue()!=null || input.question.matches("(?s).*#[0-9].*")) &&
                 (input.scope!=null && input.scope.mr()!=null || input.question.matches("(?s).*![0-9].*"))) depth="deep";
-        if(depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
+        if(prepare && !depth.equals("deep")) throw new ResponseStatusException(BAD_REQUEST);
+        if(!prepare && depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
             throw new ResponseStatusException(PRECONDITION_REQUIRED,"请先确认深度调查范围");
         var prior=input.conversationId==null?null:saved(id,input.conversationId,account);
         if(prior!=null && prior.result.scope()!=null && prior.result.scope().mode()!=null &&
@@ -298,7 +310,7 @@ class ProjectQuestions {
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
             null,List.of(),input.conversationId,resolution.choices,null,null,null,depth,List.of(),detail);
-        if(!depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
+        if(!prepare && !depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
             !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && releaseStatus(input.question) &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
@@ -320,7 +332,7 @@ class ProjectQuestions {
             });
             if(release!=null) return release;
         }
-        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth,detail);
+        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth,detail,prepare);
         if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,depth,List.of(),detail);
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
@@ -359,10 +371,16 @@ class ProjectQuestions {
         return new Control(next,runs.progress(next));
     }
     @PostMapping("/conversations/{key}/resume")
-    Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
+    Chat resume(@PathVariable String id,@PathVariable String key,@RequestBody(required=false) JsonNode input,
+                HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
-        saved(id,key,account);
-        if(runs.progress(key).status().equals("paused")) runs.advance(id,key,account);
+        var original=saved(id,key,account);
+        String state=runs.progress(key).status();
+        if("invalid".equals(state)) throw new ResponseStatusException(CONFLICT,InquiryRuns.INVALID);
+        if("deep".equals(original.result.depth()) && Set.of("confirmation","paused").contains(state)) {
+            if(input==null || !input.path("confirmed").booleanValue()) throw new ResponseStatusException(PRECONDITION_REQUIRED);
+            runs.confirm(id,account,key,state,"quick".equals(input.path("depth").asText()),input.path("checkpoint").asText());
+        } else if("paused".equals(state)) runs.advance(id,key,account);
         return conversation(id,key,request,response);
     }
     // The old endpoint lists only unfinished runs. A history title must not expose
@@ -408,6 +426,12 @@ class ProjectQuestions {
         });
     }
 
+    List<HistoryEntry> searchableHistory(String id,String account,Map<Long,String> readable) {
+        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+            .filter(entry -> entry.organization().root()!=null)
+            .toList();
+    }
+
     private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
         long arrivalOrder() { return payload.path("followUp").path("arrivalOrder").asLong(0); }
         Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
@@ -437,6 +461,10 @@ class ProjectQuestions {
         }
         projects.require(id,account);
         return sources;
+    }
+
+    List<HistoryEntry> readableTurns(String id,String account) {
+        return searchableHistory(id,account,readableRepositories(id,account));
     }
 
     private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,
@@ -619,6 +647,16 @@ class ProjectQuestions {
         var saved=view.saved;
         var original=saved.result.answer();
         var scope=saved.result.scope()==null?ProjectEvidence.Scope.ALL:saved.result.scope();
+        if(Set.of("confirmation","invalid").contains(view.run.status())) {
+            var readable=readableRepositories(id,account);
+            var question=title(id,saved.question,tree,readable);
+            boolean hidden=question.equals("所选资料不可读");
+            String range=scope.repositoryId()==null?"":Objects.equals(scope.repositoryId(),0L)?"本地资料 · ":
+                readable.get(scope.repositoryId())+" · ";
+            return new Chat(key,question,"",List.of(),hidden?"":range+scope.label(),view.run,List.of(),
+                saved.result.followUp().previousId(),List.of(),hidden?null:scope.repositoryId(),hidden?null:scope.pages(),
+                hidden || scope.mode()==null?null:scope,saved.result.depth(),List.of(),details.saved(key));
+        }
         if(DeepInvestigation.delivery(saved.result)) {
             var result=deep.display(id,account,scope,saved.result.findings());
             var question=title(id,saved.question,tree,readableRepositories(id,account));
