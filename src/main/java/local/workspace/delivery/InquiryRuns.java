@@ -306,7 +306,8 @@ class InquiryRuns {
             Plan plan=new Plan(proposed.topic(),explicit.isBlank()?proposed.scope():explicit,intent);
             if(!phase.equals(tool.phase()) || remaining<=0) throw new WorkerStop("工作进程回报与检查点不符",0,0);
             var scope=checkpoint.result.scope();
-            var ranked=search.rank(query,plan,evidence.scoped(project,sources,scope),
+            var scoped=evidence.scoped(project,sources,scope);
+            var ranked=search.rank(query,plan,scoped,
                 new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true);
             if(ranked.metrics().hit()) trace.stage("candidate-cache-hit");
             var hits=ranked.hits();
@@ -324,6 +325,7 @@ class InquiryRuns {
             phase=phase.equals("sources") && !sources.online()?"done":next.code();
             save(project,account,key,token,phase,new Investigation(plan,answer,scope,follow,checkpoint.result.depth()));
             this.answer=answer;
+            FeedbackCoverage.capture(trace,scope,sources.documents(),scoped,ranked,answer.citations());
             trace.stage(tool.phase());
             remaining--;
             return answer;

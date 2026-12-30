@@ -27,12 +27,16 @@ public final class ModelTrace {
     @GetMapping("/api/diagnostics/turns/{turn}")
     List<JsonNode> diagnostics(@PathVariable UUID turn,
             @RequestHeader(value="X-Diagnostic-Key",defaultValue="") String key,HttpServletResponse response) {
-        response.setHeader("Cache-Control","no-store");
-        if(opsKey.length()<32 || !MessageDigest.isEqual(key.getBytes(StandardCharsets.UTF_8),opsKey.getBytes(StandardCharsets.UTF_8)))
-            throw new ResponseStatusException(FORBIDDEN);
+        requireDiagnostics(key,response);
         return db.sql("select payload from model_trace where turn_id=? order by recorded desc")
                 .param(turn.toString()).query(String.class).list().stream().map(this::parse).toList();
     }
+    public void requireDiagnostics(String key,HttpServletResponse response) {
+        response.setHeader("Cache-Control","no-store");
+        if(opsKey.length()<32 || !MessageDigest.isEqual(key.getBytes(StandardCharsets.UTF_8),opsKey.getBytes(StandardCharsets.UTF_8)))
+            throw new ResponseStatusException(FORBIDDEN);
+    }
+
     private JsonNode parse(String row) {
         try {return json.readTree(row);}
         catch(java.io.IOException failure) {throw new IllegalStateException("Invalid trace");}
@@ -91,6 +95,18 @@ public final class ModelTrace {
             if(tokens>=0 && calls>0) requests.get(calls-1).put("tokens",tokens);
             if(tokens>=0 && calls==1) data.put("tokens",tokens);
             if(calls>1) data.put("tokens",null);
+        }
+        // Record the last completed search. Hash material identities per turn and
+        // bound each stage so a missing identifier never implies a complete search.
+        public void coverage(boolean strict, Map<String,List<String>> sources) {
+            var stages=new LinkedHashMap<String,Object>();
+            stages.put("strict",strict);
+            sources.forEach((stage,ids)->{
+                var unique=ids.stream().distinct().limit(129).toList();
+                stages.put(stage,unique.stream().limit(128).map(id->ModelPolicy.digest(turn+":"+id)).toList());
+                if(unique.size()>128) stages.put(stage+"Limited",true);
+            });
+            data.put("coverage",stages);
         }
         public void finish(String outcome,boolean partial,List<String> references) {
             data.put("calls",calls);
