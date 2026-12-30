@@ -47,7 +47,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
         var target=ticket.access==null?task.target():task.target().at(ticket.access.repository());
         if(refresh) {
             var prior=revisions.isEmpty()?List.<Part>of():revisions.get(revisions.size()-1).parts;
-            var parts=inspect(target,issue,readers,prior);
+            var parts=inspect(task.id(),target,issue,readers,prior);
             if(!parts.equals(prior)) {
                 var next=new Revision(revisions.size()+1,Instant.now().toString(),parts);
                 data.db.update("insert into delivery_task_snapshot(task,revision,recorded,report) values(?,?,?,?)",
@@ -61,7 +61,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             task.status()!=Status.IN_PROGRESS || r.number<revisions.size())).toList();
     }
 
-    private List<Part> inspect(Target target,JsonNode issue,Map<SelectedMerge,Reader> readers,List<Part> prior) {
+    private List<Part> inspect(String task,Target target,JsonNode issue,Map<SelectedMerge,Reader> readers,List<Part> prior) {
         var requirements=requirements(issue,readers.keySet(),prior.isEmpty());
         var docs=DeliveryRuns.measure("retrieve-approvals",()->investigation.readableApprovals(ticket.project,ticket.account,ticket.access)).stream()
             .filter(d->d.context().issues().contains(target.issue()) || readers.keySet().stream().anyMatch(m->
@@ -82,7 +82,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             for(var req:requirements) {
                 if(req.merges().isEmpty() || req.merges().contains(m.id())) scenarios.add(req.text());
             }
-            var report=investigation.investigate(code,reader.access,mr,null,previous,request,scenarios);
+            var report=investigation.investigate(task,ticket.project,ticket.account,code,reader.access,mr,null,previous,request,scenarios);
             var review=review(reader,m,report.sha());
             if(!report.sha().equals(sync.git.optional(reader.access.token(),path).path("sha").asText()))
                 throw new ResponseStatusException(CONFLICT,"提交已变化，请重新核对");

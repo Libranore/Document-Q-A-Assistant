@@ -44,3 +44,10 @@ create table if not exists conversation_turn (
 
 alter table project_manual add column if not exists owner varchar(64) default '' not null;
 alter table conversation add column if not exists owner varchar(64) default '' not null;
+
+create table if not exists model_trace (
+    turn_id varchar(36) not null,
+    recorded varchar(40) not null,
+    payload text not null
+);
+create index if not exists model_trace_by_turn on model_trace(turn_id,recorded);

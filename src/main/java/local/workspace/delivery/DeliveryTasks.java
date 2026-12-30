@@ -174,7 +174,9 @@ class DeliveryTasks {
     private final TaskInvestigation investigation;
     private final ProjectEvidence evidence;
     private final DeliveryRuns runs;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs) {
+    private final BriefCache briefs;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs) {
+        this.briefs=briefs;
         this.runs=runs;
         this.evidence=evidence;
         this.data=data;this.sync=sync;this.projects=projects;this.investigation=investigation;
@@ -203,7 +205,9 @@ class DeliveryTasks {
         }
     }
     record MergeDeployment(TestedVersion version,String repository,List<Source> evidence) {}
-    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges) {}
+    record AnswerRef(String task,int revision,String versionStatus,List<Source> deployments,List<MergeDeployment> merges,List<TestResult> jobs) {
+        AnswerRef {jobs=jobs==null?List.of():List.copyOf(jobs);}
+    }
     private Set<MergeRequestId> matchingMerges(String project,String account,ProjectEvidence.Scope scope) {
         if((scope.branch()==null || scope.branch().isBlank()) && (scope.business()==null || scope.business().isBlank()) &&
                 scope.path()==null) return null;
@@ -216,8 +220,10 @@ class DeliveryTasks {
         return matches;
     }
     List<AnswerRef> lookup(String project,String account,ProjectEvidence.Scope scope) {
+        if(scope.strict() || scope.mode()!=null && scope.merges().isEmpty()) return List.of();
         var matching=matchingMerges(project,account,scope);
         java.util.function.Predicate<MergeRequestId> includes=merge->
+            (scope.mode()==null || scope.merges().stream().anyMatch(m->m.repositoryId()==merge.repositoryId() && m.mr()==merge.mr())) &&
             (scope.repositoryId()==null || scope.repositoryId()==merge.repositoryId()) &&
             (scope.mr()==null || scope.mr()==merge.mr()) && (matching==null || matching.contains(merge));
         var result=new ArrayList<AnswerRef>();
@@ -233,60 +239,100 @@ class DeliveryTasks {
                 var access=sync.verified(project,account,task.issueRepositoryId);
                 if(access==null || !includes.test(new MergeRequestId(access.id(),task.target.mr()))) return;
             }
-            var view=report(project,task,account,true,null);
+            // Questions only inspect existing revisions. Even the owner must explicitly refresh a report.
+            var view=report(project,task,account,false,null);
             if(view.snapshots.isEmpty() || scope.issue()!=null && view.target==null) return;
             var snapshot=view.snapshots.get(view.snapshots.size()-1);
             if(!task.needsMultiReport()) {
                 var access=sync.access(project,account,task.issueRepositoryId);
-                if(access!=null)
+                if(access!=null && (scope.mode()==null || scope.merges().contains(
+                        new ProjectEvidence.Merge(access.id(),task.target.mr(),snapshot.sha))))
                     result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,
-                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of()));
+                        investigation.deployments(view.target,access.token(),snapshot.sha),List.of(),
+                        scope.mode()==null && task.status()==Status.IN_PROGRESS?
+                            investigation.jobs(view.target,access.token(),snapshot.sha):List.of()));
                 return;
             }
             var deployments=new ArrayList<MergeDeployment>();
             for(var version:snapshot.versions) {
                 if(!includes.test(new MergeRequestId(version.repositoryId(),version.mr()))) continue;
+                if(scope.mode()!=null && !scope.merges().contains(
+                        new ProjectEvidence.Merge(version.repositoryId(),version.mr(),version.sha()))) continue;
                 var access=sync.verified(project,account,version.repositoryId());
                 if(access==null) continue;
                 var target=task.target.at(access.repository());
                 deployments.add(new MergeDeployment(version,access.repository(),investigation.deployments(target,access.token(),version.sha())));
             }
-            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments));
+            if(!deployments.isEmpty()) result.add(new AnswerRef(id,snapshot.revision,view.versionStatus,List.of(),deployments,List.of()));
         });
         return result;
     }
-    record ReleaseAnswer(String text,List<Citation> sources) {}
+    record ReleaseVersion(String repository,int mr,String sha,List<String> deploymentTimes) {}
+    record ReleaseCheck(String scenario,String approval,String implementation,String test,String todo) {
+        ReleaseCheck(Row item) {this(item.scenario,item.approval,item.implementation,item.test,item.todo);}
+    }
+    record ReleaseReport(int revision,String at,String environment,List<ReleaseVersion> versions,List<ReleaseCheck> checks) {}
+    record ReleaseAnswer(String text,List<Citation> sources,List<ReleaseReport> reports) {}
+    // Use the same cached response as the citation permission check. The deployment
+    // must still describe the exact SHA and environment requested at question time.
+    private ReleaseVersion releaseVersion(Reader reader,int mr,String sha,String environment,List<Source> stored,
+                                          Set<Citation> sources) {
+        var times=new ArrayList<String>();
+        for(var source:stored) {
+            if(!reader.allows(source)) continue;
+            var live=reader.read(reader.current(source).endpoint());
+            if(!sha.equals(live.path("sha").asText()) || !"success".equals(live.path("status").asText()) ||
+                !environment.equals(live.path("environment").path("name").asText())) continue;
+            sources.add(reader.citation(source));
+            times.add(live.path("finished_at").asText(""));
+        }
+        return new ReleaseVersion(reader.access.repository(),mr,sha,times);
+    }
     ReleaseAnswer answer(String project,String account,List<AnswerRef> refs) {
         var lines=new ArrayList<String>();
         var sources=new LinkedHashSet<Citation>();
+        var reports=new ArrayList<ReleaseReport>();
         for(var ref:refs) data.tx.executeWithoutResult(tx->{
             var task=task(project,ref.task);
             var view=report(project,task,account,false,null);
             if(view.snapshots.isEmpty()) return;
             for(var s:view.snapshots) if(s.revision==ref.revision) {
                 if(task.needsMultiReport()) {
-                    appendMultiRelease(project,account,task,view,s,ref,lines,sources);
+                    appendMultiRelease(project,account,task,view,s,ref,lines,sources,reports);
                     continue;
                 }
                 var access=sync.access(project,account,task.issueRepositoryId);
+                if(access==null || !access.healthy()) continue;
                 var reader=new Reader(project,account,access,task.target.repository());
                 if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
                 lines.add(s.environment+" · "+s.sha);
                 if(!ref.versionStatus.isEmpty()) lines.add(ref.versionStatus);
                 if(!s.release.isEmpty()) lines.add("负责人已同意上线");
-                var deployments=reader.citations(ref.deployments);
-                lines.add(deployments.isEmpty()?"实际部署待确认":"已上线");
-                sources.addAll(s.release);sources.addAll(deployments);
+                sources.addAll(s.release);
+                var version=releaseVersion(reader,task.target.mr(),s.sha,s.environment,ref.deployments,sources);
+                lines.add(version.deploymentTimes.isEmpty()?"实际部署待确认":"已上线");
+                reports.add(new ReleaseReport(s.revision,s.at,s.environment,List.of(version),s.items.stream().map(ReleaseCheck::new).toList()));
                 for(var item:s.items) {
                     lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
                     sources.addAll(item.evidence);
+                    for(var job:ref.jobs) {
+                        if(!job.scenario().equals(item.scenario) || !reader.allows(job.source())) continue;
+                        boolean conflicting=item.test.equals("通过") && job.outcome().equals("fail")
+                            || item.test.equals("失败") && job.outcome().equals("pass");
+                        if(conflicting && item.evidence.stream().noneMatch(e->e.digest().equals(job.key()))) {
+                            lines.add(item.scenario+" · 新增测试与报告结果矛盾，请重新核对。");
+                            sources.add(reader.citation(job.source()));
+                        }
+                    }
                 }
             }
         });
-        return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources));
+        return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources),reports);
     }
     private void appendMultiRelease(String project,String account,Task task,View view,Snapshot snapshot,AnswerRef ref,
-                                    List<String> lines,Set<Citation> sources) {
+                                    List<String> lines,Set<Citation> sources,List<ReleaseReport> reports) {
+        var versions=new ArrayList<ReleaseVersion>();
+        var checks=new ArrayList<ReleaseCheck>();
         var selected=new HashSet<MergeRequestId>();
         var details=new ArrayList<String>();
         for(var deployment:ref.merges) {
@@ -295,10 +341,10 @@ class DeliveryTasks {
             var access=sync.verified(project,account,v.repositoryId());
             if(access==null) continue;
             var reader=new Reader(project,account,access,deployment.repository);
-            var proof=reader.citations(deployment.evidence);
+            var version=releaseVersion(reader,v.mr(),v.sha(),snapshot.environment,deployment.evidence,sources);
+            versions.add(version);
             selected.add(new MergeRequestId(v.repositoryId(),v.mr()));
-            details.add(access.repository()+" !"+v.mr()+" · "+v.sha()+" · "+(proof.isEmpty()?"实际部署待确认":"已上线"));
-            sources.addAll(proof);
+            details.add(access.repository()+" !"+v.mr()+" · "+v.sha()+" · "+(version.deploymentTimes.isEmpty()?"实际部署待确认":"已上线"));
         }
         if(selected.isEmpty()) return;
         if(task.status()==Status.CANCELLED) lines.add("已取消 · 以下为取消前的核对记录");
@@ -315,7 +361,9 @@ class DeliveryTasks {
             lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
             sources.addAll(item.evidence);
             sources.addAll(item.integration);
+            checks.add(new ReleaseCheck(item));
         }
+        reports.add(new ReleaseReport(snapshot.revision,snapshot.at,snapshot.environment,versions,checks));
     }
     // Starting a draft and detaching a repository must see one another's committed scope.
     private void lockProject(String project) {
@@ -357,6 +405,7 @@ class DeliveryTasks {
     private void event(String task,String action,String actor,String owner) {
         int seq=data.db.queryForObject("select count(*) from delivery_task_event where task=?",Integer.class,task)+1;
         data.db.update("insert into delivery_task_event values(?,?,?,?,?,?)",task,seq,action,actor,owner,Instant.now().toString());
+        briefs.changed(data.db.queryForObject("select project from delivery_task where id=?",String.class,task));
     }
     @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
         projects.require(project,Accounts.current(request));
@@ -446,27 +495,30 @@ class DeliveryTasks {
     ScopeView scope(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return runs.execute("draft-scope",response,()->{
-            // Do not hold task or member locks while checking GitLab for the open editor.
-            String generation=connectionGeneration(project,account);
-            var task=loadTask(project,id,"");
-            var access=sync.verified(project,account,task.issueRepositoryId);
-            if(access==null) throw new ResponseStatusException(NOT_FOUND);
-            var target=task.target.at(access.repository());
-            var issue=sync.git.optional(access.token(),issuePath(target));
-            if(issue.path("iid").asInt()!=target.issue()) throw new ResponseStatusException(NOT_FOUND);
-            var picks=target.mr()==0?task.picks:List.of(new MergeRequestId(access.id(),target.mr()));
-            var visible=readableMerges(project,account,picks);
-            var current=currentSources(project,account,generation);
-            if(!current.contains(new DraftSource(access.id(),access.repository()))) throw new ResponseStatusException(NOT_FOUND);
-            visible.removeIf(m->!current.contains(new DraftSource(m.repositoryId,m.repository)));
-            boolean partial=visible.size()!=picks.size();
-            boolean repair=partial && task.status()==Status.DRAFT && task.owner.equals(account);
-            Target filtered=partial ? (repair ? new Target(target.repository(),target.issue(),0,
-                target.environment(),target.configuration()) : null) : target;
-            return new ScopeView(id,task.owner,task.status(),task.draftVersion,filtered==null?null:access.id(),
-                filtered,visible,repair,partial?null:task.sha);
-        });
+        return runs.execute("draft-scope",response,()->readScope(project,id,account));
+    }
+
+    ScopeView readScope(String project,String id,String account) {
+        projects.require(project,account);
+        // Do not hold task or member locks while checking GitLab for the open editor.
+        String generation=connectionGeneration(project,account);
+        var task=loadTask(project,id,"");
+        var access=sync.verified(project,account,task.issueRepositoryId);
+        if(access==null) throw new ResponseStatusException(NOT_FOUND);
+        var target=task.target.at(access.repository());
+        var issue=sync.git.optional(access.token(),issuePath(target));
+        if(issue.path("iid").asInt()!=target.issue()) throw new ResponseStatusException(NOT_FOUND);
+        var picks=target.mr()==0?task.picks:List.of(new MergeRequestId(access.id(),target.mr()));
+        var visible=readableMerges(project,account,picks);
+        var current=currentSources(project,account,generation);
+        if(!current.contains(new DraftSource(access.id(),access.repository()))) throw new ResponseStatusException(NOT_FOUND);
+        visible.removeIf(m->!current.contains(new DraftSource(m.repositoryId,m.repository)));
+        boolean partial=visible.size()!=picks.size();
+        boolean repair=partial && task.status()==Status.DRAFT && task.owner.equals(account);
+        Target filtered=partial ? (repair ? new Target(target.repository(),target.issue(),0,
+            target.environment(),target.configuration()) : null) : target;
+        return new ScopeView(id,task.owner,task.status(),task.draftVersion,filtered==null?null:access.id(),
+            filtered,visible,repair,partial?null:task.sha);
     }
 
     private View checkedDraftWrite(HttpServletRequest request,String project,String account,
@@ -762,10 +814,10 @@ class DeliveryTasks {
             if(selected==null && head.equals(observed) && prev!=null) selected=prev.sha();
             Report current;
             if(task.owner.equals(account)) {
-                current=investigation.investigate(project,account,t,access,issue,merge,selected,prev);
+                current=investigation.investigate(task.id,project,account,t,access,issue,merge,selected,prev);
                 data.db.update("update delivery_task set observed_head=?,target_sha=? where id=?",head,current.sha(),task.id);
             } else {
-                current=investigation.refreshTests(t,access.token(),issue,prev);
+                current=investigation.refreshTests(task.id,project,account,t,access.token(),issue,prev);
             }
             if(!current.equals(prev)) {
                 var entry=new Stored(stored.size()+1,Instant.now().toString(),current);

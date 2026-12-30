@@ -60,10 +60,10 @@ class WorkbenchSession implements WebMvcConfigurer, HandlerInterceptor {
             "/api/projects/*/tasks/*/start",
             "/api/projects/*/tasks/*/read", "/api/projects/*/tasks/*/complete");
         registry.addInterceptor(this).addPathPatterns("/api/questions", "/api/conversations/**",
-            "/api/projects/*/conversations/**", "/api/projects/*/questions", "/api/projects/*/repositories");
+            "/api/projects/*/conversations/**", "/api/projects/*/questions", "/api/projects/*/questions/**", "/api/projects/*/repositories");
         registry.addInterceptor(this).addPathPatterns("/api/manuals", "/api/manuals/**",
             "/api/projects/*/folders", "/api/projects/*/documents", "/api/projects/*/documents/**",
-            "/api/projects/*/shares");
+            "/api/projects/*/shares", "/api/projects/*/shares/**");
         registry.addInterceptor(this).addPathPatterns("/api/projects/*/repository-coverage/**");
     }
 

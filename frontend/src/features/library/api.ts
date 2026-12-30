@@ -13,7 +13,7 @@ export type Manual = {
   latestAvailableVersion: Version | null
   manageableVersions: number[]
 }
-export type Document = { id: string; filename: string; folder: string | null; version: number; sharedPersonal: boolean }
+export type Document = { id: string; filename: string; folder: string | null; version: number; sharedPersonal: boolean; knowledge?: boolean }
 export type Published = Pick<Version, 'number' | 'filename'>
 
 export function libraryApi(generation: string, recheck: () => void) {

@@ -1,3 +1,4 @@
+import { fixturePolicy } from '../tests/model-policy.mjs'
 import {defineConfig} from '@playwright/test';
 import {resolve} from 'node:path';
 
@@ -18,7 +19,7 @@ export default defineConfig({
     ...live?[]:[service('node tests/model-server.mjs',18082)],
     {command:'java -jar "' + jar + '"',url:baseURL+'/projects.html',cwd,timeout:45000,reuseExistingServer:false,
       env:{SERVER_ADDRESS:'127.0.0.1',SERVER_PORT:'18205',
-        ...(live?{}:{MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
+        ...(live?{}:{...fixturePolicy, MANUAL_MODEL_URL:'http://127.0.0.1:18082/v1/chat/completions',
           MANUAL_MODEL_NAME:'test-model',MANUAL_MODEL_KEY:'test-only'}),
         SPRING_DATASOURCE_URL:'jdbc:h2:mem:eval-manual',
         DELIVERY_JDBC_URL:'jdbc:h2:mem:eval-projects;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
