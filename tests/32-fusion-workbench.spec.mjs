@@ -114,6 +114,13 @@ test('融合检索在请求期间解除仓库关联必须丢弃整份旧结果�
       expect([404,409]).toContain(revoked.status())
       expect(await revoked.text()).not.toContain('发布验收 21')
     } finally { await api.delete(deny) }
+    const note = deny.replace('issue-21','note-21')
+    interrupt = async () => { await api.post(note) }
+    try {
+      const deniedReview = await search(query)
+      expect([404,409]).toContain(deniedReview.status())
+      expect(await deniedReview.text()).not.toContain('team/pay')
+    } finally { await api.delete(note) }
     let detached
     interrupt = async () => { detached = (await api.delete(root+'/repositories/21')).status() }
     const stale = await search(query)

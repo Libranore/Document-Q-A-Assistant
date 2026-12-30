@@ -252,6 +252,7 @@ class ProjectEvidence {
     }
     private void recheckDocuments(String project,String account,RepositorySync.Access access,List<Document> documents) {
         var merges=new HashSet<Integer>();
+        var reviews=new HashSet<GitLabTimeline.Review>();
         for(var doc:documents) {
             var ref=doc.ref();
             if(local(ref) || !access.repository().equals(ref.repository())) continue;
@@ -265,8 +266,24 @@ class ProjectEvidence {
                         .path("iid").asInt()!=ref.mr()) throw new ResponseStatusException(NOT_FOUND);
                 var file=sync.git.optional(access.token(),GitLab.file(access.repository(),ref.path(),ref.sha()));
                 if(!ref.blob().equals(file.path("blob_id").asText())) throw new ResponseStatusException(NOT_FOUND);
+                for(var review:doc.reviews()) if(reviews.add(review)) recheckReview(access,review);
             }
         }
+    }
+    private void recheckReview(RepositorySync.Access access,GitLabTimeline.Review review) {
+        QuestionTools.checkDeadline();
+        String path=GitLab.mr(access.repository(),review.mr());
+        if(review.note().isEmpty()) {
+            path+=review.action().startsWith("rules_")?"/approval_state":"/approvals";
+            if(sync.git.optional(access.token(),path).isNull()) throw new ResponseStatusException(NOT_FOUND);
+            return;
+        }
+        var note=sync.git.optional(access.token(),path+"/notes/"+review.note());
+        if(note.isNull() || !review.actor().equals(note.path("author").path("username").asText()))
+            throw new ResponseStatusException(NOT_FOUND);
+        if(Set.of("hold","resume","adoption","discussion","suggestion").contains(review.action())) {
+            if(!review.rules().equals(note.path("body").asText())) throw new ResponseStatusException(NOT_FOUND);
+        } else if(!note.path("system").asBoolean()) throw new ResponseStatusException(NOT_FOUND);
     }
     private String connectionGeneration(String project,String account) {
         return library.data.db.queryForList("""

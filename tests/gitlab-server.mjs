@@ -292,6 +292,7 @@ createServer(async(req,res)=>{
       if(path.endsWith('/notes/52')) return send(change);
     }
     if(path.endsWith('/notes')) return send([notes[0]]);
+    if(path.endsWith('/notes/31') && revoked.has(userId+'/note-'+id)) return send({},403);
     if(path.endsWith('/notes/31')) return send(notes[0]);
     if(path.endsWith('/approvals')) return send({approved:true});
     if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:url.searchParams.get('ref'),
