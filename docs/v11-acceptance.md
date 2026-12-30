@@ -5,7 +5,7 @@
 ## 执行
 
 1. 在隔离工作树按项目说明准备 Java、Maven、Node、Chrome、Redis 和 RocketMQ 5.5.0。运行 `python -m unittest discover -s tests -p test_acceptance_metrics.py` 核对排名、百分位及单例退化。
-2. 执行 `npm run parallel:verify -- --base 0dd213b --batch ai-workbench-b16`。保留 `target/quality-gate/<run>/` 下的构建、Playwright 结果和 `target/ai-evals/local/<run>/report.json`。从 results 递归查找 timings.json 和 brief-timings.json。必须启用 BRIEF_ROCKETMQ_HOME 才有真实队列记录。
+2. 执行 `npm run parallel:verify -- --base 0dd213b --batch ai-workbench-b16`。保留 `target/quality-gate/<run>/` 下的构建、Playwright 结果和 `target/ai-evals/local/<run>/report.json`。从 results 递归查找 timings.json 和 brief-timings.json。必须启用 BRIEF_ROCKETMQ_HOME 才有真实队列记录。设置 KEYWORD_ES_HOME 后额外执行真实索引投递。简报队列独占 18530、18532、18534，索引队列独占 19340、19342、19344。
 3. 等自动验证结束再独占测量。PG_BIN 指向装有 pgvector 的 PostgreSQL 工具目录，KEYWORD_ES_HOME 指向 Elasticsearch 8.17.0 发行目录，DELIVERY_PYTHON 指向安装 psycopg 的 Python。使用本地空闲端口 19331、19335 和 28931–28934。为本轮设置新的 V11_REPORT 输出文件，执行 `node tests/32-elastic.mjs target/quality-gate/<run>/app.jar`。只有进程正常结束、报告中的构建摘要匹配且 es 为 true 才采用结果。临时数据库和索引位于 target 下。不要对已有服务执行。
 4. 与上轮同一 AI Evals 套件按场景和检查项比对。记录单项差异、异常与缺失指标。最后单独核对门禁和 P1 人工决定。
 

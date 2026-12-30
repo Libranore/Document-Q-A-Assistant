@@ -254,10 +254,11 @@ test('隔离队列恢复：已确认后崩溃，超期领取可恢复，已外�
   const api = await playwright.request.newContext({ baseURL })
   const redis = startRedis(redisPort)
   const user = login()
-  let calls = 0
+  const windows = []
   const provider = createServer(async (req, res) => {
-    for await (const chunk of req) void chunk
-    calls++
+    let body = ''
+    for await (const chunk of req) body += chunk
+    windows.push(JSON.parse(JSON.parse(body).messages[1].content).window)
     res.end(JSON.stringify({ choices: [{ message: { content: '已恢复' } }], usage: { total_tokens: 9 } }))
   })
   provider.listen(0, '127.0.0.1')
@@ -273,6 +274,7 @@ test('隔离队列恢复：已确认后崩溃，超期领取可恢复，已外�
     const unknown = await refresh('week')
     const status = async job => (await api.get(root + '/' + job.jobId)).json()
     await stop(app)
+    expect(windows).toEqual([])
     // Restore two durable cut points after activation commit. Only one call crossed the external boundary.
     db.sql(`insert into brief_received select 'BriefTestConsumer',event_id,1 from brief_outbox;
       update brief_outbox set sent_at=1;
@@ -290,7 +292,7 @@ test('隔离队列恢复：已确认后崩溃，超期领取可恢复，已外�
     expect(usage.totals).toMatchObject({ calls: 1, unconfirmed: 1, possiblyBilled: 1, retries: 0, tokens: 9 })
     expect(usage.groups.find(g => g.key === unknown.jobId).totals)
       .toMatchObject({ calls: 0, unconfirmed: 1, costMicros: null, tokens: null })
-    expect(calls).toBe(1)
+    expect(windows).toEqual(['today'])
   } finally {
     await stop(app)
     if (queue) await stop(queue)

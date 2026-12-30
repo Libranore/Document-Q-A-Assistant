@@ -110,9 +110,11 @@ test('历史工具收到 GitLab 超时后不再请求关键词服务', async ({ 
   }
 })
 
-import { broker, namesrv } from './brief-rocketmq.mjs'
+import { localQueue } from './brief-rocketmq.mjs'
 import { readFileSync } from 'node:fs'
 import { elastic } from './30-elastic.mjs'
+
+const { broker, namesrv } = localQueue(19340)
 
 // Opt-in standalone suite. The broker ports are also used by the separate brief tests.
 if (process.env.KEYWORD_ES_HOME) test('真实索引按可见版本投递关键词，落后时不依赖旧候选', async ({ playwright }, info) => {
