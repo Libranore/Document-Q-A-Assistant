@@ -1,10 +1,12 @@
 import { createServer } from 'node:http';
 
+let selectedCalls = 0
 const retryDelivery=new Set();
 const historyOutages = new Set();
 const heldQuestions = new Map();
 let releaseVersionAnswer;
 createServer(async (request, response) => {
+  if (request.url === '/selection-count') return response.end(String(selectedCalls))
   if (request.url === '/health') return response.end('OK');
   if (request.method==='PUT' && request.url.startsWith('/retry-delivery/')) {
     retryDelivery.add(decodeURIComponent(request.url.slice('/retry-delivery/'.length)));
@@ -17,6 +19,7 @@ createServer(async (request, response) => {
   let body = '';
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
+  if (body.includes('限定范围验收')) selectedCalls++
   if (request.url === '/hold-history') {
     if(request.method==='PUT') heldQuestions.set(payload.question,[]);
     else {
@@ -43,7 +46,7 @@ createServer(async (request, response) => {
   if (input.task === 'project-history') {
     if(heldQuestions.has(input.question)) await new Promise(resolve=>heldQuestions.get(input.question).push(resolve));
     if (historyOutages.has(input.question)) return response.writeHead(503).end();
-    const plan={topic:input.question,scope:/沙箱/.test(input.question)?'沙箱':/正式|生产/.test(input.question)?'正式环境':'',
+    const plan={topic:input.question==='核对工具参数上限的普通问题'?'越界'.repeat(260):input.question,scope:/沙箱/.test(input.question)?'沙箱':/正式|生产/.test(input.question)?'正式环境':'',
       intent:/最新代码|新增代码|最新提交/.test(input.question)?'code':'decision'};
     response.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{content:JSON.stringify(plan)}}]}));
     return;
@@ -109,6 +112,8 @@ createServer(async (request, response) => {
   for (let i=0; i<items.length; i++) {
     const line = JSON.stringify(items[i]) + '\n';
     delta(line.slice(0,7)); delta(line.slice(7));
+    if (i === 0 && heldQuestions.has(input.question))
+      await new Promise(resolve => heldQuestions.get(input.question).push(resolve))
     if (i === 0 && input.question.includes('等待版本整理')) {
       await new Promise(resolve => {
         const timer = setTimeout(resolve, 30000);
