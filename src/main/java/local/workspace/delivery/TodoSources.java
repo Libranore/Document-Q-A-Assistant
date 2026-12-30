@@ -4,16 +4,34 @@ import java.util.*;
 import java.util.stream.Collectors;
 import org.springframework.web.server.ResponseStatusException;
 
-// Only revisit distinct sources of explicitly checked duties, never the task list or
-// the report engine. All projects share one time and request budget.
+// Only revisit sources of explicitly checked duties. All projects share one time and request budget.
 final class TodoSources {
-    record Target(String project,long repository,boolean issue,int iid) {}
+    private static final int MAX_TARGETS=32;
+    private static final int MAX_RECORDS=4;
     private record Repository(String project,long id) {}
+    record Target(String project,long repository,String path,int iid,String digest) {}
+
+    static Set<Target> targets(String project,DeliveryTasks.View view,GitLab.TodoReads reads) {
+        if(view.issueRepositoryId()==null) return Set.of();
+        var targets=new LinkedHashSet<Target>();
+        targets.add(new Target(project,view.issueRepositoryId(),"/issues",view.target().issue(),null));
+        for(var mr:view.mergeRequests())
+            targets.add(new Target(project,mr.repositoryId(),"/merge_requests",mr.mr(),null));
+        // CI and manual test records can disappear independently of their parent issue or MR.
+        // Retain only pinned identifiers and digests, never tokens or response bodies.
+        reads.pinned().forEach(read->{
+            String path=read.path();
+            if(path.matches("/jobs/[0-9]+/artifacts/delivery-(tests|trace)[.]json") ||
+                path.matches("/issues/[0-9]+/notes/[0-9]+") && read.body().path("body").asText().strip().startsWith("交付测试\n"))
+                targets.add(new Target(project,read.repository(),path,0,EvidenceSearch.digest(read.body().toString())));
+        });
+        return Set.copyOf(targets);
+    }
 
     static Set<Target> readable(String account,RepositorySync sync,Set<Target> targets) {
         if(targets.isEmpty()) return Set.of();
         var groups=new LinkedHashMap<Repository,List<Target>>();
-        targets.stream().limit(32).forEach(target->
+        targets.stream().limit(MAX_TARGETS).forEach(target->
             groups.computeIfAbsent(new Repository(target.project,target.repository),key->new ArrayList<>()).add(target));
         var readable=new HashSet<Target>();
         try(var reads=sync.git.beginTodos()) {
@@ -22,19 +40,31 @@ final class TodoSources {
                 try {
                     var access=sync.verified(repo.project,account,repo.id);
                     if(access==null || !access.healthy()) continue;
-                    var ids=entry.getValue().stream().filter(Target::issue)
-                        .map(t->"&iids[]="+t.iid).collect(Collectors.joining());
-                    if(!ids.isEmpty()) {
-                        var issues=sync.git.optional(access.token(),GitLab.project(access.repository())+
-                            "/issues?scope=all&state=all&per_page=32"+ids);
-                        if(issues.isArray()) for(var issue:issues) {
-                            var target=new Target(repo.project,repo.id,true,issue.path("iid").asInt());
-                            if(entry.getValue().contains(target)) readable.add(target);
+                    var sources=entry.getValue();
+                    for(String path:List.of("/issues","/merge_requests")) {
+                        var ids=sources.stream().filter(t->path.equals(t.path))
+                            .map(t->"&iids[]="+t.iid).collect(Collectors.joining());
+                        if(ids.isEmpty()) continue;
+                        var rows=sync.git.optional(access.token(),GitLab.project(access.repository())+path+
+                            "?scope=all&state=all&per_page="+MAX_TARGETS+ids);
+                        if(!rows.isArray()) continue;
+                        for(var row:rows) {
+                            var iid=row.path("iid");
+                            if(!iid.isIntegralNumber() || !iid.canConvertToInt()) continue;
+                            var target=new Target(repo.project,repo.id,path,iid.intValue(),null);
+                            if(!sources.contains(target)) continue;
+                            if(path.equals("/merge_requests") &&
+                                !new DeliveryTasks.MergeRequestId(repo.id,target.iid).matches(row)) continue;
+                            readable.add(target);
                         }
                     }
-                    for(var target:entry.getValue()) if(!target.issue) {
-                        var merge=sync.git.optional(access.token(),GitLab.mr(access.repository(),target.iid));
-                        if(new DeliveryTasks.MergeRequestId(repo.id,target.iid).matches(merge)) readable.add(target);
+                    // GitLab has no multi-artifact read. Share a fixed set of probes per repository,
+                    // regardless of duty count. Unchecked records cannot authorize a verdict.
+                    var paths=sources.stream().filter(t->t.digest!=null).map(Target::path).distinct()
+                        .limit(MAX_RECORDS).toList();
+                    for(String path:paths) {
+                        var live=sync.git.optional(access.token(),GitLab.project(access.repository())+path);
+                        if(!live.isNull()) readable.add(new Target(repo.project,repo.id,path,0,EvidenceSearch.digest(live.toString())));
                     }
                 } catch(ResponseStatusException unavailable) { /* Unchecked sources remain unknown. */ }
             }

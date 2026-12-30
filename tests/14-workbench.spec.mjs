@@ -214,17 +214,17 @@ const isolated=test.extend({
   }
 });
 
-async function reviewFixture(api,stage) {
+async function reviewFixture(api,stage,prefix='duty-') {
   const login=await register(api);
   const {id}=await post(api,'/api/projects',{name:'单项核实'});
-  const git='http://127.0.0.1:18173',repo='delivery/duty-'+randomUUID().replaceAll('-','');
+  const git='http://127.0.0.1:18173',repo='delivery/'+prefix+randomUUID().replaceAll('-','');
   const root='/api/projects/'+id,token='full-'+repo;
   await post(api,root+'/repository',{repository:repo});
   await post(api,root+'/connection',{token});
   await api.post(git+'/delivery-stage',{params:{repo,stage}});
   const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
   const control=(mode,method)=>api.fetch(git+'/'+mode,{method,params:{token}});
-  return {login,id,root,task,control,detail:()=>confirmation(api,id,task.id)};
+  return {login,id,root,task,control,stageTo:stage=>api.post(git+'/delivery-stage',{params:{repo,stage}}),detail:()=>confirmation(api,id,task.id)};
 }
 
 for(const [title,stage,filter,priority] of [
@@ -234,17 +234,17 @@ for(const [title,stage,filter,priority] of [
   isolated(title,async({duties:api,playwright})=>{
     test.setTimeout(60000);
     const {login,id,root,task,control,detail}=await reviewFixture(api,stage);
-    const list=async(params={})=>{
+    const list=async(params={},expectedReads=0)=>{
       await control('duty-reads','PUT');
       const response=await api.get('/api/workbench/todos',{params:{project:id,source:'confirm',...params}});
       expect(response.status()).toBe(200);
-      expect(await (await control('duty-reads','DELETE')).json()).toEqual({reads:0});
+      expect(await (await control('duty-reads','DELETE')).json()).toEqual({reads:expectedReads});
       return response.json();
     };
     expect((await list(filter)).count).toBe(0);
     const expected={task:task.id,priority,pending:stage==='passed',cycle:1};
     expect((await detail()).items).toMatchObject([expected]);
-    expect((await list(filter)).items).toMatchObject([expected]);
+    expect((await list(filter,1)).items).toMatchObject([expected]);
     const other=await playwright.request.newContext({baseURL:'http://127.0.0.1:18770'});
     try {
       await post(other,'/api/account-session',{account:login.account,password:'test-member'});
@@ -252,18 +252,18 @@ for(const [title,stage,filter,priority] of [
       expect(separate.status()).toBe(200);
       expect((await separate.json()).items).toEqual([]);
     } finally {await other.dispose()}
-    expect((await list()).items).toMatchObject([expected]);
+    expect((await list({},1)).items).toMatchObject([expected]);
     await control('hide-mr','POST');
     try {
       // Direct list refresh must revoke the proof before any explicit detail check.
-      expect(await list(filter)).toMatchObject({items:[],count:0,coverage:'partial'});
+      expect(await list(filter,1)).toMatchObject({items:[],count:0,coverage:'partial'});
       const unknown=(await list()).items[0];
       expect(unknown).toMatchObject({cycle:0,priority:'P2',pending:false});
       expect(unknown.reason).not.toMatch(/失败|冲突|正式确认/);
     } finally {await control('hide-mr','DELETE')}
     expect((await list(filter)).count).toBe(0);
     expect((await detail()).items).toMatchObject([expected]);
-    expect((await list(filter)).count).toBe(1);
+    expect((await list(filter,1)).count).toBe(1);
     await control('hide-mr','POST');
     try {
       expect((await detail()).items[0]).toMatchObject({cycle:0,pending:false});
@@ -274,6 +274,43 @@ for(const [title,stage,filter,priority] of [
     expect((await list(filter)).count).toBe(0);
   });
 }
+
+isolated('同仓多个 Issue 和 MR 各批查一次，受限来源不影响独立职责',async({duties:api})=>{
+  test.setTimeout(60000);
+  const {id,root,control,detail}=await reviewFixture(api,'failed','duty-batch-');
+  const other=await post(api,root+'/tasks',{issue:18,mr:9,environment:'production'});
+  const list=async()=>{
+    const counters=['duty-reads','duty-merges','duty-artifacts'];
+    for(const key of counters) await control(key,'PUT');
+    const page=await api.get('/api/workbench/todos',{params:{project:id,priority:'P0',source:'confirm'}});
+    expect(page.status()).toBe(200);
+    for(const key of counters) expect(await (await control(key,'DELETE')).json(),key).toEqual({reads:1});
+    return (await page.json()).items;
+  };
+  for(const mode of ['hide-mr','hide-issue']) {
+    expect((await detail()).items[0].priority).toBe('P0');
+    expect((await confirmation(api,id,other.id)).items[0].priority).toBe('P0');
+    expect(await list()).toHaveLength(2);
+    await control(mode,'POST');
+    try {expect(await list()).toMatchObject([{task:other.id}])}
+    finally {await control(mode,'DELETE')}
+    expect(await list()).toMatchObject([{task:other.id}]);
+  }
+});
+
+isolated('仅 CI 工件撤权或删除失败记录时直接刷新列表即撤销 P0',async({duties:api})=>{
+  test.setTimeout(60000);
+  const {id,detail,stageTo}=await reviewFixture(api,'failed');
+  const list=async()=> (await (await api.get('/api/workbench/todos',{params:{project:id,source:'confirm'}})).json()).items;
+  for(const stage of ['hidden-artifact','removed-result']) {
+    expect((await detail()).items[0].priority).toBe('P0');
+    expect(await list()).toMatchObject([{cycle:1,priority:'P0'}]);
+    await stageTo(stage);
+    expect(await list()).toMatchObject([{cycle:0,priority:'P2',pending:false}]);
+    await stageTo('failed');
+    expect(await list()).toMatchObject([{cycle:0,priority:'P2'}]);
+  }
+});
 
 isolated('刷新摘要期间遮蔽确认结论，MR 撤权后不再出现优先级和原因',async({duties:api,browser})=>{
   test.setTimeout(60000);
@@ -315,7 +352,7 @@ test('开发代理允许单项核对 GET 和同源安排 POST，拒绝越界访�
   execFileSync(process.execPath,['tests/todo-proxy.mjs'],{windowsHide:true});
 });
 
-isolated('同源待办列表与翻页只读本地，单项核对复用读取，慢来源仅保留本地职责',async({duties:api,browser})=>{
+isolated('未核实的同源待办列表与翻页只读本地，已核实来源合并复查，慢来源仅保留本地职责',async({duties:api,browser})=>{
   test.setTimeout(240000);
   await register(api);
   const {id}=await post(api,'/api/projects',{name:'待办复核范围'});
@@ -370,14 +407,14 @@ isolated('同源待办列表与翻页只读本地，单项核对复用读取，�
   expect((await list({filter:'completed'})).reads).toBe(0);
   expect((await detail()).items[0]).toMatchObject({priority:'P0',cycle:1});
   const ranked=await list();
-  expect(ranked.reads).toBe(0);
+  expect(ranked.reads).toBe(1);
   expect(ranked.items[0]).toMatchObject({task:task.id,priority:'P0',cycle:1});
   const another=page.items.find(i=>i.role==='confirm' && i.task!==task.id);
   expect((await confirmation(api,id,another.task)).items[0].priority).toBe('P0');
   await control('duty-merges','PUT');
   const shared=await list();
   expect(await (await control('duty-merges','DELETE')).json()).toEqual({reads:1});
-  expect(shared.reads).toBe(0);
+  expect(shared.reads).toBe(1);
   expect(shared.items.filter(i=>i.priority==='P0')).toHaveLength(2);
   await control('hide-mr','POST');
   try {
@@ -408,7 +445,7 @@ isolated('同源待办列表与翻页只读本地，单项核对复用读取，�
     expect(slow.coverage).toBe('partial');
   } finally {await control('hold-task-tool','DELETE')}
   expect((await detail()).items[0].priority).toBe('P0');
-  expect((await list({source:'confirm'})).reads).toBe(0);
+  expect((await list({source:'confirm'})).reads).toBe(1);
 });
 
 isolated('三个独立仓库连续刷新两次待办不读取远端 Issue',async({duties:api,browser})=>{

@@ -221,7 +221,7 @@ class WorkbenchTodos {
             var stamps=new HashSet<String>();
             var visible=reports.visibleChecks(project,task,account);
             if(visible.isEmpty()) return Set.of();
-            attempt.bind(project,visible.get());
+            attempt.bind(project,visible.get(),reads);
             for(var snapshot:visible.get().snapshots()) if(snapshot.fullyVisible())
                 stamps.add(snapshot.at()+"/"+DutyCycles.fingerprint(sync,snapshot)+"/"+DutyCycles.action(snapshot));
             return stamps;

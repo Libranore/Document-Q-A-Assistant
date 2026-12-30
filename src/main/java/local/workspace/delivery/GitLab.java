@@ -129,6 +129,7 @@ class GitLab {
     private final ThreadLocal<TodoReads> todoReads=new ThreadLocal<>();
     static final class BudgetExceeded extends RuntimeException {}
     private record ReadKey(Token token,String endpoint,boolean optional) {}
+    record PinnedRead(long repository,String path,JsonNode body) {}
     final class TodoReads implements AutoCloseable {
         private final long started=System.nanoTime();
         private final Map<ReadKey,Page> pages=new HashMap<>();
@@ -146,6 +147,15 @@ class GitLab {
             var page=fetch(key.token,key.endpoint,key.optional,this);
             pages.put(key,page);
             return page;
+        }
+        java.util.stream.Stream<PinnedRead> pinned() {
+            return pages.entrySet().stream()
+                .filter(e->e.getKey().token.repository!=null && !e.getValue().body.isNull())
+                .map(e->{
+                    var key=e.getKey();
+                    String path=key.endpoint.substring(project(key.token.repository).length());
+                    return new PinnedRead(key.token.id,path,e.getValue().body);
+                });
         }
         // HttpRequest.timeout alone need not bound reading the body after the headers.
         private HttpResponse<String> send(HttpRequest request) throws IOException,InterruptedException {

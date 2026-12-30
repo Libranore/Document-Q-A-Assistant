@@ -17,7 +17,7 @@ const hiddenTrees=new Set(), replaced=new Set(), hiddenMrs=new Set(), offline=ne
 // The recovery drill restarts the GitLab fixture with each restored database.
 const repositories=new Map([['team/pay',21],['team/collab',12],['team/frontend',31],['team/docs',32],['team/hidden',33],
   ['delivery/recovery',105]]);
-const dutyReads=new Map(), dutyMerges=new Map();
+const dutyReads=new Map(), dutyMerges=new Map(), dutyArtifacts=new Map(), hiddenIssues=new Set();
 const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), readingIssues=new Set();
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -33,9 +33,10 @@ createServer(async(req,res)=>{
     if(req.method==='DELETE') offline.delete(url.searchParams.get('token')); else offline.add(url.searchParams.get('token'));
     return send({});
   }
-  if(url.pathname==='/hide-mr') {
+  if(url.pathname==='/hide-mr' || url.pathname==='/hide-issue') {
+    const hidden=url.pathname==='/hide-mr'?hiddenMrs:hiddenIssues;
     const token=url.searchParams.get('token');
-    if(req.method==='DELETE') hiddenMrs.delete(token); else hiddenMrs.add(token);
+    if(req.method==='DELETE') hidden.delete(token); else hidden.add(token);
     return send({});
   }
   if(url.pathname==='/hide-tree') {hiddenTrees.add(url.searchParams.get('token'));return send({});}
@@ -48,6 +49,11 @@ createServer(async(req,res)=>{
   if(url.pathname==='/add-note' && req.method==='POST') {recovered.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/hide-rules' && req.method==='POST') {hiddenRules.add(url.searchParams.get('token'));return send({});}
   if(url.pathname==='/delay-next-file' && req.method==='POST') {slowReads.add(url.searchParams.get('token'));return send({});}
+  if(url.pathname==='/duty-artifacts') {
+    const key=url.searchParams.get('token'),reads=dutyArtifacts.get(key);
+    if(req.method==='PUT') dutyArtifacts.set(key,0); else dutyArtifacts.delete(key);
+    return send({reads});
+  }
   if(url.pathname==='/duty-merges') {
     const key=url.searchParams.get('token'),reads=dutyMerges.get(key);
     if(req.method==='PUT') dutyMerges.set(key,0); else dutyMerges.delete(key);
@@ -91,8 +97,9 @@ createServer(async(req,res)=>{
   }
   const bearer=req.headers.authorization?.match(/^Bearer (oauth-secret-(\d+)(?:-renewed)?)$/);
   const token=bearer?.[1] || req.headers['private-token'];
-  if(dutyMerges.has(token) && url.pathname.endsWith('/merge_requests/8')) dutyMerges.set(token,dutyMerges.get(token)+1);
-  if(dutyReads.has(token) && url.pathname.endsWith('/issues/17')) dutyReads.set(token,dutyReads.get(token)+1);
+  if(dutyArtifacts.has(token) && url.pathname.includes('/artifacts/')) dutyArtifacts.set(token,dutyArtifacts.get(token)+1);
+  if(dutyMerges.has(token) && /\/merge_requests(?:\/\d+)?$/.test(url.pathname)) dutyMerges.set(token,dutyMerges.get(token)+1);
+  if(dutyReads.has(token) && /\/issues(?:\/\d+)?$/.test(url.pathname)) dutyReads.set(token,dutyReads.get(token)+1);
   if(token==='oauth-secret-709' && url.pathname.endsWith('/merge_requests')) {
     await new Promise(resolve=>setTimeout(resolve,3100));
     return send({},401);
@@ -119,9 +126,10 @@ createServer(async(req,res)=>{
   }
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
-  if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
+  if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')
+      || hiddenIssues.has(token) && url.pathname.endsWith('/issues/17')) return send({},403);
   if(!token && url.pathname!=='/source-state') return send({},403);
-  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)
+  if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/issues') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)
       && (token!=='pat-958' || url.searchParams.has('iids[]'))){
     readingIssues.add(token);
     while(heldIssues.has(token) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,30));
@@ -255,7 +263,7 @@ createServer(async(req,res)=>{
     if(url.pathname.endsWith('/issues') || url.pathname.endsWith('/merge_requests')) return send([]);
     return send({id:repositories.get(projectPath),path_with_namespace:projectPath});
   }
-  if(deliveryCase(url,token,send)) return;
+  if(deliveryCase(url,token,send,{hideMr:hiddenMrs.has(token),hideIssue:hiddenIssues.has(token)})) return;
   if(teamCase(req,url,token,send)) return;
   const p=decodeURIComponent(url.pathname).replace('/api/v4/projects/team/pay','');
   if(p==='') return send({id:replaced.has(token)?22:21,path_with_namespace:'team/pay'});

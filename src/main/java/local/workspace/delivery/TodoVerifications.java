@@ -23,13 +23,8 @@ final class TodoVerifications {
         final String revision=UUID.randomUUID().toString();
         private final String login;
         private Set<TodoSources.Target> targets=Set.of();
-        void bind(String project,DeliveryTasks.View view) {
-            if(view.issueRepositoryId()==null) return;
-            var sources=new LinkedHashSet<TodoSources.Target>();
-            sources.add(new TodoSources.Target(project,view.issueRepositoryId(),true,view.target().issue()));
-            for(var mr:view.mergeRequests())
-                sources.add(new TodoSources.Target(project,mr.repositoryId(),false,mr.mr()));
-            targets=Set.copyOf(sources);
+        void bind(String project,DeliveryTasks.View view,GitLab.TodoReads reads) {
+            targets=TodoSources.targets(project,view,reads);
         }
         private final long started=System.nanoTime();
         private Version candidate;
