@@ -530,10 +530,20 @@ class ProjectQuestions {
         else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
-            var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
+            var scoped=evidence.scoped(id,stillVisible,scope);
+            var ranked=search.rank(query,saved.result.plan(),scoped,
                 new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
             if(!ranked.notice().isBlank()) notice=ranked.notice();
-            var hits=ranked.hits();
+            // Index availability and chunk boundaries can change independently of a published version.
+            // Only restore original ranges that passed today's access checks and the saved scope.
+            var hits=new ArrayList<>(ranked.hits());
+            for(var ref:original.citations()) {
+                if(ref.kind()!=SourceKind.SHARED || ref.start()==null || ref.end()==null
+                    || scope.strict() && !scope.selected(ref)
+                    || hits.stream().anyMatch(hit->hit.document().ref().equals(ref))) continue;
+                scoped.stream().filter(doc->ref.sameVersion(doc.ref()) && doc.context().accepts(ref.start()))
+                    .findFirst().ifPresent(doc->hits.add(new EvidenceSearch.Hit(slice(doc,ref),0,List.of())));
+            }
             var checked=history.investigate(query,saved.result.plan(),hits,saved.cutoff,scope,saved.result.depth());
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
