@@ -157,7 +157,8 @@ test('交付问答未显式限制仓库时也随来源撤权清除收藏', async
 })
 
 for (const [user,suffix] of [[9837,'/-/merge_requests/12'],[9838,''],[9839,'.git?ref=main']])
-test('本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏 ' + (suffix || '仓库首页'), async ({request: api, baseURL}) => {
+test(suffix ? '本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏 ' + suffix
+  : '本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏', async ({request: api, baseURL}) => {
   await register(api)
   const root = '/api/projects/' + (await post(api, '/api/projects', {name:'资料'})).id
   await post(api, '/api/gitlab/token', {token:'pat-'+user})
