@@ -10,7 +10,13 @@ final class QuickLookup {
     private static final Pattern IDENTIFIER=Pattern.compile(
         "(?<![a-zA-Z0-9_./-])(?:/[a-zA-Z0-9_{}:-]+(?:/[a-zA-Z0-9_{}:-]+)*(?:\\.[a-zA-Z0-9_-]+)*"
         +"|[a-zA-Z0-9_]+(?:[.-][a-zA-Z0-9_]+)*)(?![a-zA-Z0-9_/-])");
-    private static final Pattern FIELD=Pattern.compile("(?:错误码|参数|字段|状态码|配置项)\\s*[：:是为]?\\s*[\u0060“‘]?([A-Za-z0-9_][A-Za-z0-9_.-]*)");
+    private static final String LABEL="(?:错误码|参数|字段|状态码|配置项)";
+    private static final String VALUE="[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*";
+    private static final String SEPARATOR="\\s*[：:是为]?\\s*[\u0060“‘\"']?";
+    // Prefer the explicit name on the right in "HTTP 参数 connectTimeout".
+    // The left boundary prevents the last component of /api/pay from becoming a field.
+    private static final Pattern FIELD=Pattern.compile(LABEL+SEPARATOR+"("+VALUE+")"
+        +"|(?<![A-Za-z0-9_./-])("+VALUE+")[\u0060”’\"']?\\s*"+LABEL+"(?!"+SEPARATOR+VALUE+")");
     private static final Pattern QUALIFIED=Pattern.compile(
         "[A-Za-z][A-Za-z0-9]*[_-][A-Za-z0-9_-]+|[A-Za-z]+[A-Z][a-z][A-Za-z0-9]*|[A-Z]{1,10}[0-9]{2,}|[A-Za-z]+(?:\\.[A-Za-z0-9_-]+){2,}");
     private static final int MAX_TERMS=32768;
@@ -24,23 +30,19 @@ final class QuickLookup {
     }
 
     static String target(String question) {
-        if(analysis(question)) return null;
-        var ids=identifiers(question);
-        for(String term:ids) if(term.startsWith("/")) return term;
-        var field=FIELD.matcher(question);
-        if(field.find()) return field.group(1);
-        return ids.stream().filter(id->QUALIFIED.matcher(id).matches()).findFirst().orElse(null);
+        return targets(question).stream().findFirst().orElse(null);
     }
 
     // A path identifies the endpoint, not every field on it. Match named fields
     // in that same passage before selecting a document's best hit.
     static Set<String> targets(String question) {
-        String primary=target(question);
-        if(primary==null) return Set.of();
+        if(analysis(question)) return Set.of();
+        var ids=identifiers(question);
         var required=new LinkedHashSet<String>();
-        required.add(primary);
+        ids.stream().filter(id->id.startsWith("/")).findFirst().ifPresent(required::add);
         var fields=FIELD.matcher(question);
-        while(fields.find()) required.add(fields.group(1));
+        while(fields.find()) required.add(fields.group(1)!=null?fields.group(1):fields.group(2));
+        if(required.isEmpty()) ids.stream().filter(id->QUALIFIED.matcher(id).matches()).findFirst().ifPresent(required::add);
         return required;
     }
 
