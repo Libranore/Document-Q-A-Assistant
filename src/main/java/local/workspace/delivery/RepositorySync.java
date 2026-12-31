@@ -45,10 +45,11 @@ class RepositorySync {
     final PersonalAuthorization personal;
     private final GitLabTimeline timeline;
     private final IssueEvidence issues;
+    private final GitLabTodos todos;
     private final MemberTokens tokens;
     private final ObjectMapper json;
     private final org.springframework.context.ApplicationEventPublisher events;
-    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,OAuthSettings settings,PersonalAuthorization personal,
+    RepositorySync(DeliveryDatabase data,PrivateProjects projects,GitLab git,MemberTokens tokens,ObjectMapper json,IssueEvidence issues,GitLabTodos todos,OAuthSettings settings,PersonalAuthorization personal,
             org.springframework.context.ApplicationEventPublisher events,
             @org.springframework.beans.factory.annotation.Value("${delivery.legacy-repository-ids:}") String legacy) {
         this.json=json;
@@ -56,6 +57,7 @@ class RepositorySync {
         legacyIds=legacy.isBlank()?Map.of():decode(legacy,new TypeReference<Map<String,Long>>(){});
         this.settings=settings; this.personal=personal;
         this.issues=issues;
+        this.todos=todos;
         this.data=data; this.projects=projects; this.git=git; this.tokens=tokens;
         timeline=new GitLabTimeline(git);
     }
@@ -391,8 +393,10 @@ class RepositorySync {
         try {
             // Network reads run outside the transaction. A newer sync or a relink invalidates this snapshot.
             Integer changedMr=access.healthy?requestedMr:null;
-            var tickets=changedMr==null && !propagateToolErrors?issues.load(access):List.<IssueEvidence.Version>of();
+            var details=new ArrayList<JsonNode>();
+            var tickets=changedMr==null && !propagateToolErrors?issues.load(access,details):List.<IssueEvidence.Version>of();
             History loaded=timeline.load(access.repository,access.token,changedMr);
+            var pending=propagateToolErrors?null:todos.pending(access,loaded.heads());
             return Boolean.TRUE.equals(data.tx.execute(tx->{
                 String now=Instant.now().toString();
                 if(data.db.update("""
@@ -401,6 +405,8 @@ class RepositorySync {
                     """,UUID.randomUUID().toString(),now,id,account,git.host,access.id(),access.generation)==0) return false;
                 if(access.primary) data.db.update("update delivery_connection set healthy=true,last_success=? where project=? and account=?",now,id,account);
                 tickets.forEach(v->issues.archive(id,account,access,v));
+                if(!propagateToolErrors)
+                    todos.record(id,account,access,changedMr==null?details:null,loaded.heads(),pending,changedMr);
                 var prior=history(id,account,access);
                 var versions=new ArrayList<>(loaded.versions());
                 var reviews=new ArrayList<>(prior.reviews.stream().filter(r->r.action().startsWith("rules_") ||
@@ -431,6 +437,7 @@ class RepositorySync {
     record Dirty(String project,long repository,int mr,String revision) {}
     @Scheduled(fixedDelayString="${delivery.incremental-period-ms:5000}")
     void reconcileChanges() {
+        reconcileIssues();
         var changes=data.db.query("select project,repository_id,mr,revision from delivery_repository_change where instance=?",
             (r,i)->new Dirty(r.getString(1),r.getLong(2),r.getInt(3),r.getString(4)),git.host);
         for(var change:changes) {
@@ -443,6 +450,34 @@ class RepositorySync {
                 change.project,git.host,change.repository,change.mr,change.revision);
         }
     }
+    // A webhook is only an invalidation. Read the current issue under each member's own grant.
+    private void reconcileIssues() {
+        record Change(String project,long repository,int iid,String revision) {}
+        var changes=data.db.query("select project,repository_id,iid,revision from workbench_issue_change where instance=?",
+            (r,i)->new Change(r.getString(1),r.getLong(2),r.getInt(3),r.getString(4)),git.host);
+        for(var change:changes) {
+            var accounts=data.db.queryForList("select m.account "+ELIGIBLE+" and m.project=?",String.class,git.host,change.project);
+            for(var account:accounts) {
+                try {
+                    var access=verified(change.project,account,change.repository);
+                    if(access==null || !access.healthy()) continue;
+                    var issue=git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+change.iid);
+                    data.tx.executeWithoutResult(tx->{
+                        if(data.db.update("""
+                            update delivery_repository_sync set generation=? where project=? and account=? and instance=?
+                              and repository_id=? and generation=? and healthy
+                            """,UUID.randomUUID().toString(),change.project,account,git.host,change.repository,access.generation())==1)
+                            todos.issue(change.project,account,access,change.iid,issue);
+                    });
+                } catch(ResponseStatusException unavailable) {
+                    // Periodic reconciliation recovers a missed read without reprocessing healthy members.
+                }
+            }
+            data.db.update("delete from workbench_issue_change where project=? and instance=? and repository_id=? and iid=? and revision=?",
+                change.project,git.host,change.repository,change.iid,change.revision);
+        }
+    }
+
     // Rebuild alongside the sync snapshot. Strict reads never load another MR's history.
     private void indexMaterials(String project,String account,long repository,List<Version> versions,List<Review> reviews) {
         data.db.update("delete from delivery_material where project=? and account=? and instance=? and repository_id=?",
@@ -501,13 +536,23 @@ class RepositorySync {
                 throw new ResponseStatusException(FORBIDDEN);
             if(row.get("path")==null || !body.path("project").path("id").isIntegralNumber() ||
                 !body.path("project").path("path_with_namespace").asText().equals(row.get("path"))) throw new ResponseStatusException(BAD_REQUEST);
-            if(!"merge_request".equals(body.path("object_kind").asText())) return;
+            String kind=body.path("object_kind").asText();
+            if(!Set.of("merge_request","issue","confidential_issue").contains(kind)) return;
             var attrs=body.path("object_attributes"); String action=attrs.path("action").asText();
             int iid=attrs.path("iid").asInt();
             if(attrs.hasNonNull("target_project_id") && attrs.path("target_project_id").asLong()!=number)
                 throw new ResponseStatusException(BAD_REQUEST);
-            if(iid<=0) throw new ResponseStatusException(BAD_REQUEST);
+            if(iid<=0 || !attrs.path("iid").isIntegralNumber() || !attrs.path("iid").canConvertToInt())
+                throw new ResponseStatusException(BAD_REQUEST);
             String revision=UUID.randomUUID().toString();
+            if(!kind.equals("merge_request")) {
+                if(attrs.hasNonNull("project_id") && attrs.path("project_id").asLong()!=number)
+                    throw new ResponseStatusException(BAD_REQUEST);
+                if(data.db.update("update workbench_issue_change set revision=? where project=? and instance=? and repository_id=? and iid=?",
+                        revision,id,git.host,number,iid)==0)
+                    data.db.update("insert into workbench_issue_change values(?,?,?,?,?)",id,git.host,number,iid,revision);
+                return;
+            }
             if(data.db.update("update delivery_repository_change set revision=? where project=? and instance=? and repository_id=? and mr=?",revision,id,git.host,number,iid)==0)
                 data.db.update("insert into delivery_repository_change values(?,?,?,?,?)",id,git.host,number,iid,revision);
             if(!Set.of("approved","unapproved").contains(action)) return;

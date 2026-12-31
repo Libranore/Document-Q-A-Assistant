@@ -13,7 +13,11 @@ import static org.springframework.http.HttpStatus.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class PrivateProjects {
     private final DeliveryDatabase data;
-    PrivateProjects(DeliveryDatabase data) { this.data = data; }
+    private final NotificationEvents notices;
+    PrivateProjects(DeliveryDatabase data,NotificationEvents notices) {
+        this.data=data;
+        this.notices=notices;
+    }
     record Project(String id, String name, String creator, boolean accepted, String membershipRevision) {}
     record Name(String name) {}
     record Rename(String expectedName, String name) {}
@@ -122,6 +126,7 @@ class PrivateProjects {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
             if (expected != null && expected != accepted) throw new ResponseStatusException(CONFLICT);
             checkRevision(request,id,member);
+            if(accepted) notices.removed(id,member,creator);
             DeliveryTasks.endResponsibility(data,id,member);
             data.db.update("delete from delivery_member where project=? and account=?",id,member);
         });
