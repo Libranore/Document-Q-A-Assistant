@@ -1,3 +1,4 @@
+import { FollowButton } from '@/app/Follows'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FolderOpen } from 'lucide-react'
@@ -56,6 +57,7 @@ function DocumentRow({ scope, doc, folders, notify }: Props & { doc: Document; f
         <FolderOptions folders={folders} />
       </select>
       {!doc.sharedPersonal && !doc.knowledge && <UploadAction scope={scope} notify={notify} id={doc.id} title={doc.filename} />}
+      {scope.project && <FollowButton generation={scope.generation} project={scope.project} kind="document" id={doc.id} />}
       <Button size="sm" variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>版本记录</Button>
       {error && <p role="alert" className="basis-full text-destructive">{error}</p>}
       {expanded && <History scope={scope} doc={doc} />}

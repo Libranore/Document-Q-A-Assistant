@@ -22,8 +22,10 @@ class ProjectRepositories {
     private final RepositorySync sync;
     private final GitLab git;
     private final DeliveryTasks tasks;
+    private final BatchJobs batches;
 
-    ProjectRepositories(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,GitLab git,DeliveryTasks tasks) {
+    ProjectRepositories(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,GitLab git,DeliveryTasks tasks,BatchJobs batches) {
+        this.batches=batches;
         this.tasks=tasks;
         this.data=data; this.projects=projects; this.sync=sync; this.git=git;
     }
@@ -42,7 +44,7 @@ class ProjectRepositories {
     record Position(String id,String path,boolean connected,boolean failed,String lastSuccess) {}
     record Choice(String id,String path) {}
     record Coverage(String instance,String revision,boolean authorized,boolean legacy,boolean paused,
-                    boolean partial,List<Position> repositories,List<Choice> choices) {}
+                    boolean partial,List<Position> repositories,List<Choice> choices,List<JobCenter.Job> batches) {}
     record Change(String instance,String revision,List<Long> repositoryIds) {}
 
     @GetMapping("/repository-coverage")
@@ -55,7 +57,7 @@ class ProjectRepositories {
         projects.owner(id,account);
         return snapshot(id,account,true);
     }
-    private Coverage snapshot(String id,String account,boolean choosing) {
+    Coverage snapshot(String id,String account,boolean choosing) {
         projects.require(id,account);
         var state=sync.status(id,account);
         boolean authorized=state.gitlab()!=null && !state.expired();
@@ -91,7 +93,31 @@ class ProjectRepositories {
         else projects.require(id,account);
         boolean partial=positions.stream().anyMatch(source->!source.connected());
         return new Coverage(git.host,Long.toString(sync.personal.revision(account)),authorized,
-            state.legacyConnection(),state.paused(),partial,positions,choices);
+            state.legacyConnection(),state.paused(),partial,positions,choices,
+            batches.repositories(account,id,git.host,positions));
+    }
+
+    @PostMapping(value="/repository-coverage/background",consumes="application/json")
+    @ResponseStatus(ACCEPTED)
+    BatchJobs.Receipt background(@PathVariable String id,@RequestBody Change input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        projects.require(id,account);
+        long revision=sync.personal.revision(account);
+        if(!git.host.equals(input.instance()) || !Long.toString(revision).equals(input.revision()))
+            throw new ResponseStatusException(CONFLICT);
+        var ids=input.repositoryIds();
+        if(ids==null || ids.isEmpty() || ids.size()>50 || ids.stream().anyMatch(n->n==null || n<=0)
+            || ids.stream().distinct().count()!=ids.size()) throw new ResponseStatusException(BAD_REQUEST);
+        var targets=new TreeSet<String>();
+        for(long number:ids) {
+            if(sync.verified(id,account,number)==null) throw new ResponseStatusException(NOT_FOUND);
+            targets.add(Long.toString(number));
+        }
+        var connection=data.db.queryForList("""
+            select generation from delivery_connection where account=? and project=? and not paused
+            """,String.class,account,id).stream().findFirst().orElseThrow(()->new ResponseStatusException(CONFLICT));
+        GitLabReadGuard.requireCurrent(request,sync.personal,account);
+        return batches.repositories(account,id,git.host,revision,connection,targets);
     }
 
     @PostMapping(value="/repository-coverage/{action:associate|detach|sync}",consumes="application/json")
@@ -177,7 +203,7 @@ class ProjectRepositories {
                     .body(new Detachment("请先完成或取消相关交付任务",visible?blockers:List.of()));
             }
             data.db.update("""
-                update delivery_repository set attached=false,hook_secret=null where project=? and instance=? and repository_id=?
+                update delivery_repository set attached=false,hook_secret=null,batch_revision=batch_revision+1 where project=? and instance=? and repository_id=?
                 """,id,git.host,number);
             data.db.update("""
                 update delivery_repository_sync set healthy=false,sync_failed=false,generation=? where project=? and instance=? and repository_id=?
@@ -227,8 +253,10 @@ class ProjectRepositories {
             for(var repo:selection) {
                 saveAssociation(data,id,git.host,repo.id(),repo.path(),false);
                 data.db.update("""
-                    update delivery_repository set attached=true,path=? where project=? and instance=? and repository_id=?
-                    """,repo.path(),id,git.host,repo.id());
+                    update delivery_repository set attached=true,path=?,
+                    batch_revision=batch_revision+case when path=? then 0 else 1 end
+                    where project=? and instance=? and repository_id=?
+                    """,repo.path(),repo.path(),id,git.host,repo.id());
                 if(Objects.equals(primary,repo.id())) {
                     data.db.update("update delivery_project set repository=? where id=?",repo.path(),id);
                     secrets.put(repo.id(),(String)response.get("hookSecret"));

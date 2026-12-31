@@ -1,3 +1,4 @@
+import { FollowButton } from '@/app/Follows'
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
 import { AcceptInvitation, CreateProject, Management } from '@/features/settings/Membership'
 import { legacy } from '@/transport/api'
@@ -79,6 +80,7 @@ export function Overview(space: Space) {
       <div className="content">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
           <h1>{current ? '项目概览' : '工作概览'}</h1>
+          {current && <FollowButton generation={identity.generation} project={current.id} kind="project" id={current.id} />}
           {current && <div className="ml-auto"><Repositories project={current} identity={identity} /></div>}
           <span className="flex items-center gap-2 text-[13px] text-muted"><CalendarDays size={16} />{date}</span>
         </div>

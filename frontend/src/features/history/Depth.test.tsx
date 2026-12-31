@@ -9,8 +9,15 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 test('深度先核对范围，缩小和取消都不提交，改快速保留问题和仓库', async () => {
   const asks: unknown[] = []
+  const prepared: unknown[] = []
+  const stopped: string[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-    if (init.method === 'POST') asks.push(JSON.parse(String(init.body)))
+    if (url.endsWith('/questions/prepare')) {
+      prepared.push(JSON.parse(String(init.body)))
+      return Response.json({ id: 'q' + prepared.length, run: { status: 'confirmation' } })
+    }
+    if (url.endsWith('/stop')) stopped.push(url)
+    else if (init.method === 'POST') asks.push(JSON.parse(String(init.body)))
     return Response.json(url.endsWith('/repositories') ? { repositories: [{ id: 21, path: 'team/pay' }] } : [])
   })
   render(<QueryClientProvider client={new QueryClient()}>
@@ -31,5 +38,7 @@ test('深度先核对范围，缩小和取消都不提交，改快速保留问�
   expect(asks).toHaveLength(0)
   await click('发送问题')
   await click('改用快速')
-  expect(asks).toMatchObject([{ question: '能交付吗？', depth: 'quick', scope: { repositoryId: 21 } }])
+  expect(stopped).toEqual(['/api/projects/p1/conversations/q1/stop', '/api/projects/p1/conversations/q2/stop'])
+  expect(prepared.at(-1)).toMatchObject({ question: '能交付吗？', depth: 'deep', scope: { repositoryId: 21 } })
+  expect(asks).toEqual([{ confirmed: true, depth: 'quick' }])
 })
