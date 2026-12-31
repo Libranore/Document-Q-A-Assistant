@@ -1,0 +1,15 @@
+{
+  "source": "PR #32，任务 29 与 39，组合版本 8bd7715 的本地 RocketMQ 与模型替身复验。",
+  "impact": "成员移出项目后，查询已完成的简报作业返回 404，个人用量按任务分组仍返回该作业标识。",
+  "cause": "任务标签直接读取调用记录中的会话字段，绕过按本人和当前项目成员身份核实的作业信息。",
+  "gap": "简报撤权测试和个人用量分组测试未串联执行。",
+  "risk": "高，受限项目作业标识泄露，直接移除调用记录还可能导致对账错误。",
+  "prevention": "区分内部去重键和可见标签。撤权后逐组核对标识不可见、调用和可能计费数不变，同时验证个人简报仍可见。",
+  "regression": "设置 BRIEF_ROCKETMQ_HOME 指向本地 RocketMQ，运行 npx playwright test tests/29-brief-workbench.spec.mjs -g F18。",
+  "test": {
+    "file": "tests/29-brief-workbench.spec.mjs",
+    "anchor": "F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外发同范围统计"
+  },
+  "evidence": "修复前探针确认撤权后任务分组仍含作业标识，修复后 b8dbf3f 在本地 RocketMQ 与模型替身环境通过 4 项专项测试。",
+  "pending": "待修复提交及集成验证结果可用后补齐版本对照，未进行盲审。"
+}
