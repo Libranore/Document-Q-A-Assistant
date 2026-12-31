@@ -1,3 +1,4 @@
+import { fixturePolicy } from './tests/model-policy.mjs'
 import { defineConfig } from '@playwright/test';
 
 const port = 18081;
@@ -31,12 +32,15 @@ export default defineConfig({
       SPRING_SQL_INIT_ENCODING: 'UTF-8',
       SPRING_SQL_INIT_SCHEMA_LOCATIONS: 'file:./tests/legacy-workspace.sql,classpath:schema.sql',
       SPRING_SQL_INIT_DATA_LOCATIONS: 'file:./tests/fail-first-passage.sql',
-      MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions', MANUAL_MODEL_KEY:'test-only', MANUAL_MODEL_NAME:'test-model',
+      DELIVERY_REDIS_URL:'redis://127.0.0.1:18174/0', DELIVERY_MODEL_LIMIT:'1000', ...fixturePolicy, MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions', MANUAL_MODEL_KEY:'test-only', MANUAL_MODEL_NAME:'test-model',
     }
   })), {
     command: 'java -jar "'+jar+'"',url:'http://127.0.0.1:'+teamPort+'/projects.html',timeout:30000,
     env: {
       SERVER_PORT:String(teamPort),
+      // Four workers can each overlap a report refresh and a mutation. Queue saturation
+      // is tested separately with one slot in delivery-tasks.spec.mjs.
+      DELIVERY_TASK_CONCURRENCY:'8',
       DELIVERY_MODEL_LIMIT:'1000',
       DELIVERY_REDIS_URL:'redis://127.0.0.1:18174/0',
       DELIVERY_GITLAB_URL: 'http://127.0.0.1:18173',
@@ -49,7 +53,7 @@ export default defineConfig({
       DELIVERY_DB_PASSWORD: process.env.DELIVERY_TEST_DB_PASSWORD || '',
       DELIVERY_REVIEWER_PASSWORD: 'full-replay-test',
       DELIVERY_SANDBOX_PASSWORD: 'limited-replay-test',
-      MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions',
+      ...fixturePolicy, MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions',
       MANUAL_MODEL_KEY: 'test-only',
       MANUAL_MODEL_NAME: 'test-model',
       DELIVERY_LEGACY_URL:'jdbc:h2:mem:empty-source',DELIVERY_LEGACY_REQUIRED:'false',
