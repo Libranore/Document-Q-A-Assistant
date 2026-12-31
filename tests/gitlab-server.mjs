@@ -3,6 +3,9 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const deepReads = new Map()
+const toolReads = []
+const selectedReads = []
 const failures=new Set(),revoked=new Set(),updates=new Set();
 const heldRepositories=new Set(),readingRepositories=new Set();
 const grants=new Map(), integrationNotes=new Map(), delayedNotes=new Map();
@@ -28,6 +31,12 @@ createServer(async(req,res)=>{
     const target=url.searchParams.has('duringReview')?delayedNotes:integrationNotes;
     target.set(Number(url.searchParams.get('user')),rows);
     return send({});
+  }
+  if (url.pathname === '/deep') {
+    const key = url.searchParams.get('token')
+    if (req.method === 'PUT') deepReads.set(key, { held: true, reads: [] })
+    if (req.method === 'DELETE') deepReads.get(key).held = false
+    return send(deepReads.get(key))
   }
   if(url.pathname==='/health') return send({});
   if(url.pathname==='/offline') {
@@ -94,6 +103,10 @@ createServer(async(req,res)=>{
   }
   if(denied.has(token)) return send({},401);
   if(offline.has(token)) return send({},503);
+  if(url.pathname==='/selection-reads') return send(selectedReads.splice(0))
+  if(url.pathname==='/question-tool-reads') return send(toolReads.splice(0))
+  if(token==='pat-9824') toolReads.push({ method: req.method, path: url.pathname })
+  if(token==='pat-9823') selectedReads.push(url.pathname + url.search)
   const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-fraction|-alt)?$/);
   // Existing project-scoped fixtures represent different read-only users.
   const legacy=token && /^(?:[0-9a-f-]{36}$|full|limited|task-|private-)/.test(token);
@@ -153,10 +166,32 @@ createServer(async(req,res)=>{
     }
   }
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
+  if (userId === 9929 && updates.has('9929/timeout') && url.pathname.endsWith('/repository/tree')) return send({}, 504)
   if(match && !allowed(projectPath)) return send({},403);
-  if(([921,922,923,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if(((userId >= 25001 && userId <= 25009) || [921,922,923,924,9836,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
+    const run = deepReads.get(token)
+    if (run && id === 21) {
+      if (path === '/issues/52') {
+        run.reads.push('issue')
+        return send({ iid: 52, id: 57, project_id: 21, updated_at: date(1),
+          title: '支付', description: '- [ ] 联调失败后最多重试 5 次。' })
+      }
+      if (path === '/merge_requests/52') {
+        run.reads.push('mr')
+        while (run.held && !res.destroyed) await new Promise(resolve => setTimeout(resolve, 20))
+        if (userId === 25004) return send({}, 503)
+        if (userId === 25006) return send({}, 504)
+        return send({ iid: 52, sha: code, source_branch: 'pay' })
+      }
+      if (path === '/pipelines') {
+        run.reads.push('tests-' + url.searchParams.get('sha'))
+        if (userId === 25007) res.setHeader('x-next-page', '2')
+        return send([{ id: 1, sha: second }, { id: 3, sha: code }])
+      }
+      if (path.startsWith('/pipelines/') || path.startsWith('/jobs/')) run.reads.push(path)
+    }
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
@@ -169,7 +204,7 @@ createServer(async(req,res)=>{
       if(res.destroyed) return;
     }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
-    if(userId>=940 || [907,908,931,935,936].includes(userId)) {
+    if(userId>=940 && ![9823,9825].includes(userId) || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
       if(id===32 && path.startsWith('/issues/12/notes')) {
         const rows=integrationNotes.get(userId)||[];
@@ -178,7 +213,7 @@ createServer(async(req,res)=>{
         return send(row||{},row?200:404);
       }
       // 971/972 supply integration records through the issue, never via the default CI fixture.
-      if(userId===971 && id===31 && path.startsWith('/deployments')) {
+      if([971,9824,9826].includes(userId) && id===31 && path.startsWith('/deployments')) {
         const deploy={id:73,iid:4,sha,status:'success',environment:{id:9,name:'production'}};
         return send(path==='/deployments'?[deploy]:deploy);
       }
@@ -231,6 +266,7 @@ createServer(async(req,res)=>{
       }
     }
     if(path==='/issues') return send([issue]);
+    if(path==='/issues/12' && revoked.has(userId+'/issue-'+id)) return send({},403);
     if(path==='/issues/12') return send(issue);
     if(failures.has(key)) return send({},503);
     if(userId===906) {
@@ -242,10 +278,11 @@ createServer(async(req,res)=>{
     if(path==='/merge_requests' && userId===959 && id===31)
       return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
         detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
-    if(path==='/merge_requests') return send([{iid:12}]);
+    const materialMr=[9823,9825].includes(userId)?128:12;
+    if(path==='/merge_requests') return send([{iid:materialMr}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
-    if(path==='/merge_requests/12') return send({iid:12,sha:head,source_branch:'release-'+id});
+    if(path==='/merge_requests/'+materialMr) return send({iid:materialMr,sha:head,source_branch:'release-'+id});
     if(path.endsWith('/versions')) return send([{id:1,created_at:date(1),head_commit_sha:sha},
       ...head===code?[{id:2,created_at:date(4),head_commit_sha:head}]:[]]);
     if(path.includes('/versions/')) return send({diffs:[{new_path:'payments/main.js'},{new_path:'Spec.md'}]});
@@ -255,6 +292,7 @@ createServer(async(req,res)=>{
       if(path.endsWith('/notes/52')) return send(change);
     }
     if(path.endsWith('/notes')) return send([notes[0]]);
+    if(path.endsWith('/notes/31') && revoked.has(userId+'/note-'+id)) return send({},403);
     if(path.endsWith('/notes/31')) return send(notes[0]);
     if(path.endsWith('/approvals')) return send({approved:true});
     if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:url.searchParams.get('ref'),
