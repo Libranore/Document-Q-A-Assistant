@@ -1,3 +1,4 @@
+import { acceptInvitation, removeMembership } from './membership.mjs';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
@@ -21,12 +22,12 @@ test('两个账号接受邀请前后、移除后以及个人会话的访问范�
     const path = projectApi + '/' + project.id;
     await post(request, path + '/members', { account: member.account });
     expect((await guest.get(path)).status()).toBe(404);
-    await post(guest, path + '/accept', {});
+    await acceptInvitation(guest, path);
     expect((await guest.get(path)).status()).toBe(200);
     const chat = await post(guest, path + '/questions', { question: '支付失败几次？' });
     expect((await request.get(path + '/conversations/' + chat.id)).status()).toBe(404);
     expect((await guest.get(path + '/conversations/' + chat.id)).status()).toBe(200);
-    expect((await request.delete(path + '/members/' + member.account)).ok()).toBe(true);
+    expect((await removeMembership(request, path, member.account)).ok()).toBe(true);
     expect((await guest.get(path)).status()).toBe(404);
     expect((await guest.get(path + '/conversations/' + chat.id)).status()).toBe(404);
   } finally { await guest.dispose(); }

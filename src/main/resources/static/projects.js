@@ -53,7 +53,7 @@ async function members() {
     li.append(node('span',m.account+' · '+(m.accepted?'已加入':'待接受')));
     if(m.account!==account) li.append(button('移除 '+m.account,async()=>{
       try {
-        await api(path+'/members/'+encodeURIComponent(m.account),'DELETE',undefined,{
+        await api(path+'/members?account='+encodeURIComponent(m.account),'DELETE',undefined,{
           'X-Membership-Revision':m.membershipRevision,'X-Expected-Accepted':String(m.accepted)
         });
       } catch(error) {

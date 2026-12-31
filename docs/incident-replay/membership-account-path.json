@@ -1,0 +1,15 @@
+{
+  "source": "PR #2 合入前复验，37025be，隔离合成数据。",
+  "impact": "创建者在浏览器中无法移除账号名为两个点的成员。",
+  "cause": "账号属于合法输入，但浏览器会折叠路径中的双点段。",
+  "gap": "普通账号测试没有覆盖已注册的特殊账号。",
+  "risk": "项目创建者无法按需终止成员的资料访问。",
+  "prevention": "两个入口均通过查询参数传账号，复用原授权、锁和版本校验。对两个入口分别移除并验证直接访问被拒。",
+  "regression": "隔离测试环境 mvn package 后执行 npx playwright test tests/04-workbench.spec.mjs。",
+  "test": {
+    "file": "tests/04-workbench.spec.mjs",
+    "anchor": "工作台和旧项目页均能移除已注册的双点账号"
+  },
+  "evidence": "修订前移除 404 且项目仍可读。修订后两个入口均返回 200，成员直访 404。",
+  "pending": "待配对盲审。"
+}

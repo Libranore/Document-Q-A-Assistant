@@ -1,3 +1,4 @@
+import { acceptInvitation, removeMembership } from './membership.mjs';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
@@ -48,7 +49,7 @@ test('项目创建者改名要核对旧值，直接请求不能自报角色或�
   expect((await request.post(path + '/members', { data: member })).status()).toBe(409);
   expect((await page.request.patch(path, { data })).status()).toBe(404);
   expect((await page.request.post(path + '/accept', { data: {}, headers })).status()).toBe(403);
-  expect((await page.request.post(path + '/accept', { data: {} })).status()).toBe(200);
+  await acceptInvitation(page.request, path);
   expect((await page.request.post(path + '/accept', { data: {} })).status()).toBe(409);
   expect((await page.request.patch(path, { data: { ...data, creator: guest.account } })).status()).toBe(403);
   expect((await page.request.post(path + '/members', { data: { account: owner.account } })).status()).toBe(403);
@@ -131,7 +132,7 @@ test('跨设备移除成员后旧项目页清空项目和预览，迟到原文�
   const path = projects + '/' + id;
   const join = async () => {
     expect((await request.post(path + '/members', { data: { account } })).ok()).toBe(true);
-    expect((await page.request.post(path + '/accept', { data: {} })).ok()).toBe(true);
+    await acceptInvitation(page.request, path);
     await page.goto('/projects.html?project=' + id);
     await expect(page.locator('#title')).toHaveText('跨设备资料库');
     await expect(page.locator('#documents')).toContainText('共享条款.md');
@@ -154,7 +155,7 @@ test('跨设备移除成员后旧项目页清空项目和预览，迟到原文�
   try {
     await button(page, '查看文档').click();
     expect(await loaded).toBe(200);
-    expect((await request.delete(path + '/members/' + account)).ok()).toBe(true);
+    await removeMembership(request, path, account);
     expect((await page.request.get(path + '/documents')).status()).toBe(404);
     await expect(page.locator('body')).not.toContainText(/跨设备资料库|共享条款|仅项目可见的条款/, { timeout: 10000 });
     release();
@@ -170,11 +171,11 @@ test('旧项目页的撤回和接受只对所见邀请生效', async ({ page, re
   const {id} = await (await page.request.post(projects, {data:{name:'旧页邀请'}})).json();
   const path = projects+'/'+id;
   const invite = () => page.request.post(path+'/members',{data:{account}});
-  const remove = path+'/members/'+account;
+  const remove = path+'/members?account='+encodeURIComponent(account);
   await invite();
   await page.goto('/projects.html?project='+id);
   await expect(button(page,'移除 '+account)).toBeVisible();
-  expect((await request.post(path+'/accept',{data:{}})).status()).toBe(200);
+  await acceptInvitation(request, path);
   const stale = page.waitForResponse(r=>r.url().endsWith(remove) && r.request().method()==='DELETE');
   await button(page,'移除 '+account).click();
   expect((await stale).status()).toBe(409);
@@ -188,7 +189,7 @@ test('旧项目页的撤回和接受只对所见邀请生效', async ({ page, re
     const tab = await guest.newPage();
     await tab.goto('/projects.html');
     await expect(button(tab,'接受邀请')).toBeVisible();
-    await page.request.delete(remove);
+    await removeMembership(page.request, path, account);
     await invite();
     const old = tab.waitForResponse(r=>r.url().endsWith(path+'/accept'));
     await button(tab,'接受邀请').click();
@@ -207,7 +208,7 @@ test('跨设备移除后列表清除旧标题和入口，迟到列表不能覆�
   const path = projects + '/' + id;
   const invite = async () => expect((await request.post(path + '/members', { data: { account } })).ok()).toBe(true);
   await invite();
-  expect((await page.request.post(path + '/accept', { data: {} })).ok()).toBe(true);
+  await acceptInvitation(page.request, path);
   await page.goto('/projects.html');
   const list = page.locator('#list');
   await expect(list).toContainText('跨设备资料库');
@@ -226,7 +227,7 @@ test('跨设备移除后列表清除旧标题和入口，迟到列表不能覆�
     const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await refresh();
     expect(await loaded).toBe(200);
-    expect((await request.delete(path + '/members/' + account)).ok()).toBe(true);
+    await removeMembership(request, path, account);
     expect((await page.request.get(path + '/documents')).status()).toBe(404);
     await expect(list).toBeEmpty({ timeout: 10000 });
     await expect(button(page, '进入项目')).toHaveCount(0);
@@ -245,4 +246,73 @@ test('跨设备移除后列表清除旧标题和入口，迟到列表不能覆�
     await button(page, '接受邀请').click();
     await expect(page.locator('#title')).toHaveText('重邀资料库');
   } finally { release() }
+});
+
+test('升级前没有版本的确认不能接受重邀或移除新成员', async ({ page, request }) => {
+  await register(request);
+  const { account } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '邀请版本' } })).json();
+  const path = projects + '/' + id;
+  const invite = async () => (await (await request.post(path + '/members', { data: { account } })).json()).membershipRevision;
+  const original = await invite();
+  await removeMembership(request, path, account);
+  const current = await invite();
+  expect(current).not.toBe(original);
+  const stale = await page.request.post(path + '/accept', { data: {} });
+  expect(stale.status()).toBe(409);
+  expect((await page.request.get(path)).status()).toBe(404);
+  await acceptInvitation(page.request, path);
+  const endpoint = path + '/members/' + account;
+  expect.soft((await request.delete(endpoint)).status()).toBe(409);
+  expect.soft((await request.delete(endpoint, {
+    headers: { 'X-Membership-Revision': current },
+  })).status()).toBe(409);
+  expect((await page.request.get(path)).status()).toBe(200);
+});
+
+test('工作台和旧项目页均能移除已注册的双点账号', async ({ page, request }) => {
+  await register(page.request);
+  const account = '..';
+  expect((await request.post('/api/accounts', { data: { account, password: 'test-only-password' } })).status()).toBe(200);
+  const { id } = await (await page.request.post(projects, { data: { name: '成员管理' } })).json();
+  const path = projects + '/' + id;
+  for (const legacy of [false, true]) {
+    expect((await page.request.post(path + '/members', { data: { account } })).status()).toBe(200);
+    await acceptInvitation(request, path);
+    await page.goto(legacy ? '/projects.html?project=' + id : '/workbench/p/' + id);
+    if (!legacy) await button(page, '项目管理').click();
+    const removed = page.waitForResponse(r => r.request().method() === 'DELETE');
+    await button(page, '移除 ' + account).click();
+    if (!legacy) await button(page, '确认移除').click();
+    expect((await removed).status()).toBe(200);
+    expect((await request.get(path)).status()).toBe(404);
+  }
+});
+
+test('成员复核挂起时清除工作台旧标题，迟到响应不能恢复', async ({ page, request }) => {
+  await register(request);
+  const { account } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '复核超时项目' } })).json();
+  const path = projects + '/' + id;
+  await request.post(path + '/members', { data: { account } });
+  await acceptInvitation(page.request, path);
+  await page.goto('/workbench/p/' + id);
+  await expect(page.getByRole('heading', { name: '复核超时项目' })).toBeVisible();
+  let release, ready;
+  const waiting = new Promise(resolve => { release = resolve });
+  const loaded = new Promise(resolve => { ready = resolve });
+  await page.route('**/api/projects', async route => {
+    const response = await route.fetch();
+    ready(response.status());
+    await waiting;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  try {
+    expect(await loaded).toBe(200);
+    await removeMembership(request, path, account);
+    expect((await page.request.get(path)).status()).toBe(404);
+    await expect(page.locator('body')).not.toContainText('复核超时项目', { timeout: 9000 });
+  } finally { release(); }
+  await expect(page.getByRole('alert')).toContainText('无法');
+  await expect(page.locator('body')).not.toContainText('复核超时项目');
 });

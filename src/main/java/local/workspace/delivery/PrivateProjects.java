@@ -89,7 +89,8 @@ class PrivateProjects {
     // The membership row must already be locked in this transaction.
     private void checkRevision(HttpServletRequest request,String project,String account) {
         String expected=request.getHeader("X-Membership-Revision");
-        if(expected==null && request.getHeader("X-Session-Generation")==null) return; // Compatibility for earlier clients.
+        // A pre-upgrade page cannot identify which invitation was confirmed.
+        if(expected==null) throw new ResponseStatusException(CONFLICT);
         String current=data.db.queryForList(
             "select revision from delivery_membership_revision where project=? and account=?",
             String.class,project,account).stream().findFirst().orElse("initial");
@@ -107,6 +108,11 @@ class PrivateProjects {
             return require(id,account);
         });
     }
+    // Account names such as ".." are valid but cannot be represented as URL path segments.
+    @DeleteMapping("/{id}/members") void removeByAccount(@PathVariable String id,@RequestParam String account,
+            @RequestHeader(name="X-Expected-Accepted",required=false) Boolean expected, HttpServletRequest request) {
+        remove(id,account,expected,request);
+    }
     @DeleteMapping("/{id}/members/{member}") void remove(@PathVariable String id,@PathVariable String member,
             @RequestHeader(name="X-Expected-Accepted",required=false) Boolean expected, HttpServletRequest request) {
         String creator=Accounts.current(request);
@@ -120,7 +126,7 @@ class PrivateProjects {
             boolean accepted = data.db.queryForList(
                 "select accepted from delivery_member where project=? and account=? for update",Boolean.class,id,member)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
-            if (expected != null && expected != accepted) throw new ResponseStatusException(CONFLICT);
+            if (expected == null || expected != accepted) throw new ResponseStatusException(CONFLICT);
             checkRevision(request,id,member);
             DeliveryTasks.endResponsibility(data,id,member);
             data.db.update("delete from delivery_member where project=? and account=?",id,member);

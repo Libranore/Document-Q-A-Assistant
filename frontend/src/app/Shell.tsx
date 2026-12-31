@@ -143,13 +143,15 @@ export function Shell({ identity, onExit, onChange }: {
     // mounted after a denied or failed check, even with a cached project list.
     refetchInterval: 2000,
     queryFn: async ({ signal }) => {
+      // A stalled identity or membership check cannot keep the previous space mounted.
+      const limited = AbortSignal.any([signal, AbortSignal.timeout(4000)])
       if (!firstVisit.current) {
-        const latest = await checkIdentity(signal)
+        const latest = await checkIdentity(limited)
         if (latest?.generation !== identity.generation || latest.account !== identity.account)
           throw new RequestError(409)
       }
       firstVisit.current = false
-      return projects(identity.generation, signal)
+      return projects(identity.generation, limited)
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])

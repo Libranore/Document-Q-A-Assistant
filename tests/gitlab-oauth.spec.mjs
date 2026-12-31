@@ -1,3 +1,4 @@
+import { acceptInvitation, removeMembership } from './membership.mjs';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 
@@ -41,7 +42,7 @@ test('个人中心授权可在两个项目读取，接受邀请前后和被移�
   await page.goto('/projects.html?project='+other.id);
   await expect(page.getByRole('alert')).toContainText('无权查看');
   expect((await api.get(other.root+'/connection')).status()).toBe(404);
-  await post(api,other.root+'/accept');
+  await acceptInvitation(api, other.root);
   expect((await api.post(other.root+'/members',{data:{account:'someone'}})).status()).toBe(403);
   await post(api,other.root+'/documents',{filename:'本地.md',text:'重试次数'});
   expect(await search(other.root)).toEqual(['本地.md']);
@@ -57,14 +58,14 @@ test('个人中心授权可在两个项目读取，接受邀请前后和被移�
     await page.goto('/projects.html?project='+id);
     await expect(page.locator('#repository')).toContainText('@reader502');
   }
-  expect((await request.delete(other.root+'/members/'+mine.user.account)).ok()).toBeTruthy();
+  expect((await removeMembership(request, other.root, mine.user.account)).ok()).toBeTruthy();
   await page.reload();
   await expect(page.getByRole('alert')).toContainText('无权查看');
   expect((await api.post(other.root+'/sync',{data:{}})).status()).toBe(404);
   expect(await search(mine.root)).toContain('Spec.md');
   expect(await state(request,other.root)).toMatchObject({id:501});
   await post(request,other.root+'/members',{account:mine.user.account});
-  await post(api,other.root+'/accept');
+  await acceptInvitation(api, other.root);
   const first=await post(api,other.root+'/questions',{question:'支付失败后重试几次？'});
   expect(first.run.status).toBe('complete');
   expect(first.citations.some(c=>c.path==='Spec.md')).toBeTruthy();
@@ -186,9 +187,9 @@ test('取消、拒绝、旧操作、错误会话及移除成员后的回调均�
   expect(await state(request,root)).toBeNull();
   const guest=await project(other);
   await post(request,root+'/members',{account:guest.user.account});
-  await post(other,root+'/accept');
+  await acceptInvitation(other, root);
   const removed=await callback(other,root,303);
-  await request.delete(root+'/members/'+guest.user.account);
+  await removeMembership(request, root, guest.user.account);
   expect((await receive(other,removed)).status()).toBe(404);
   expect(await state(other,guest.root)).toBeNull();
 });
@@ -325,7 +326,7 @@ test('创建者从可读候选多选，成员仅见本人可读的关联，旧�
   await post(api,root+'/gitlab/token',{token:'pat-801'});
   const before=await get(api,root+'/search?q=重试'),href=before.hits[0].href;
   await post(api,root+'/members',{account:guest.user.account});
-  await post(request,root+'/accept');
+  await acceptInvitation(request, root);
   await page.goto('/projects.html?project='+id);
   await page.getByRole('button',{name:'选择仓库'}).click({timeout:4000});
   await page.getByLabel('team/frontend').check();

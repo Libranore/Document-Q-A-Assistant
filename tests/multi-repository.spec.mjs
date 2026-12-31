@@ -1,3 +1,4 @@
+import { acceptInvitation } from './membership.mjs';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {startApp,stop} from './runtime-app.mjs';
@@ -83,7 +84,7 @@ test('检索按项目、仓库及业务范围筛选，原文固定版本，部�
   const guest='guest-'+randomUUID();
   await post(request,'/api/accounts',{account:guest,password:'member-pass'});
   await post(api,root+'/members',{account:guest});
-  await post(request,root+'/accept');
+  await acceptInvitation(request, root);
   expect((await search(request)).hits).toHaveLength(1);
   await post(request,'/api/gitlab/token',{token:'pat-903'});
   await request.post(state(903,21,'revoke'));
@@ -242,7 +243,7 @@ test('跨仓逐项核对隔离同号 MR 审批，保留缺口、依赖和待联�
   const guest='report-'+randomUUID();
   await post(request,'/api/accounts',{account:guest,password:'member-pass'});
   await post(api,root+'/members',{account:guest});
-  await post(request,root+'/accept');
+  await acceptInvitation(request, root);
   await post(request,'/api/gitlab/token',{token:'pat-908'});
   await request.post(state(908,21,'revoke'));
   const limited=await get(request,url);
@@ -297,7 +298,7 @@ test('业务问答按来源核权，缓存、进度、追问、重开与旧引�
   const guest='member-'+randomUUID();
   await post(request,'/api/accounts',{account:guest,password:'member-pass'});
   await post(api,root+'/members',{account:guest});
-  await post(request,root+'/accept');
+  await acceptInvitation(request, root);
   await post(request,'/api/gitlab/token',{token:'pat-930'});
   await request.post(state(930,21,'revoke'));
   for(const link of [url,old,url+'/events']) expect((await request.get(link)).status()).toBe(404);
@@ -381,7 +382,7 @@ test('逐个处理所有依赖任务后才能解除，原仓库重连恢复历�
   const guest='detach-'+randomUUID();
   await post(request,'/api/accounts',{account:guest,password:'member-pass'});
   await post(api,root+'/members',{account:guest});
-  await post(request,root+'/accept');
+  await acceptInvitation(request, root);
   await post(request,'/api/gitlab/token',{token:'pat-934'});
   expect((await request.delete(url+31)).status()).toBe(403);
   const question='正式环境支付失败后最多重试几次？';
@@ -447,7 +448,7 @@ test('前端成员接手时只见独立条目，联调记录按本人可读的 C
     const account='heir-'+randomUUID();
     await post(member,'/api/accounts',{account,password:'member-pass'});
     await post(api,root+'/members',{account});
-    await post(member,root+'/accept');
+    await acceptInvitation(member, root);
     await post(member,'/api/gitlab/token',{token:'pat-936'});
     await member.post(state(936,21,'revoke'));
     const tasks=root+'/tasks';
@@ -536,7 +537,7 @@ async function inviteReviewer(api,root,member,user) {
   const account='reviewer-'+randomUUID();
   await post(member,'/api/accounts',{account,password:'member-pass'});
   await post(api,root+'/members',{account});
-  await post(member,root+'/accept');
+  await acceptInvitation(member, root);
   await post(member,'/api/gitlab/token',{token:'pat-'+user});
   return account;
 }

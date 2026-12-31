@@ -1,3 +1,4 @@
+import { acceptInvitation } from './membership.mjs';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import {startApp,stop} from './runtime-app.mjs';
@@ -233,7 +234,7 @@ test('后台问题逐步通知，只有提问者能订阅，通知不包含证�
   await post(request,'/api/accounts',other);
   const {id}=await post(client,'/api/projects',{name:'查证进度'}),root='/api/projects/'+id;
   await post(client,root+'/members',{account:other.account});
-  await post(request,root+'/accept',{});
+  await acceptInvitation(request, root);
   await post(client,root+'/repository',{repository:'team/collab'});
   await post(client,root+'/connection',{token:'full-'+key});
   const question='财务核对暗号写了什么？'+key,hold='http://127.0.0.1:18082/hold-history';

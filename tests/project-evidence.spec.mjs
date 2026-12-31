@@ -1,3 +1,4 @@
+import { acceptInvitation } from './membership.mjs';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
@@ -32,7 +33,7 @@ test('共享文档可离线查询并定位，文件名不能证明团队批准',
 
 async function invite(client,guest,root,user) {
   await post(guest,'/api/accounts',user);
-  await post(client,root+'/members',{account:user.account});await post(guest,root+'/accept',{});
+  await post(client,root+'/members',{account:user.account});await acceptInvitation(guest, root);
 }
 test('按版本主动分享，个人更新和旧引用各有固定原文',async({page,browser,baseURL})=>{
   const viewer=await browser.newContext({baseURL});

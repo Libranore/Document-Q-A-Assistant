@@ -1,3 +1,4 @@
+import { acceptInvitation } from './membership.mjs';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {startApp,stop} from './runtime-app.mjs';
@@ -99,7 +100,7 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
     await post('/api/account-session',owner);
     await checkOriginal();
     await post('/api/account-session',guest);
-    await post(root+'/accept',{});
+    await acceptInvitation(api, root);
     expect((await api.get(citation.href)).status()).toBe(404);
     expect((await get(root+'/tasks/'+done.id)).snapshots).toEqual([]);
   } finally {if(app) await stop(app);await page.close();}

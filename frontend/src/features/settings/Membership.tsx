@@ -152,7 +152,7 @@ function Editor({ identity, project }: Props) {
   function remove(member: Member) {
     setNotice('')
     void submit(async () => {
-      await projectRequest(identity, path + '/members/' + encodeURIComponent(member.account), {
+      await projectRequest(identity, path + '/members?account=' + encodeURIComponent(member.account), {
         method: 'DELETE', headers: {
           'X-Expected-Accepted': String(member.accepted), 'X-Membership-Revision': member.membershipRevision,
         },
