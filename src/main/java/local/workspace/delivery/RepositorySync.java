@@ -390,6 +390,20 @@ class RepositorySync {
         return access!=null && refresh(id,account,access,requestedMr,propagateToolErrors);
     }
     private boolean refresh(String id,String account,Access access,Integer requestedMr,boolean propagateToolErrors) {
+        return refresh(id,account,access,requestedMr,propagateToolErrors,null);
+    }
+
+    interface BatchCommit {
+        boolean current();
+        void complete(String at);
+    }
+    boolean synchronize(String project,String account,long number,BatchCommit batch) {
+        if(!batch.current()) return false;
+        var access=verified(project,account,number);
+        return access!=null && batch.current() && refresh(project,account,access,null,false,batch);
+    }
+
+    private boolean refresh(String id,String account,Access access,Integer requestedMr,boolean propagateToolErrors,BatchCommit batch) {
         try {
             // Network reads run outside the transaction. A newer sync or a relink invalidates this snapshot.
             Integer changedMr=access.healthy?requestedMr:null;
@@ -397,6 +411,7 @@ class RepositorySync {
             var tickets=changedMr==null && !propagateToolErrors?issues.load(access,details):List.<IssueEvidence.Version>of();
             History loaded=timeline.load(access.repository,access.token,changedMr);
             var pending=propagateToolErrors?null:todos.pending(access,loaded.heads());
+            if(batch!=null && (!batch.current() || verified(id,account,access.id())==null)) return false;
             return Boolean.TRUE.equals(data.tx.execute(tx->{
                 String now=Instant.now().toString();
                 if(data.db.update("""
@@ -420,10 +435,12 @@ class RepositorySync {
                     update delivery_repository_sync set versions=?,reviews=? where project=? and account=? and instance=? and repository_id=?
                     """,encode(versions),encode(reviews),id,account,git.host,access.id());
                 indexMaterials(id,account,access.id(),versions,reviews);
+                // Commit the sync snapshot and its item together. A stale execution rolls both back.
+                if(batch!=null) batch.complete(now);
                 return true;
             }));
         } catch(RuntimeException e) {
-            markUnavailable(id,account,access,true);
+            if(batch==null || batch.current()) markUnavailable(id,account,access,true);
             if(propagateToolErrors && e instanceof ResponseStatusException failure && failure.getStatusCode().is5xxServerError()) throw failure;
             return false;
         }

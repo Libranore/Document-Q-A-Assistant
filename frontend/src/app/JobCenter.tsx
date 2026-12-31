@@ -7,14 +7,11 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { request } from '@/transport/api'
 import type { Space } from './session'
 
-const states = {
-  queued: '排队中', running: '执行中', confirmation: '等待用户确认', success: '成功',
-  partial: '部分成功', failed: '失败', cancelled: '已取消', timeout: '已超时',
-}
+import { BatchProgress, states, type Batch } from './BatchProgress'
 
-type Job = {
-  id: string; project?: string; source: 'inquiry' | 'brief'; requestedAt: string; title: string
-  state: keyof typeof states; completed: string[]; reason: string; window?: 'today' | 'week'
+type Job = Batch & {
+  project?: string; source: 'inquiry' | 'brief' | 'sync' | 'documents'
+  completed: string[]; reason: string; window?: 'today' | 'week'
   canCancel: boolean; canResume: boolean; canRetry: boolean; confirmationRequired: boolean
 }
 const center = '/api/workbench/jobs'
@@ -41,7 +38,7 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
   const headers = { 'X-Session-Generation': generation }
   const result = useQuery<Job[]>({
     queryKey: [generation, 'jobs', joined.map(p => p.membershipRevision)],
-    retry: false, gcTime: 0, refetchInterval: 3000,
+    retry: false, gcTime: 0, refetchInterval: 3000, networkMode: 'always',
     queryFn: async ({ signal }) => (await request(center, { signal, headers })).json(),
   })
   const action = useMutation({
@@ -64,6 +61,7 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
       <select className="rounded-lg border bg-background p-2" aria-label="任务类型" value={filter}
         onChange={e => setFilter(e.target.value)}>
         <option value="all">全部任务</option><option value="inquiry">项目问答</option><option value="brief">简报</option>
+        <option value="sync">仓库同步</option><option value="documents">批量处理手册</option>
       </select>
       <Button variant="ghost" disabled={result.isFetching} onClick={() => result.refetch()}><RefreshCw size={15} />刷新</Button>
     </div>
@@ -77,11 +75,12 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
       </div>
       <p className="text-muted">
         {job.project ? joined.find(p => p.id === job.project)?.name ?? '项目空间' : '个人空间'}
-        {' · '}{job.source === 'inquiry' ? '项目问答' : job.window === 'week' ? '近七天' : '今天'}
+        {job.source === 'inquiry' ? ' · 项目问答' : job.source === 'brief' && (job.window === 'week' ? ' · 近七天' : ' · 今天')}
         {' · '}{new Date(job.requestedAt).toLocaleString('zh-CN')}
       </p>
       {!!job.completed.length && <p>已完成 · {job.completed.join('、')}</p>}
       {job.reason && <p>{job.reason}</p>}
+      {(job.source === 'sync' || job.source === 'documents') && <BatchProgress job={job} />}
       {expanded === job.id && job.state === 'success' && <BriefResult id={job.id} generation={generation} />}
       <div className="flex flex-wrap gap-2">
         {job.source === 'inquiry' && <Button variant="outline" onClick={() => open(job)}>

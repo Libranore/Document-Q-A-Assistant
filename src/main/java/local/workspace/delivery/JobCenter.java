@@ -18,8 +18,12 @@ class JobCenter {
     private final InquiryRuns runs;
     private final BriefJobs briefs;
     private final PrivateProjects projects;
+    private final BatchJobs batches;
+    private final ProjectRepositories repositories;
 
-    JobCenter(DeliveryDatabase data,ProjectQuestions questions,InquiryRuns runs,BriefJobs briefs,PrivateProjects projects) {
+    JobCenter(DeliveryDatabase data,ProjectQuestions questions,InquiryRuns runs,BriefJobs briefs,PrivateProjects projects,BatchJobs batches,ProjectRepositories repositories) {
+        this.repositories=repositories;
+        this.batches=batches;
         this.data=data;
         this.questions=questions;
         this.runs=runs;
@@ -29,7 +33,7 @@ class JobCenter {
 
     record Job(String id,String source,String project,Instant requestedAt,String title,String state,
                List<String> completed,String reason,boolean canCancel,boolean canRetry,boolean canResume,
-               boolean confirmationRequired,ProjectOverview.Window window,BriefJobs.Topic topic) {}
+               boolean confirmationRequired,ProjectOverview.Window window,BriefJobs.Topic topic,List<BatchJobs.Item> items) {}
 
     private Job inquiry(String project,ProjectQuestions.HistoryEntry turn,InquiryRuns.Activity activity) {
         var run=activity.run();
@@ -57,7 +61,7 @@ class JobCenter {
         };
         boolean retry=state.equals("cancelled") && !activity.retried();
         return new Job(turn.id(),"inquiry",project,activity.at(),turn.question(),state,run.completed(),reason,
-            paused || state.equals("queued") || state.equals("running"),retry,paused,(retry || paused) && activity.deep(),null,null);
+            paused || state.equals("queued") || state.equals("running"),retry,paused,(retry || paused) && activity.deep(),null,null,List.of());
     }
 
     private Job brief(BriefJobs.Status job,Instant at) {
@@ -79,7 +83,7 @@ class JobCenter {
         return new Job(job.jobId(),"brief",job.project(),at,job.topic()==BriefJobs.Topic.changes?"简报追问":"AI 简报",
             state,state.equals("success")?List.of("已受理","已生成解读"):List.of("已受理"),reason,
             state.equals("queued") || state.equals("running"),job.canRetry(),false,
-            false,job.window(),job.topic());
+            false,job.window(),job.topic(),List.of());
     }
 
     record Receipt(String id) {}
@@ -110,6 +114,17 @@ class JobCenter {
         return new Receipt(project==null?briefs.command(account,id,true).jobId():questions.retry(project,id,input,request).id());
     }
 
+    @PostMapping("/documents")
+    @ResponseStatus(ACCEPTED)
+    BatchJobs.Receipt documents(@RequestBody List<BatchJobs.Document> input,HttpServletRequest request) {
+        return batches.documents(Accounts.current(request),input);
+    }
+
+    @GetMapping("/documents")
+    List<Job> documents(HttpServletRequest request) {
+        return batches.documents(Accounts.current(request));
+    }
+
     @GetMapping
     List<Job> list(HttpServletRequest request) {
         String account=Accounts.current(request);
@@ -138,8 +153,15 @@ class JobCenter {
                 if(denied.getStatusCode()!=NOT_FOUND) throw denied;
             }
         }
+        var syncSpaces=data.db.queryForList("""
+            select distinct j.project from work_batch j join delivery_member m on m.account=j.account and m.project=j.project
+            where j.account=? and m.accepted and j.kind='sync'
+            """,String.class,account);
+        for(String project:syncSpaces) jobs.addAll(repositories.snapshot(project,account,false).batches());
+        jobs.addAll(batches.documents(account));
         jobs.sort(Comparator.comparing(Job::requestedAt).reversed().thenComparing(Job::id));
         for(var project:spaces) projects.require(project,account);
+        for(var project:syncSpaces) projects.require(project,account);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(UNAUTHORIZED);
         return jobs;
     }

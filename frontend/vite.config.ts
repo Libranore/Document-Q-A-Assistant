@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 const readCoverage = /^\/api\/projects\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/repository-coverage(?:\/choices)?$/
-const writeCoverage = /^\/api\/projects\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/repository-coverage\/(?:associate|detach|sync)$/
+const writeCoverage = /^\/api\/projects\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/repository-coverage\/(?:associate|detach|sync|background)$/
 const port = Number(process.env.WORKBENCH_BACKEND_PORT ?? 8088)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('WORKBENCH_BACKEND_PORT 无效')
 const backend = 'http://127.0.0.1:' + port
@@ -29,6 +29,7 @@ const libraryRoutes = [
   { path: '/api/workbench/notifications(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
   { path: '/api/workbench/notifications/read', methods: ['POST'] },
   { path: '/api/workbench/jobs', methods: ['GET'] },
+  { path: '/api/workbench/jobs/documents', methods: ['GET', 'POST'] },
   { path: '/api/workbench/jobs/' + uuid + '/(?:cancel|retry)', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid + '/cancel', methods: ['POST'] },
   { path: '/api/workbench/briefs/refresh', methods: ['POST'] },

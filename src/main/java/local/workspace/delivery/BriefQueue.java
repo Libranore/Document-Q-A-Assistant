@@ -26,16 +26,18 @@ class BriefQueue {
     private final GitLabTodoEvents todos;
     private final NotificationEvents notices;
     private final BriefCache cache;
+    private final BatchEvents batches;
     private final String namesrv,topic,group;
     private final ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor();
     private DefaultMQProducer producer;
-    private DefaultMQPushConsumer consumer,keywordConsumer,todoConsumer,noticeConsumer;
+    private DefaultMQPushConsumer consumer,keywordConsumer,todoConsumer,noticeConsumer,batchConsumer;
 
-    BriefQueue(BriefCache cache,DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,GitLabTodoEvents todos,NotificationEvents notices,@Value("${brief.namesrv:}") String namesrv,
+    BriefQueue(BatchEvents batches,BriefCache cache,DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,GitLabTodoEvents todos,NotificationEvents notices,@Value("${brief.namesrv:}") String namesrv,
                @Value("${brief.topic:WorkbenchBrief}") String topic,
                @Value("${brief.group:WorkbenchBriefActivation}") String group) {
         this.data=data;
         this.cache=cache;
+        this.batches=batches;
         this.keywords=keywords;
         this.todos=todos;
         this.notices=notices;
@@ -55,6 +57,8 @@ class BriefQueue {
     }
 
     private void disconnect() {
+        if(batchConsumer!=null) batchConsumer.shutdown();
+        batchConsumer=null;
         if(noticeConsumer!=null) noticeConsumer.shutdown();
         noticeConsumer=null;
         if(todoConsumer!=null) todoConsumer.shutdown();
@@ -86,6 +90,9 @@ class BriefQueue {
             String noticeGroup=group+"Notice";
             noticeConsumer=new DefaultMQPushConsumer(noticeGroup);
             subscribe(noticeConsumer,noticeGroup,instance,NotificationEvents.TAG);
+            String batchGroup=group+"Batch";
+            batchConsumer=new DefaultMQPushConsumer(batchGroup);
+            subscribe(batchConsumer,batchGroup,instance,BatchEvents.TAG);
             if(keywords.enabled()) {
                 String keywordGroup=group+"Keyword";
                 keywordConsumer=new DefaultMQPushConsumer(keywordGroup);
@@ -112,6 +119,7 @@ class BriefQueue {
                     if(KeywordEvents.TAG.equals(tag)) keywords.receive(group,json.readTree(message.getBody()));
                     else if(GitLabTodoEvents.TAG.equals(tag)) todos.receive(group,json.readTree(message.getBody()));
                     else if(NotificationEvents.TAG.equals(tag)) notices.receive(group,json.readTree(message.getBody()));
+                    else if(BatchEvents.TAG.equals(tag)) batches.receive(group,json.readTree(message.getBody()));
                     else receive(message.getBody());
                 }
                 return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
@@ -152,6 +160,7 @@ class BriefQueue {
             keywords.dispatch(producer,topic);
             notices.dispatch(producer,topic);
             todos.dispatch(producer,topic);
+            batches.dispatch(producer,topic);
         } catch(Exception failure) {
             log.warn("Brief dispatcher unavailable ({})",failure.getClass().getSimpleName());
         }
