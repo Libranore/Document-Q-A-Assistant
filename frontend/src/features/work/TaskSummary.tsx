@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ClipboardList, RefreshCw } from 'lucide-react'
 import { type Space, useWorkspace } from '@/app/session'
 import { RequestError } from '@/transport/api'
@@ -49,6 +49,7 @@ function time(at: string | null) {
 type Preview = { task: Task; generation: string; revision: string; projectName: string }
 
 function Details({ task, generation, revision, projectName, setOpen }: Preview & { setOpen: (open: boolean) => void }) {
+  const client = useQueryClient()
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
   const access = result.data?.accessRevision
   const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
@@ -68,8 +69,17 @@ function Details({ task, generation, revision, projectName, setOpen }: Preview &
       return (await response.json()).accessRevision === access
     },
   })
-  const invalid = check.isError || check.data === false
-  useEffect(() => { if (invalid) setOpen(false) }, [invalid, setOpen])
+  const denied = result.error instanceof RequestError && [401, 403, 404].includes(result.error.status)
+  const invalid = denied || check.isError || check.data === false
+  useEffect(() => {
+    if (!invalid) return
+    setOpen(false)
+    // Reset the enclosing project list before revealing the overview behind this drawer.
+    // Shell hides the old space and verifies the session and membership again.
+    void client.resetQueries({
+      queryKey: [generation], predicate: query => query.queryKey[2] === 'projects',
+    })
+  }, [invalid, client, generation, setOpen])
   if (invalid) return null
   const current = result.data?.sections.tasks.items.find(item =>
     item.taskId === task.taskId && item.projectId === task.projectId)
@@ -155,6 +165,7 @@ export function TaskSummary({ identity, current, joined }: Space) {
     setCursor(next)
   }
   const tasks = result.data?.sections.tasks
+  const stalePage = cursor && result.error instanceof RequestError && [400, 409].includes(result.error.status)
   const nextCursor = result.isSuccess ? tasks?.nextCursor : null
   const names = new Map(joined.map(p => [p.id, p.name]))
   return (
@@ -164,6 +175,7 @@ export function TaskSummary({ identity, current, joined }: Space) {
         {result.isSuccess && <span className="ml-auto text-sm text-muted">截至 {time(result.data.asOf)}</span>}
       </div>
       {result.isPending ? <p role="status" className="empty">正在读取交付任务…</p> :
+        stalePage ? <p className="empty" role="status">任务范围已变化，请返回首页重新查看。</p> :
         result.isError ? <div className="empty">无法读取交付任务。<Button variant="link" onClick={() => result.refetch()}>重试</Button></div> :
         tasks && <>
           {tasks.coverage !== 'complete' && <p className="text-muted">任务范围{coverage[tasks.coverage]}</p>}

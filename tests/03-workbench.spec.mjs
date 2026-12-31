@@ -247,3 +247,69 @@ test('个人概览跨页撤权及同账号重邀使旧范围和游标失效',asy
   expect(current.count).toBe(51);
   expect((await more(current.nextCursor)).status()).toBe(200);
 });
+
+test('移除成员后摘要和底层项目概览一起清除',async({page,request})=>{
+  const {root,taskId,summary}=await fixture(request,9914);
+  const {account}=await login(page.request);
+  await post(request,root+'/members',{account});
+  await post(page.request,root+'/accept');
+  await page.goto('/workbench/');
+  await page.locator('[aria-labelledby="joined"]').getByRole('button',{name:'分仓交付'}).click();
+  await page.getByRole('button',{name:'查看摘要'}).click();
+  const drawer=page.getByRole('dialog',{name:'任务摘要'});
+  await expect(drawer).toContainText('部署未知');
+  const denied=page.waitForResponse(r=>r.url().endsWith(summary+'/access') && r.status()===404);
+  expect((await request.delete(root+'/members/'+account)).ok()).toBe(true);
+  await denied;
+  await expect(drawer).toBeHidden();
+  await expect(page.getByRole('alert')).toContainText('无法访问该项目');
+  await expect(page.locator('body')).not.toContainText(/分仓交付|查看摘要/);
+  await expect(page.locator('body')).not.toContainText(taskId.slice(0,8));
+});
+
+test('个人末页唯一任务转交后拒绝空页假总数，首页仍有五十项',async({page,request})=>{
+  test.setTimeout(90000);
+  const api=page.request;
+  const {root}=await fixture(api,9915);
+  const {account}=await login(request);
+  await post(api,root+'/members',{account});
+  await post(request,root+'/accept');
+  for(let i=0;i<50;i++) await post(api,root+'/tasks/drafts',{issueRepositoryId:32,issue:12,environment:'test',
+    mergeRequests:[{repositoryId:31,mr:12},{repositoryId:21,mr:12}]});
+  const read=async url=>(await (await api.get(url)).json()).sections.tasks;
+  const before=await read(overview);
+  expect(before.count).toBe(51);
+  const last=overview+'?cursor='+before.nextCursor;
+  const {items}=await read(last);
+  expect(items).toHaveLength(1);
+  const path=root+'/tasks/'+items[0].taskId;
+  if(items[0].state==='DRAFT') await post(api,path+'/start',{version:1});
+  await post(api,path+'/transfer',{account});
+  expect(await read(overview)).toMatchObject({count:50,nextCursor:null});
+  expect((await api.get(last)).status()).toBe(409);
+});
+
+test('另一设备确认仓库失权后旧摘要失效，不影响独立来源',async({page,request})=>{
+  const {summary,identity,root}=await fixture(page.request,9916);
+  await post(request,'/api/account-session',{account:identity.account,password:'synthetic-only'});
+  const sources=async api=>(await (await api.get(summary)).json()).sections.evidence.items;
+  const before=await sources(request);
+  expect(before).toHaveLength(2);
+  const key=repo=>before.find(x=>x.repository===repo).accessKey;
+  const check=repo=>request.get(summary+'/access',{headers:{'X-Preview-Sources':key(repo)}});
+  expect((await check('team/frontend')).status()).toBe(200);
+  await page.goto('/workbench/');
+  await page.getByRole('button',{name:'查看摘要'}).click();
+  const source=page.getByText('team/frontend !12');
+  await expect(source).toBeVisible();
+  const state=gitlab+'/source-state?user=9916&repo=31&mode=revoke';
+  try {
+    expect((await request.post(state)).ok()).toBe(true);
+    expect(await sources(request)).toMatchObject([{repository:'team/pay'}]);
+    expect((await check('team/frontend')).status()).toBe(409);
+    expect((await check('team/pay')).status()).toBe(200);
+    await expect(source).toHaveCount(0);
+  } finally { await request.delete(state); }
+  await post(request,root+'/sync');
+  expect(await sources(request)).toHaveLength(2);
+});

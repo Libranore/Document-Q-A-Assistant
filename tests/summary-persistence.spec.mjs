@@ -83,3 +83,54 @@ test('摘要与预取不改变阅读标记、报告快照和交付历史，明�
     expect(sql(`select viewed_by from delivery_task where id='${key}'`)).toContain(user.account);
   } finally {if(app) await stop(app);}
 });
+
+test('旧项目令牌被拒后在途同步不能恢复已失效的摘要来源',async({request})=>{
+  test.setTimeout(90000);
+  const port=18263, base='http://127.0.0.1:'+port;
+  const gitlab=process.env.SUMMARY_TEST_GITLAB || 'http://127.0.0.1:18173';
+  const app=startApp(port,Number(process.env.SUMMARY_TEST_REDIS_PORT || 18174),{
+    DELIVERY_JDBC_URL:'jdbc:h2:mem:summary;MODE=PostgreSQL;DB_CLOSE_DELAY=-1',
+    DELIVERY_GITLAB_URL:gitlab,DELIVERY_TASK_REFRESH_MS:'3600000',DELIVERY_SYNC_PERIOD_MS:'3600000',
+  });
+  const repo='delivery/summary-'+randomUUID().replaceAll('-',''), token='full-'+repo;
+  const hold=gitlab+'/hold-task-tool?token='+encodeURIComponent(token);
+  const deny=gitlab+'/deny?token='+encodeURIComponent(token);
+  async function post(path,data={}) {
+    const res=await request.post(base+path,{data});
+    expect(res.status(),await res.text()).toBe(200);
+    return res.json();
+  }
+  try {
+    await expect.poll(async()=> (await request.get(base+'/projects.html').catch(()=>null))?.status(),
+      {timeout:30000}).toBe(200);
+    await post('/api/accounts',{account:'probe-'+randomUUID(),password:'test-only'});
+    const {id}=await post('/api/projects',{name:'旧连接核对'});
+    const root='/api/projects/'+id;
+    await post(root+'/repository',{repository:repo});
+    await post(root+'/connection',{token});
+    const task=await post(root+'/tasks',{issue:17,mr:8,environment:'production'});
+    const summary=base+'/api/workbench/projects/'+id+'/tasks/'+task.id+'/summary';
+    const read=async()=> (await (await request.get(summary)).json()).sections.evidence.items;
+    const sources=await read();
+    expect(sources).toHaveLength(1);
+    const access=async()=> (await request.get(summary+'/access',{
+      headers:{'X-Preview-Sources':sources[0].accessKey},
+    })).status();
+    expect(await access()).toBe(200);
+    await request.put(hold);
+    const syncing=post(root+'/sync');
+    try {
+      await expect.poll(async()=> (await (await request.get(hold)).json()).reading).toBe(true);
+      await request.post(deny);
+      expect(await read()).toEqual([]);
+      expect.soft(await access()).toBe(409);
+    } finally {
+      await request.delete(deny);
+      await request.delete(hold);
+      await syncing;
+    }
+    expect(await access()).toBe(409);
+    await post(root+'/sync');
+    expect(await read()).toHaveLength(1);
+  } finally {await stop(app);}
+});

@@ -23,14 +23,14 @@ class SummaryEvidence {
         this.tokens=tokens;
     }
 
-    private record Link(long id,String path,String generation,String connection,boolean personal) {}
+    private record Link(long id,String path,String generation,String connection,boolean personal,boolean primary) {}
 
     // A snapshot contains evidence collected under a different principal. Start with
     // the locked selection and currently attached repositories, never snapshot text.
     private List<Link> links(String project,String account) {
         return data.db.query("""
             select r.repository_id,r.path,s.generation,c.generation,
-              (c.oauth or r.repository_id<>p.repository_id or p.repository_id is null)
+              (c.oauth or r.repository_id<>p.repository_id or p.repository_id is null),r.repository_id=p.repository_id
             from delivery_repository r join delivery_project p on p.id=r.project and p.gitlab_host=r.instance
               join delivery_member m on m.project=p.id and m.accepted=true
               join delivery_connection c on c.project=p.id and c.account=m.account and c.paused=false
@@ -38,7 +38,7 @@ class SummaryEvidence {
                 and s.instance=r.instance and s.repository_id=r.repository_id
             where p.id=? and m.account=? and r.instance=? and r.attached=true and s.healthy=true
             order by r.repository_id
-            """,(r,i)->new Link(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getBoolean(5)),
+            """,(r,i)->new Link(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getBoolean(5),r.getBoolean(6)),
             project,account,sync.git.host);
     }
 
@@ -92,12 +92,20 @@ class SummaryEvidence {
                 if(token==null) continue;
                 String root=GitLab.project(Long.toString(link.id));
                 var repo=sync.git.readable(token,sync.git.optional(token,root));
-                if(repo==null || repo.id()!=link.id || !repo.path().equals(link.path)) continue;
+                if(repo==null || repo.id()!=link.id || !repo.path().equals(link.path)) {
+                    // Other devices check the same local source state. Invalidate only
+                    // this reader's observed generation, never a newer connection.
+                    sync.unavailable(project,account,link.id,link.generation,link.primary);
+                    continue;
+                }
                 // One bounded permission probe per repository in the explicitly opened drawer.
                 // Do not sync, look up individual reports, or issue per-MR reads.
                 String filter=ids.stream().map(p->"&iids[]="+p.mr()).collect(Collectors.joining());
                 var merges=sync.git.optional(token,root+"/merge_requests?scope=all&state=all&per_page=50"+filter);
-                if(!merges.isArray()) continue;
+                if(!merges.isArray()) {
+                    sync.unavailable(project,account,link.id,link.generation,link.primary);
+                    continue;
+                }
                 for(var merge:merges) {
                     if(ids.stream().noneMatch(p->p.matches(merge))) continue;
                     sources.add(new Source(repo.path(),merge.path("iid").asInt(),merge.path("sha").textValue(),
@@ -110,6 +118,9 @@ class SummaryEvidence {
                         draft|=merge.path("draft").asBoolean();
                     }
                 }
+            } catch(GitLab.InvalidCredential revoked) {
+                // Project tokens have no personal lease that can invalidate other devices.
+                sync.unavailable(project,account,link.id,link.generation,link.primary);
             } catch(ResponseStatusException e) {
                 if(e.getStatusCode()==CONFLICT) throw e;
                 // A failed source cannot invalidate independently readable local facts.

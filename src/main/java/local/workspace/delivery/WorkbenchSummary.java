@@ -140,6 +140,9 @@ class WorkbenchSummary {
             }
             return new Tasks("complete",count,items,next);
         },args.toArray());
+        // A valid next cursor always had a following row. If it moved to another
+        // owner, an empty window has no count and must not be reported as zero.
+        if(cursor!=null && tasks.items.isEmpty()) throw new ResponseStatusException(CONFLICT);
         if(task!=null && tasks.items.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
         var evidence=new Evidence("unknown",List.of());
         if(task!=null) {
