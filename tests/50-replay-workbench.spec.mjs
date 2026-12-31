@@ -59,7 +59,10 @@ test('只读诊断不能回放，受控回放原通知后队列补投仍保持�
     const byTrace = { traceId: notice.traceId }
     expect((await show(byTrace)).items).toHaveLength(1)
     expect((await replay(notice, false)).status()).toBe(403)
-    expect((await replay({ ...notice, traceId: randomUUID() })).status()).toBe(409)
+    const wrong = randomUUID()
+    expect((await replay({ ...notice, traceId: wrong })).status()).toBe(409)
+    expect((await show({ traceId: wrong })).audit).toEqual([])
+    expect((await show(byTrace)).audit).toMatchObject([{ traceId: notice.traceId, outcome: 'rejected' }])
     await expect.poll(async () => (await replay(notice)).status()).toBe(200)
     const first = await get(api, inbox)
     expect(first.items[0].ids).toEqual([notice.eventId])

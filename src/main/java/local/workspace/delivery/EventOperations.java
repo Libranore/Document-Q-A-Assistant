@@ -92,7 +92,10 @@ class EventOperations {
                 return new Result(outcome);
             });
         } catch(ResponseStatusException denied) {
-            audit(request,"rejected");
+            // Attribute a mismatched request to the trusted original, not the supplied trace.
+            var traces=data.db.queryForList("select trace_id from event_operations where event_id=?",
+                String.class,request.eventId);
+            audit(new Request(request.eventId,traces.size()==1?traces.get(0):request.eventId),"rejected");
             throw new ResponseStatusException(CONFLICT);
         }
     }
