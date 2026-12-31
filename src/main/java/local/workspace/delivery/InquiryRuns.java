@@ -235,7 +235,9 @@ class InquiryRuns {
         long time=now();
         var rows=new HashMap<String,Activity>();
         data.db.query("""
-            select r.status,r.reason,r.phase,r.due,0,r.wait_ms,r.waiting_since,c.id,c.payload,c.cutoff,
+            select r.status,r.reason,r.phase,r.due,
+                (select count(*) from delivery_inquiry_event where chat=r.chat and description='' and event_id<>'retry'),
+                r.wait_ms,r.waiting_since,c.id,c.payload,c.cutoff,
                 exists(select 1 from delivery_inquiry_event where chat=c.id and event_id='retry'),e.description
             from delivery_inquiry r join delivery_chat c on c.id=r.chat
             left join delivery_inquiry_event e on e.chat=c.id and e.description<>''

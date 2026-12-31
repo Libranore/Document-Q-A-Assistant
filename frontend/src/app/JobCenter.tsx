@@ -79,8 +79,8 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
         {' · '}{new Date(job.requestedAt).toLocaleString('zh-CN')}
       </p>
       {!!job.completed.length && <p>已完成 · {job.completed.join('、')}</p>}
-      {job.reason && <p>{job.reason}</p>}
-      {(job.source === 'sync' || job.source === 'documents') && <BatchProgress job={job} />}
+      {(job.source === 'brief' || job.source === 'inquiry') && job.reason && <p>{job.reason}</p>}
+      {(job.source === 'sync' || job.source === 'documents') && <BatchProgress job={job} generation={generation} />}
       {expanded === job.id && job.state === 'success' && <BriefResult id={job.id} generation={generation} />}
       <div className="flex flex-wrap gap-2">
         {job.source === 'inquiry' && <Button variant="outline" onClick={() => open(job)}>
@@ -92,7 +92,7 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
           </Button>}
         {job.source === 'brief' && job.canRetry &&
           <Button disabled={action.isPending} onClick={() => action.mutate({ job, command: 'retry' })}>重试解读</Button>}
-        {job.canCancel && <Button variant="ghost" disabled={action.isPending}
+        {(job.source === 'brief' || job.source === 'inquiry') && job.canCancel && <Button variant="ghost" disabled={action.isPending}
           onClick={() => action.mutate({ job, command: 'cancel' })}>取消任务</Button>}
       </div>
     </article>)}

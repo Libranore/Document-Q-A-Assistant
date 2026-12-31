@@ -76,7 +76,7 @@ function Personal({ scope, joined, notify }: PersonalProps) {
         {!!selection.length && <Button variant="ghost" disabled={busy} onClick={() => select([])}>清空选择</Button>}
       </div>}
       {batches.isError ? <p className="text-sm text-muted">暂时无法核对批次进度，请稍后刷新。</p>
-        : <BatchHistory jobs={batches.data} />}
+        : <BatchHistory generation={generation} jobs={batches.data} />}
       {!manuals.data.length && <p className="empty">暂无个人手册</p>}
       {manuals.data.map(manual => {
         const latest = manual.versions[0]

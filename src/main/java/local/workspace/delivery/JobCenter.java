@@ -19,9 +19,11 @@ class JobCenter {
     private final BriefJobs briefs;
     private final PrivateProjects projects;
     private final BatchJobs batches;
+    private final PersonalAuthorization personal;
     private final ProjectRepositories repositories;
 
-    JobCenter(DeliveryDatabase data,ProjectQuestions questions,InquiryRuns runs,BriefJobs briefs,PrivateProjects projects,BatchJobs batches,ProjectRepositories repositories) {
+    JobCenter(DeliveryDatabase data,ProjectQuestions questions,InquiryRuns runs,BriefJobs briefs,PrivateProjects projects,BatchJobs batches,ProjectRepositories repositories,PersonalAuthorization personal) {
+        this.personal=personal;
         this.repositories=repositories;
         this.batches=batches;
         this.data=data;
@@ -33,7 +35,7 @@ class JobCenter {
 
     record Job(String id,String source,String project,Instant requestedAt,String title,String state,
                List<String> completed,String reason,boolean canCancel,boolean canRetry,boolean canResume,
-               boolean confirmationRequired,ProjectOverview.Window window,BriefJobs.Topic topic,List<BatchJobs.Item> items) {}
+               boolean confirmationRequired,ProjectOverview.Window window,BriefJobs.Topic topic,List<BatchJobs.Item> items,Integer version) {}
 
     private Job inquiry(String project,ProjectQuestions.HistoryEntry turn,InquiryRuns.Activity activity) {
         var run=activity.run();
@@ -59,9 +61,11 @@ class JobCenter {
             case "failed" -> run.status().equals("invalid")?InquiryRuns.INVALID:run.reason().equals("模型暂时不可用")?"模型暂时不可用。":"查证中断，请核对范围后继续。";
             default -> "";
         };
+        if(run.calls()>0 && (paused || state.equals("cancelled")))
+            reason+="已外发的请求可能已计费，请先核对已完成步骤。";
         boolean retry=state.equals("cancelled") && !activity.retried();
         return new Job(turn.id(),"inquiry",project,activity.at(),turn.question(),state,run.completed(),reason,
-            paused || state.equals("queued") || state.equals("running"),retry,paused,(retry || paused) && activity.deep(),null,null,List.of());
+            paused || state.equals("queued") || state.equals("running"),retry,paused,(retry || paused) && activity.deep(),null,null,List.of(),null);
     }
 
     private Job brief(BriefJobs.Status job,Instant at) {
@@ -83,7 +87,7 @@ class JobCenter {
         return new Job(job.jobId(),"brief",job.project(),at,job.topic()==BriefJobs.Topic.changes?"简报追问":"AI 简报",
             state,state.equals("success")?List.of("已受理","已生成解读"):List.of("已受理"),reason,
             state.equals("queued") || state.equals("running"),job.canRetry(),false,
-            false,job.window(),job.topic(),List.of());
+            false,job.window(),job.topic(),List.of(),null);
     }
 
     record Receipt(String id) {}
@@ -101,8 +105,9 @@ class JobCenter {
     }
 
     @PostMapping("/{id}/cancel")
-    Receipt cancel(@PathVariable String id,HttpServletRequest request) {
+    Receipt cancel(@PathVariable String id,@RequestBody(required=false) JsonNode input,HttpServletRequest request) {
         String account=Accounts.current(request);
+        if(batch(account,id,input,request,false)) return new Receipt(id);
         String project=inquiryProject(account,id);
         return new Receipt(project==null?briefs.command(account,id,false).jobId():questions.stop(project,id,request).id());
     }
@@ -110,8 +115,28 @@ class JobCenter {
     @PostMapping("/{id}/retry")
     Receipt retry(@PathVariable String id,@RequestBody(required=false) JsonNode input,HttpServletRequest request) {
         String account=Accounts.current(request);
+        if(batch(account,id,input,request,true)) return new Receipt(id);
         String project=inquiryProject(account,id);
         return new Receipt(project==null?briefs.command(account,id,true).jobId():questions.retry(project,id,input,request).id());
+    }
+
+    private boolean batch(String account,String id,JsonNode input,HttpServletRequest request,boolean retry) {
+        var source=data.db.queryForList("select coalesce(project,'') from work_batch where account=? and job_id=?",
+            String.class,account,id);
+        if(source.isEmpty()) return false;
+        String project=source.get(0);
+        var visible=project.isEmpty()?batches.documents(account):repositories.snapshot(project,account,false).batches();
+        var job=visible.stream().filter(j->j.id().equals(id)).findFirst()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+        if(input==null || !input.path("version").isInt()) throw new ResponseStatusException(PRECONDITION_REQUIRED);
+        if(job.version()!=input.get("version").intValue() || !(retry?job.canRetry():job.canCancel()))
+            throw new ResponseStatusException(CONFLICT);
+        data.tx.executeWithoutResult(tx->{
+            if(!project.isEmpty()) projects.require(project,account);
+            batches.control(account,job,retry);
+            GitLabReadGuard.requireCurrent(request,personal,account);
+        });
+        return true;
     }
 
     @PostMapping("/documents")

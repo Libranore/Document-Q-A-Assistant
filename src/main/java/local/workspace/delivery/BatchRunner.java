@@ -31,7 +31,7 @@ class BatchRunner {
     }
     @PreDestroy void stop() { worker.shutdownNow(); }
 
-    record Claim(String job,String account,String target,String project,String execution) {}
+    record Claim(String job,String account,String target,String project,String execution,int version) {}
 
     // Only queued steps are safe to start. Expired work never runs a second time implicitly.
     private void reconcile(long now) {
@@ -48,21 +48,21 @@ class BatchRunner {
                     update work_batch_item set state='failed',step='处理已中断，请重新核对'
                     where job_id=? and state in ('queued','running')
                     """,id);
-                data.db.update("update work_batch set state='done',execution_id=null,active_scope=null where job_id=?",id);
+                data.db.update("update work_batch set state='done',control_revision=control_revision+1,execution_id=null,active_scope=null where job_id=?",id);
             }
         });
     }
 
     private Claim claim(long now) {
         var next=data.db.query("""
-            select j.job_id,j.account,i.target,j.project from work_batch j join work_batch_item i on j.job_id=i.job_id
-            where j.state='ready' and i.state='queued' order by j.requested_at,j.job_id,i.target limit 1
-            """,(r,i)->new Claim(r.getString(1),r.getString(2),r.getString(3),r.getString(4),UUID.randomUUID().toString()));
+            select j.job_id,j.account,i.target,j.project,j.control_revision from work_batch j join work_batch_item i on j.job_id=i.job_id
+            where j.state='ready' and i.state='queued' and j.resume_after<=? order by j.requested_at,j.job_id,i.target limit 1
+            """,(r,i)->new Claim(r.getString(1),r.getString(2),r.getString(3),r.getString(4),UUID.randomUUID().toString(),r.getInt(5)),now);
         if(next.isEmpty()) return null;
         var claim=next.get(0);
         if(data.db.update("""
-            update work_batch set state='running',execution_id=?,lease_until=? where job_id=? and state='ready'
-            """,claim.execution,now+120000,claim.job)==0) return null;
+            update work_batch set state='running',control_revision=control_revision+1,execution_id=?,lease_until=? where job_id=? and state='ready' and control_revision=? and resume_after<=?
+            """,claim.execution,now+120000,claim.job,claim.version,now)==0) return null;
         if(data.db.update("""
             update work_batch_item set state='running' where job_id=? and target=? and state='queued'
             """,claim.job,claim.target)!=1) throw new IllegalStateException();
@@ -90,7 +90,7 @@ class BatchRunner {
             } catch(RuntimeException failure) {
                 log.warn("Batch item interrupted job={} ({})",claim.job,failure.getClass().getSimpleName());
                 String step=claim.project==null?"建立索引失败，已保留原有版本":"无法核实同步权限，请重新核对";
-                data.tx.executeWithoutResult(tx->finish(claim,"failed",step,null));
+                data.tx.executeWithoutResult(tx->finish(claim,"failed",step,null,claim.project==null));
             }
         } catch(RuntimeException failure) {
             log.warn("Batch reconciliation deferred ({})",failure.getClass().getSimpleName());
@@ -120,19 +120,23 @@ class BatchRunner {
         if(!sync.synchronize(claim.project,claim.account,Long.parseLong(claim.target),batch)) {
             boolean allowed=batch.current() && sync.verified(claim.project,claim.account,Long.valueOf(claim.target))!=null;
             data.tx.executeWithoutResult(tx->finish(claim,allowed?"failed":"paused",
-                allowed?"读取仓库变更失败或已被更新，请核对最新同步结果":"权限变化，已暂停本项",null));
+                allowed?"读取仓库变更失败或已被更新，请核对最新同步结果":"权限变化，已暂停本项",null,allowed));
         }
     }
 
     private void finish(Claim claim,String state,String step,String success) {
+        finish(claim,state,step,success,false);
+    }
+
+    private void finish(Claim claim,String state,String step,String success,boolean retryable) {
         if(data.db.update("""
-            update work_batch set state='ready',execution_id=null,lease_until=0
+            update work_batch set state='ready',control_revision=control_revision+1,execution_id=null,lease_until=0
             where job_id=? and execution_id=? and state='running' and lease_until>?
             """,claim.job,claim.execution,System.currentTimeMillis())!=1) throw new IllegalStateException();
         if(data.db.update("""
-            update work_batch_item set state=?,step=?,last_success=coalesce(?,last_success)
+            update work_batch_item set state=?,step=?,retryable=?,last_success=coalesce(?,last_success)
             where job_id=? and target=? and state='running'
-            """,state,step,success,claim.job,claim.target)!=1) throw new IllegalStateException();
+            """,state,step,retryable,success,claim.job,claim.target)!=1) throw new IllegalStateException();
         data.db.update("""
             update work_batch set state='done',active_scope=null where job_id=?
             and not exists(select 1 from work_batch_item where job_id=? and state='queued')

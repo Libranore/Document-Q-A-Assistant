@@ -103,6 +103,7 @@ function Panel({ identity, project }: Props) {
       {snapshot && <Sources
         key={JSON.stringify([snapshot.instance, snapshot.revision, choosing, snapshot.choices,
           snapshot.repositories.map(r => [r.id, r.path])])}
+        generation={identity.generation} refresh={() => load(choosing)}
         data={snapshot} owner={project.creator === identity.account} choosing={choosing}
         choose={value => { setMessage(''); void load(value) }}
         change={(action, ids) => void load(false, { action, ids, from: snapshot })} />}
@@ -119,11 +120,12 @@ function Panel({ identity, project }: Props) {
 }
 
 type SourceProps = {
+  generation: string; refresh: () => Promise<void>
   data: Coverage; owner: boolean; choosing: boolean
   choose: (value: boolean) => void; change: (action: Action, ids: string[]) => void
 }
 
-function Sources({ data, owner, choosing, choose, change }: SourceProps) {
+function Sources({ generation, refresh, data, owner, choosing, choose, change }: SourceProps) {
   const [selected, setSelected] = useState<string[]>([])
   const [remove, setRemove] = useState<string>()
   const { authorized, legacy: limited, paused, partial, repositories, choices } = data
@@ -190,7 +192,7 @@ function Sources({ data, owner, choosing, choose, change }: SourceProps) {
             {!paused && (authorized || limited) && (repositories.length > 0 || partial) &&
               <Button onClick={() => change('sync', [])}>{failed ? '重试同步' : '立即同步'}</Button>}
           </div>
-          <BatchHistory jobs={data.batches} />
+          <BatchHistory generation={generation} refresh={refresh} jobs={data.batches} />
         </>
       )}
     </div>
