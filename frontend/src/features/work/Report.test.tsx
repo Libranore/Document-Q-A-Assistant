@@ -45,6 +45,7 @@ function openWorkbench(command: (url: string, options: RequestInit) => Response,
     if (url === '/api/account-session') return Response.json({ account: 'owner', generation: 'g1' })
     if (new Headers(options.headers).get('X-Session-Generation') !== 'g1') return new Response(null, { status: 409 })
     if (url === '/api/projects') return Response.json([project])
+    if (!options.method && url === '/api/workbench/follows') return Response.json([])
     if (!options.method && url.startsWith('/api/workbench/notifications?'))
       return Response.json({ items: [], unread: 0, nextCursor: null })
     if (url === root + '/summary') onSummary?.()

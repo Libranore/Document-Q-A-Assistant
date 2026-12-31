@@ -56,8 +56,10 @@ class NotificationEvents {
             select action,access_key,source_ids from delivery_duty_cycle
             where task=? and checked_by=? and access_key<>'' and cycle=(select max(cycle) from delivery_duty_cycle where task=?)
             """,r->{
-                enqueue(project,view.owner(),view.id(),"report",r.getString(1),
+                boolean added=enqueue(project,view.owner(),view.id(),"report",r.getString(1),
                     view.reading().responsibilityVersion()+"/"+view.latest().revision(),r.getString(2),r.getString(3));
+                if(added && view.latest().revision()>1)
+                    watched(project,"task",view.id(),"revision/"+view.latest().revision(),view.owner());
             },view.id(),view.owner(),view.id());
         deadline(project,view.id());
     }
@@ -100,12 +102,32 @@ class NotificationEvents {
         enqueue(project,account,source,"gitlab",role,String.valueOf(cycle),null,null);
     }
 
-    private void enqueue(String project,String account,String source,String kind,String action,
+    // A GitLab source belongs to exactly one user's grant, including in project subscriptions.
+    void issue(String project,String account,String source,String version) {
+        if(!data.db.queryForList("""
+            select source_id from workbench_follow where project=? and account=?
+            and (kind='project' or (kind='issue' and source_id=?))
+            """,String.class,project,account,source).isEmpty())
+            enqueue(project,account,source,"watch","issue",version,null,null);
+    }
+
+    // Fan out inside the business transaction. A notice contains no private source text.
+    void watched(String project,String kind,String source,String version,String responsible) {
+        var audience=data.db.queryForList("""
+            select distinct f.account from workbench_follow f
+            join delivery_member m on m.project=f.project and m.account=f.account and m.accepted
+            where f.project=? and (f.kind='project' or (f.kind=? and f.source_id=?))
+            """,String.class,project,kind,source);
+        for(String account:audience) if(!account.equals(responsible))
+            enqueue(project,account,source,"watch",kind,version,null,null);
+    }
+
+    private boolean enqueue(String project,String account,String source,String kind,String action,
                          String version,String access,String ids) {
         long now=System.currentTimeMillis();
-        data.db.update("""
+        return data.db.update("""
             insert into workbench_notice(event_id,project,account,source_id,kind,action,business_key,
                 access_key,source_ids,occurred_at,received_at) values(?,?,?,?,?,?,?,?,?,?,?) on conflict do nothing
-            """,UUID.randomUUID().toString(),project,account,source,kind,action,version,access,ids,now,local?now:null);
+            """,UUID.randomUUID().toString(),project,account,source,kind,action,version,access,ids,now,local?now:null)==1;
     }
 }

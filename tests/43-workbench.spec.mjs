@@ -26,7 +26,7 @@ async function todos(api, query = '') {
 
 test('只按本人 GitLab ID 汇总指派，同号 Issue 跨仓独立，作者和同名者无职责', async ({ page, request }) => {
   await setup(page.request, 4301)
-  await setup(request, 4302)
+  const { id, root } = await setup(request, 4302)
   const { items } = await todos(page.request)
   expect(items.map(i => i.gitlab.repository).sort()).toEqual(['team/frontend', 'team/pay'])
   expect(items).toContainEqual(expect.objectContaining({ role: 'issue', closed: false, cycle: 1,
@@ -36,6 +36,28 @@ test('只按本人 GitLab ID 汇总指派，同号 Issue 跨仓独立，作者�
   const notices = async api => (await api.get(inbox)).json()
   expect((await notices(page.request)).items.map(n => n.gitlab.repository).sort()).toEqual(['team/frontend', 'team/pay'])
   expect((await notices(request)).unread).toBe(0)
+
+  // Follow another user's issue without acquiring their duties. A later assignment supersedes the optional alert.
+  const follows = '/api/workbench/follows'
+  const options = async () => (await request.get(follows)).json()
+  const target = (await options()).find(o => o.kind === 'issue' && o.title.includes('team/pay #12'))
+  expect(target).toBeTruthy()
+  await post(request, follows, { project: id, kind: 'issue', id: target.id, following: true })
+  await change(request, '4302/21', { title: '需求变更', updated_at: '2026-04-02T00:00:00Z' })
+  await post(request, root + '/sync')
+  await post(request, root + '/sync')
+  const watch = await notices(request)
+  expect(watch).toMatchObject({ unread: 1, items: [{ level: 'watch', gitlab: { repository: 'team/pay', iid: 12 } }] })
+  expect(watch.items[0].ids).toHaveLength(1)
+  await post(request, inbox + '/read', { ids: watch.items[0].ids })
+  await change(request, '4302/21', { assignees: [{ id: 4302 }], updated_at: '2026-04-03T00:00:00Z' })
+  await post(request, root + '/sync')
+  expect((await notices(request)).items.filter(n => !n.read).map(n => n.level)).toEqual(['important'])
+  await request.post(fixture + '/source-state?user=4302&repo=21&mode=revoke')
+  await post(request, root + '/sync')
+  expect((await notices(request)).items).toEqual([])
+  expect((await options()).some(o => o.id === target.id)).toBe(false)
+  expect((await notices(page.request)).unread).toBe(2)
 })
 
 const fixture = 'http://127.0.0.1:18173'

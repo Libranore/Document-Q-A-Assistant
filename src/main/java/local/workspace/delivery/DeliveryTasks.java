@@ -407,7 +407,10 @@ class DeliveryTasks {
     private void event(String task,String action,String actor,String owner) {
         int seq=data.db.queryForObject("select count(*) from delivery_task_event where task=?",Integer.class,task)+1;
         data.db.update("insert into delivery_task_event values(?,?,?,?,?,?)",task,seq,action,actor,owner,Instant.now().toString());
-        briefs.changed(data.db.queryForObject("select project from delivery_task where id=?",String.class,task));
+        String project=data.db.queryForObject("select project from delivery_task where id=?",String.class,task);
+        if(!action.contains("草稿"))
+            notices.watched(project,"task",task,"event/"+seq,action.equals("转交") || action.equals("创建") || action.equals("开始核对")?owner:null);
+        briefs.changed(project);
     }
     @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
         projects.require(project,Accounts.current(request));

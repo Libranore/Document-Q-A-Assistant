@@ -65,6 +65,7 @@ class PrivateProjects {
             // The project name is the only editable setting. Compare the exact value shown in the editor.
             if (data.db.update("update delivery_project set name=? where id=? and creator=? and name=?",
                     name, id, creator, input.expectedName) != 1) throw new ResponseStatusException(CONFLICT);
+            if(!name.equals(input.expectedName)) notices.watched(id,"project",id,UUID.randomUUID().toString(),null);
             return require(id, creator);
         });
     }

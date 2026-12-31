@@ -141,10 +141,10 @@ class GitLabTodos {
         var missing=new ArrayList<Object[]>();
         data.db.query("""
             select source_id,iid from workbench_gitlab_source
-            where project=? and account=? and instance=? and repository_id=? and user_id=? and kind=? and known
+            where project=? and account=? and instance=? and repository_id=? and user_id=? and kind=? and (known or issue_title is not null)
             """,r->{ if(!seen.contains(r.getInt(2))) missing.add(new Object[]{r.getString(1)}); },
             scope.project,scope.account,git.host,scope.repository,scope.user,kind);
-        if(!missing.isEmpty()) data.db.batchUpdate("update workbench_gitlab_source set known=false where source_id=?",missing);
+        if(!missing.isEmpty()) data.db.batchUpdate("update workbench_gitlab_source set known=false,issue_title=null where source_id=?",missing);
     }
 
     private void observe(Scope scope,String kind,String role,int iid,JsonNode body,Boolean mine) {
@@ -173,6 +173,13 @@ class GitLabTodos {
         };
         Instant previous=last.at==null?null:Instant.parse(last.at);
         if(updated!=null && previous!=null && previous.isAfter(updated)) return;
+        if(kind.equals("issue")) {
+            String title=updated==null?null:body.path("title").asText("");
+            data.db.update("update workbench_gitlab_source set issue_title=? where source_id=?",title,last.id);
+            if(updated!=null && !updated.equals(previous)
+                && !(Boolean.TRUE.equals(active) && (last.cycle==0 || last.closed)))
+                notices.issue(scope.project,scope.account,last.id,updated.toString());
+        }
         boolean known=active!=null && updated!=null;
         if(known && last.known && updated.equals(previous)
             && ("issue".equals(kind) || active==(last.cycle>0 && !last.closed))) return;
@@ -199,6 +206,23 @@ class GitLabTodos {
             """,title,due,at,!active,event,last.id,cycle);
         events.changed(last.id,cycle,event);
         if(start) notices.gitlab(scope.project,scope.account,last.id,cycle,role);
+    }
+
+    // Issue visibility is independent of assignment. Use the same live membership and binding as duties.
+    record Issue(String project,String id,Link link) {}
+    List<Issue> readableIssues(String account) {
+        return data.db.query("""
+            select t.project,t.source_id,r.path,t.iid,t.issue_title
+            """+ACCESS+"""
+            join workbench_gitlab_source t on t.project=s.project and t.account=s.account
+              and t.instance=s.instance and t.repository_id=s.repository_id
+            where s.healthy and s.account=? and s.instance=? and t.kind='issue' and t.issue_title is not null
+              and t.user_id=
+            """+IDENTITY+" order by t.project,r.path,t.iid",(r,i)->{
+                String path=r.getString(3);
+                int iid=r.getInt(4);
+                return new Issue(r.getString(1),r.getString(2),new Link(path,iid,r.getString(5),git.host+"/"+path+"/-/issues/"+iid));
+            },Instant.now().getEpochSecond(),account,git.host);
     }
 
     boolean append(List<WorkbenchTodos.Item> items,String account,String project,Instant now,ZoneId zone) {
