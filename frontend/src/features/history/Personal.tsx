@@ -97,9 +97,10 @@ function sameSubmission(turn: Turn, input: Submission) {
   return expected.length === versions.size && expected.every(([id, version]) => versions.get(id) === version)
 }
 
-export type Draft = { text: string; detail?: string; choice?: Choice; queued?: Queued }
+export type Draft = { afterTurn?: string; versions?: Choice['versions']; busy?: boolean; text: string; detail?: string; choice?: Choice; queued?: Queued }
 type Assistant = {
   draft?: Draft
+  resumeDraft?: () => void
   save?: (value: Draft) => void
   host: HTMLElement | null
   conversation?: string
@@ -107,8 +108,8 @@ type Assistant = {
   remember: (id?: string) => void
 }
 
-export function PersonalHistory({ identity, assistant }: { identity: Identity; assistant?: Assistant }) {
-  const [id, select] = useState(assistant?.conversation)
+export function PersonalHistory({ identity, assistant, initial }: { identity: Identity; assistant?: Assistant; initial?: string }) {
+  const [id, select] = useState(assistant?.conversation ?? initial)
   const [text, type] = useState(assistant?.draft?.text ?? '')
   const [detail, setDetail] = useState(assistant?.draft?.detail ?? '')
   const [choice, setChoice] = useState<Choice | undefined>(() => {
@@ -128,7 +129,6 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   const stopping = useRef<AbortController | null>(null)
   const [savingStop, setSavingStop] = useState(false)
   const [queued, queue] = useState<Queued | undefined>(assistant?.draft?.queued)
-  useLayoutEffect(() => { assistant?.save?.({ text, detail, choice, queued }) }, [assistant, text, detail, choice, queued])
   const [disconnected, setDisconnected] = useState(false)
   useEffect(() => () => {
     controller.current?.abort()
@@ -150,6 +150,9 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   const ready = chosen === 'all' ? available.length > 0
     : chosen.length > 0 && chosen.every(key => available.some(m => m.id === key))
   const versions = choice?.versions ?? Object.fromEntries(scope?.scope.map(m => [m.id, m.version ?? 1]) ?? [])
+  useLayoutEffect(() => {
+    assistant?.save?.({ text, detail, choice, queued, versions, busy, afterTurn: last?.id })
+  }, [assistant, text, detail, choice, queued, versions, busy, last?.id])
   function differs(list: Manual[]) {
     const current = list.filter(m => m.latestAvailableVersion)
     return (chosen === 'all' && current.length !== Object.keys(versions).length) ||
@@ -334,6 +337,8 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
       </section>}
       <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
         {assistant && <Button variant="outline" size="sm" disabled={busy || !!queued || !!text} onClick={() => open()}>新对话</Button>}
+        {assistant?.resumeDraft && <Button variant="link" size="sm" disabled={busy || !!queued}
+          onClick={assistant.resumeDraft}>切回原草稿</Button>}
         {assistant && <HistoryPicker identity={identity} entries={entries.isError ? [] : entries.data ?? []}
           disabled={busy || !!queued || savingStop || !!text} open={open} />}
         {focused && <Privacy key={focused} id={focused} identity={identity}
