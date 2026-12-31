@@ -63,7 +63,9 @@ class ApprovalHistory {
             this(ref,text,reviews,fileUrl,mrUrl,Context.EMPTY);
         }
     }
-    record Answer(String text,List<Reference> citations,boolean partial) {
+    record Answer(String text,List<Reference> citations,boolean partial,String keywordNotice) {
+        Answer {keywordNotice=Objects.requireNonNullElse(keywordNotice,"");}
+        Answer(String text,List<Reference> citations,boolean partial) {this(text,citations,partial,"");}
         Answer(String text,List<Reference> citations) {this(text,citations,false);}
     }
     private final RepositorySync sync;
@@ -76,10 +78,15 @@ class ApprovalHistory {
         return documents(id,account,cutoff,path,access,false);
     }
     List<Document> documents(String id,String account,Instant cutoff,String path,Access access,boolean currentReview) {
-        var stored=sync.history(id,account,access);
-        var candidates=stored.versions().stream().filter(v->!v.at().isAfter(cutoff) && (path==null || v.path().equals(path))).toList();
+        return documents(id,account,cutoff,path,access,currentReview,null);
+    }
+    List<Document> documents(String id,String account,Instant cutoff,String path,Access access,boolean currentReview,
+                             ProjectEvidence.Merge selected) {
+        var stored=selected==null?sync.history(id,account,access):sync.material(id,account,access,selected);
+        var candidates=stored.versions().stream().filter(v->selected==null ||
+            v.mr()==selected.mr() && v.sha().equals(selected.sha())).filter(v->!v.at().isAfter(cutoff) && (path==null || v.path().equals(path))).toList();
         var events=new ArrayList<>(stored.reviews());
-        events.addAll(sync.hooks(id,access));
+        events.addAll(selected==null?sync.hooks(id,access):sync.materialHooks(id,access,selected));
         var result=new ArrayList<Document>();
         var mrAccess=new HashMap<Integer,JsonNode>();
         var readableIssues=new HashMap<Integer,JsonNode>();
@@ -120,11 +127,11 @@ class ApprovalHistory {
                 readable.add(event);
             }
             readable.sort(Comparator.comparing(Review::at));
-            var ref=new Reference(access.repository(),access.referenceId(),v.mr(),v.sha(),v.path(),v.blob(),v.at());
+            var ref=new Reference(access.repository(),selected==null?access.referenceId():Long.valueOf(selected.repositoryId()),v.mr(),v.sha(),v.path(),v.blob(),v.at());
             String base=sync.git.host+"/"+access.repository()+"/-/"; String encoded=Arrays.stream(v.path().split("/")).map(GitLab::encode).collect(java.util.stream.Collectors.joining("/"));
             result.add(new Document(ref,GitLab.original(file),readable,base+"blob/"+v.sha()+"/"+encoded,base+"merge_requests/"+v.mr(),
                 new Context(merge.path("source_branch").asText(),merge.path("target_branch").asText(),
-                    issueLinks.computeIfAbsent(v.mr(),key->linkedIssues(access,mr,readableIssues)),
+                    selected!=null?List.of():issueLinks.computeIfAbsent(v.mr(),key->linkedIssues(access,mr,readableIssues)),
                     v.modules()==null?List.of():v.modules())));
         }
         result.sort(Comparator.comparing(d->d.ref.at));
@@ -148,7 +155,41 @@ class ApprovalHistory {
         return q.matches("(?s).*(写了什么|写的什么|说了什么|原文|文档内容|手册内容|如何操作).*") &&
             !q.matches("(?s).*(批准|获批|审批|暂缓|生效).*");
     }
+    Answer investigate(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff,
+                       ProjectEvidence.Scope scope,String depth) {
+        var base=answer(question,plan,hits,cutoff);
+        if(!"deep".equals(depth) || hits.isEmpty()) return base;
+        // Keep the primary decision and its references. Compare only passages already
+        // ranked inside the effective scope; pin each version for later reauthorization.
+        var refs=new LinkedHashSet<>(base.citations());
+        var lines=new ArrayList<String>();
+        var ordered=hits.stream().sorted(Comparator.comparing(h->!scope.selected(h.document().ref()))).toList();
+        boolean clipped=base.text().length()>480 || ordered.size()>16;
+        if(!clipped) lines.add(base.text());
+        var variants=new HashSet<String>();
+        for(var hit:ordered.stream().limit(16).toList()) {
+            var doc=hit.document();
+            var ref=doc.ref();
+            String body=doc.text().strip();
+            variants.add(body);
+            if(ordered.size()==1 && !clipped) break;
+            refs.add(ref);
+            if(body.length()>360) {
+                clipped=true;
+                var focus=Pattern.compile("冲突|例外|不得|禁止|未通过|失败|[0-9]+\\s*(?:次|秒|天)").matcher(body);
+                int center=focus.find()?focus.start():body.length()-90;
+                int start=Math.min(Math.max(180,center-65),body.length()-160);
+                body=body.substring(0,160)+" … "+body.substring(start,start+160)+" …";
+            }
+            lines.add(ref.path()+" · "+ref.sha()+" · "+body);
+        }
+        if(variants.size()>1) lines.add(0,"来源或版本表述有差异，请核对是否冲突及各自适用条件。");
+        if(clipped) lines.add(0,"长内容已截断，仅列相关片段，未展示部分请核对原文，不能据此确认审批。");
+        return new Answer(String.join("\n",lines),List.copyOf(refs),clipped);
+    }
+
     Answer answer(String question,DecisionInquiry.Plan plan,List<EvidenceSearch.Hit> hits,Instant cutoff) {
+        if(QuickLookup.quick(question)) return QuickLookup.quote(hits);
         var groups=new LinkedHashMap<String,List<EvidenceSearch.Hit>>();
         for(var hit:hits) {
             var ref=hit.document().ref();
