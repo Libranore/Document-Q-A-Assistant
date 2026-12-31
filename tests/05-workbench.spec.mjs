@@ -284,3 +284,39 @@ test('项目页无法复核 GitLab 授权时清理旧内容，刷新后可重新
   await action(page,'刷新页面').click();
   await expect(page.locator('#oauthState')).toContainText('@reader8281');
 });
+
+test('两次轮询之间换绑，迟到的提问响应不能展示旧仓库候选',async({page,request})=>{
+  const user={account:'late-'+randomUUID(),password:'synthetic-password'};
+  expect((await request.post('/api/accounts',{data:user})).status()).toBe(200);
+  expect((await page.request.post('/api/account-session',{data:user})).status()).toBe(200);
+  expect((await grantToken(request,'pat-929')).status()).toBe(200);
+  const {id}=await (await request.post('/api/projects',{data:{name:'在途提问'}})).json();
+  const root='/api/projects/'+id;
+  expect((await request.post(root+'/repositories',{data:{repositoryIds:[31,21]}})).status()).toBe(200);
+  expect((await request.post(root+'/sync',{data:{}})).status()).toBe(200);
+  // Freeze browser timers so only the response itself can trigger a recheck.
+  const now=Date.now();
+  await page.clock.install({time:now});
+  await page.clock.pauseAt(now+1000);
+  await page.goto('/projects.html?project='+id);
+  await expect(page.locator('#oauthState')).toContainText('@reader929');
+  await expect(page.locator('#members')).toContainText(user.account);
+  await page.getByLabel('你的问题').fill('!12 正式环境支付失败后最多重试几次？');
+  let held;
+  const ready=new Promise(resolve=>{held=resolve});
+  await page.route(u=>u.pathname===root+'/questions',async route=>{
+    const response=await route.fetch();
+    held({response,route});
+  },{times:1});
+  await page.getByText('发送问题').click();
+  const {response,route}=await ready;
+  expect((await response.json()).candidates.map(c=>c.repository)).toContain('team/pay');
+  expect((await unbindCurrent(request)).status()).toBe(200);
+  expect((await grantToken(request,'pat-8282')).status()).toBe(200);
+  await route.fulfill({response});
+  const stale=page.locator('#conversation').getByRole('button',{name:'team/pay'});
+  const fresh=page.locator('#oauthState').filter({hasText:'@reader8282'});
+  await expect(stale.or(fresh)).toBeVisible();
+  await expect(stale).toHaveCount(0);
+  await expect(fresh).toBeVisible();
+});

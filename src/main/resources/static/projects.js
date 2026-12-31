@@ -23,7 +23,8 @@ async function api(url, method='GET', data, headers={}) {
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
   // A result may have been in flight across a rebind, even before the next poll.
-  if(pageBinding && method==='GET' && url.startsWith(path)) await verifyBinding();
+  // An explicit grant or unbind changes the version itself and navigates away.
+  if(pageBinding && url.startsWith(path) && headers['X-GitLab-Revision']==null) await verifyBinding();
   const result=text && JSON.parse(text);
   if(result && response.headers.has('X-GitLab-Revision'))
     result.bindingRevision=response.headers.get('X-GitLab-Revision');
@@ -362,6 +363,7 @@ async function connection() {
         const response=await fetch(path+'/repositories/'+repo.id,{method:'DELETE'});
         if(response.status===409) {
           const blocked=await response.json();
+          await verifyBinding();
           $('error').replaceChildren(blocked.message);
           for(const task of blocked.tasks) $('error').append(' ',button('查看任务 '+task,()=>openTask(task)));
           return;
