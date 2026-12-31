@@ -11,6 +11,7 @@ type Props = { scope: Scope; notify: (notice: string) => void }
 function History({ scope, doc }: { scope: Scope; doc: Document }) {
   const path = 'projects/' + scope.project + '/documents/' + doc.id + '/versions'
   const versions = useQuery({
+    refetchInterval: 3000,
     queryKey: [scope.generation, scope.project, 'documents', doc.id, doc.version],
     queryFn: ({ signal }) => scope.api.read<Published[]>(path, signal),
   })
@@ -21,7 +22,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
       {versions.data.map(version => (
         <div className="entry flex-wrap last:border-b-0" key={version.number}>
           <span className="grow">V{version.number} · {version.filename}</span>
-          <Reader {...scope} path={path + '/' + version.number} version={version} />
+          <Reader {...scope} document={doc.id} path={path + '/' + version.number} version={version} />
         </div>
       ))}
     </div>
@@ -71,6 +72,7 @@ export function ProjectDocuments({ scope, notify }: Props) {
     queryFn: ({ signal }) => api.read<string[]>(root + '/folders', signal),
   })
   const docs = useQuery({
+    refetchInterval: 3000,
     queryKey: [generation, project, 'documents'],
     queryFn: ({ signal }) => api.read<Document[]>(root + '/documents', signal),
   })

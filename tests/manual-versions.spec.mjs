@@ -1,3 +1,4 @@
+import { fixturePolicy } from './model-policy.mjs'
 import { expect, test } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -298,7 +299,7 @@ test('工作区重启后，按作答版本恢复各轮普通引用与冲突双�
     expect(await context.request.get('/api/manuals').catch(() => null)).toBeNull();
     app = spawn(java, ['-jar', jar], { cwd: dir, stdio: 'ignore', windowsHide: true, env: {
       ...process.env, SERVER_PORT: '18083', SPRING_DATASOURCE_URL: 'jdbc:h2:file:./data/manuals;WRITE_DELAY=0',
-      MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions',
+      DELIVERY_REDIS_URL:'redis://127.0.0.1:18174/0', DELIVERY_MODEL_LIMIT:'1000', ...fixturePolicy, MANUAL_MODEL_URL: 'http://127.0.0.1:18082/v1/chat/completions',
       MANUAL_MODEL_NAME: 'test-model', MANUAL_MODEL_KEY: 'test-only',
     } });
     await expect.poll(async () => {

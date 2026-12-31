@@ -20,6 +20,14 @@
     <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-core</artifactId></dependency>
     <dependency><groupId>org.flywaydb</groupId><artifactId>flyway-database-postgresql</artifactId><scope>runtime</scope></dependency>
     <dependency><groupId>com.baomidou</groupId><artifactId>mybatis-plus-spring-boot3-starter</artifactId><version>3.5.12</version></dependency>
+    <dependency>
+      <groupId>org.apache.rocketmq</groupId><artifactId>rocketmq-client</artifactId><version>5.5.0</version>
+      <exclusions>
+        <exclusion><groupId>org.apache.rocketmq</groupId><artifactId>rocketmq-rocksdb</artifactId></exclusion>
+        <exclusion><groupId>commons-logging</groupId><artifactId>commons-logging</artifactId></exclusion>
+        <exclusion><groupId>org.apache.tomcat</groupId><artifactId>annotations-api</artifactId></exclusion>
+      </exclusions>
+    </dependency>
   </dependencies>
   <build>
     <plugins>

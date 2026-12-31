@@ -24,7 +24,7 @@ class ProjectSearch {
         this.search=search;
     }
     record Match(String path,String version,String passage,String href,double score,String business,String repository,Long repositoryId,int mr) {}
-    record Results(String config,String scope,int readable,int matched,List<Match> hits,CandidateSearch.Metrics metrics) {}
+    record Results(String config,String scope,int readable,int matched,List<Match> hits,CandidateSearch.Metrics metrics,String keywordNotice) {}
     private static String identity(Reference ref) {
         int number=switch(ref.kind()) {
             case MERGE_REQUEST -> ref.mr();
@@ -65,7 +65,7 @@ class ProjectSearch {
         if(selection.local()) labels.add("本地资料");
         labels.addAll(sources.repositories().keySet());
         String range=selection.ids()==null?sources.visibility():labels.isEmpty()?"所选资料不可读":String.join("、",labels);
-        return new Results(EvidenceSearch.CONFIG,scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics());
+        return new Results(search.config(),scope.label()+" · "+range,docs.size(),hits.size(),matches,ranked.metrics(),ranked.notice());
     }
     private static String businessLabel(Document doc) {
         if(!doc.context().modules().isEmpty()) return String.join("、",doc.context().modules());
@@ -94,7 +94,7 @@ class ProjectSearch {
         projects.owner(id,account);
         var docs=evidence.searchable(id,account).documents();
         search.rebuild(id,docs);
-        return Map.of("config",EvidenceSearch.CONFIG,"versions",docs.size());
+        return Map.of("config",search.config(),"versions",docs.size());
     }
     @GetMapping("/businesses")
     List<ProjectEvidence.Business> businesses(@PathVariable String id,HttpServletRequest request) {
