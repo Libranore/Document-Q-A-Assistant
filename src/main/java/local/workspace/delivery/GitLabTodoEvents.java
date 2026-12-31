@@ -29,7 +29,7 @@ class GitLabTodoEvents {
         if(local) publish("local",event(id));
     }
 
-    private Event event(String id) {
+    Event event(String id) {
         return data.db.query("select source_id,cycle,occurred_at from gitlab_todo_outbox where event_id=?",
             (r,i)->new Event(id,TAG,1,r.getString(1),r.getInt(2),r.getLong(3),id),id).stream().findFirst().orElse(null);
     }

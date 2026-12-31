@@ -24,7 +24,7 @@ class BatchEvents {
 
     record Event(String eventId,String type,int contract,String jobId,long occurredAt,String traceId) {}
 
-    private Event event(String id) {
+    Event event(String id) {
         return data.db.queryForObject("select job_id,requested_at from work_batch where event_id=?",
             (r,i)->new Event(id,TAG,1,r.getString(1),r.getLong(2),r.getString(1)),id);
     }

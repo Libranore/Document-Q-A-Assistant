@@ -29,7 +29,7 @@ class NotificationEvents {
         WorkbenchOutbox.NOTICES.dispatch(data,json,producer,topic,TAG,this::event);
     }
 
-    private Event event(String id) {
+    Event event(String id) {
         return data.db.query("select occurred_at from workbench_notice where event_id=?",
             (r,i)->new Event(id,TAG,1,r.getLong(1),id),id).stream().findFirst().orElse(null);
     }

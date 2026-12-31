@@ -27,14 +27,16 @@ class BriefQueue {
     private final NotificationEvents notices;
     private final BriefCache cache;
     private final BatchEvents batches;
+    private final EventMonitor monitor;
     private final String namesrv,topic,group;
     private final ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor();
     private DefaultMQProducer producer;
     private DefaultMQPushConsumer consumer,keywordConsumer,todoConsumer,noticeConsumer,batchConsumer;
 
-    BriefQueue(BatchEvents batches,BriefCache cache,DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,GitLabTodoEvents todos,NotificationEvents notices,@Value("${brief.namesrv:}") String namesrv,
+    BriefQueue(EventMonitor monitor,BatchEvents batches,BriefCache cache,DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,GitLabTodoEvents todos,NotificationEvents notices,@Value("${brief.namesrv:}") String namesrv,
                @Value("${brief.topic:WorkbenchBrief}") String topic,
                @Value("${brief.group:WorkbenchBriefActivation}") String group) {
+        this.monitor=monitor;
         this.data=data;
         this.cache=cache;
         this.batches=batches;
@@ -114,27 +116,26 @@ class BriefQueue {
         consumer.setMaxReconsumeTimes(5);
         consumer.subscribe(topic,tag);
         consumer.registerMessageListener((MessageListenerConcurrently)(messages,context)->{
-            try {
-                for(var message:messages) {
-                    if(KeywordEvents.TAG.equals(tag)) keywords.receive(group,json.readTree(message.getBody()));
-                    else if(GitLabTodoEvents.TAG.equals(tag)) todos.receive(group,json.readTree(message.getBody()));
-                    else if(NotificationEvents.TAG.equals(tag)) notices.receive(group,json.readTree(message.getBody()));
-                    else if(BatchEvents.TAG.equals(tag)) batches.receive(group,json.readTree(message.getBody()));
-                    else receive(message.getBody());
+            for(var message:messages) {
+                String id=message.getKeys();
+                try {
+                    var packet=json.readTree(message.getBody());
+                    if(EventMonitor.valid(packet.path("eventId").asText())) id=packet.path("eventId").asText();
+                    consume(tag,group,packet);
+                } catch(Exception failure) {
+                    monitor.delivery(id,group,false,message.getReconsumeTimes()>=5);
+                    log.warn("Event redelivery group={} msg={} attempt={} reason={}",group,
+                        message.getMsgId(),message.getReconsumeTimes(),failure.getClass().getSimpleName());
+                    return ConsumeConcurrentlyStatus.RECONSUME_LATER;
                 }
-                return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
-            } catch(Exception failure) {
-                for(var message:messages)
-                    log.warn("Event redelivery group={} key={} msg={} attempt={} reason={}",group,
-                        message.getKeys(),message.getMsgId(),message.getReconsumeTimes(),failure.getClass().getSimpleName());
-                return ConsumeConcurrentlyStatus.RECONSUME_LATER;
             }
+            return ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
         });
         consumer.start();
     }
 
     record Event(String eventId,String type,int contract,String jobId,long occurredAt,String traceId) {}
-    private Event event(String id) {
+    Event event(String id) {
         return data.db.query("""
             select event_id,event_type,contract,job_id,occurred_at,trace_id from brief_outbox where event_id=?
             """,(r,i)->new Event(r.getString(1),r.getString(2),r.getInt(3),r.getString(4),r.getLong(5),r.getString(6)),id)
@@ -189,8 +190,21 @@ class BriefQueue {
             """,sent?finished:null,finished,id,lease,finished);
     }
 
-    private void receive(byte[] body) throws Exception {
-        var packet=json.readTree(body);
+    void consume(String tag,String group,com.fasterxml.jackson.databind.JsonNode packet) {
+        data.tx.executeWithoutResult(tx->{
+            switch(tag) {
+                case KeywordEvents.TAG -> keywords.receive(group,packet);
+                case GitLabTodoEvents.TAG -> todos.receive(group,packet);
+                case NotificationEvents.TAG -> notices.receive(group,packet);
+                case BatchEvents.TAG -> batches.receive(group,packet);
+                case "BriefRequested" -> receive(packet);
+                default -> throw new IllegalArgumentException();
+            }
+            monitor.delivery(packet.path("eventId").asText(),group,true,false);
+        });
+    }
+
+    private void receive(com.fasterxml.jackson.databind.JsonNode packet) {
         String id=packet.path("eventId").asText();
         data.tx.executeWithoutResult(tx->{
             var expected=event(id);
