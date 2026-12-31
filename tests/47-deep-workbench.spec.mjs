@@ -29,7 +29,9 @@ const body = { question, scope: { repositoryId: 0 }, depth: 'deep' }
 test('深度确认点与结果可跨服务重启，任务中心和原会话不会自动执行或重复领取', async ({ playwright }, info) => {
   test.setTimeout(110000)
   const api = await playwright.request.newContext({ baseURL: 'http://127.0.0.1:21474' })
-  const config = { DELIVERY_JDBC_URL: 'jdbc:h2:file:' + info.outputPath('deep').replaceAll('\\', '/') +
+  // Keep the five-call quota across restarts without sharing it with concurrent test JARs.
+  const config = { DELIVERY_REDIS_URL: 'redis://127.0.0.1:18174/14',
+    DELIVERY_JDBC_URL: 'jdbc:h2:file:' + info.outputPath('deep').replaceAll('\\', '/') +
     ';MODE=PostgreSQL;WRITE_DELAY=0' }
   let app = startApp(21474, 18174, config)
   const ready = () => expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
@@ -128,7 +130,8 @@ test('确认前外部批准和提交已经变化，即使同步未到也阻止�
 test('深度查证执行中重启后停在原阶段，过期决定不能重复计费，换绑后拒绝恢复', async ({ playwright }, info) => {
   test.setTimeout(100000)
   const api = await playwright.request.newContext({ baseURL: 'http://127.0.0.1:21474' })
-  const config = { DELIVERY_JDBC_URL: 'jdbc:h2:file:' + info.outputPath('lost').replaceAll('\\', '/') +
+  const config = { DELIVERY_REDIS_URL: 'redis://127.0.0.1:18174/15',
+    DELIVERY_JDBC_URL: 'jdbc:h2:file:' + info.outputPath('lost').replaceAll('\\', '/') +
     ';MODE=PostgreSQL;WRITE_DELAY=0', DELIVERY_INQUIRY_LEASE_MS: '1800' }
   const ready = () => expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
     { timeout: 30000 }).toBe(200)

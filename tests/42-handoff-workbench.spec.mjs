@@ -7,7 +7,8 @@ import { startApp, stop } from './runtime-app.mjs'
 // GitLab reads out of the strict-mode trace without filtering any tool calls.
 const test = base.extend({
   isolated: async ({ browser }, use) => {
-    const app = startApp(23425, 18174, { DELIVERY_SYNC_PERIOD_MS: '3600000', DELIVERY_INCREMENTAL_PERIOD_MS: '3600000' })
+    const app = startApp(23425, 18174, { DELIVERY_REDIS_URL: 'redis://127.0.0.1:18174/13',
+      DELIVERY_SYNC_PERIOD_MS: '3600000', DELIVERY_INCREMENTAL_PERIOD_MS: '3600000' })
     const context = await browser.newContext({ baseURL: 'http://127.0.0.1:23425' })
     try {
       await expect.poll(async () => (await context.request.get('/projects.html').catch(() => null))?.status(),
