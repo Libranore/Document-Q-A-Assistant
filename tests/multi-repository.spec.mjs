@@ -1,10 +1,12 @@
+import { bindingHeaders, unbind } from './gitlab-confirmation.mjs';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {startApp,stop} from './runtime-app.mjs';
 
 const get=async (api,url)=>(await api.get(url)).json();
 async function post(api,url,data={}) {
-  const r=await api.post(url,{data});
+  const headers=url.includes('/gitlab/') ? await bindingHeaders(api) : {};
+  const r=await api.post(url,{data,headers});
   expect(r.status(),await r.text()).toBe(200);
   return r.json();
 }
@@ -323,7 +325,7 @@ test('业务问答按来源核权，缓存、进度、追问、重开与旧引�
   expect(JSON.stringify(reopened)).not.toMatch(/team\/pay|21 次|bbbbbbbb/);
   await api.delete(state(909,21,'revoke'));
   expect((await get(api,url)).answer).toContain('21 次');
-  expect((await api.delete('/api/gitlab')).ok()).toBe(true);
+  expect((await unbind(api)).ok()).toBe(true);
   expect((await api.get(old)).status()).toBe(404);
 });
 

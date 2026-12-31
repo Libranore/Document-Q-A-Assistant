@@ -1,0 +1,15 @@
+{
+  "source": "PR #3 合成数据验收，b9206d9。",
+  "impact": "其他设备换绑后旧原文仍可见，在途原文也能重新显示。",
+  "cause": "原页面只在主动操作冲突或收到广播时刷新，OAuth 冲突回跳也未通知其他标签。",
+  "gap": "跨标签用例需要用户主动点击解绑。",
+  "risk": "高，影响身份与权限验证。",
+  "prevention": "项目页核对本地授权版本，OAuth 冲突回跳广播失效。复验静置、迟到响应与两个回跳入口，并确认仍可读的其他来源。",
+  "regression": "按 README 安装本地依赖。mvn package 后执行 npx playwright test tests/05-workbench.spec.mjs。",
+  "test": {
+    "file": "tests/05-workbench.spec.mjs",
+    "anchor": "其他设备换绑后无操作的旧项目页也要清空旧原文和迟到结果"
+  },
+  "evidence": "b9206d9 新读取已返回 404，但三个场景中旧预览、迟到原文、搜索结果都未清除。补充用例先失败后通过。",
+  "pending": "独立盲审待配对。"
+}

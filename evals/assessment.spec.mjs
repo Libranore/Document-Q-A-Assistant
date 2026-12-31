@@ -1,3 +1,4 @@
+import { grantToken } from '../tests/gitlab-confirmation.mjs';
 import {test,expect} from '@playwright/test';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {gradeManual,gradeDecision,gradeRepo} from './score.mjs';
@@ -147,7 +148,7 @@ test('用合成样本核对问答、取证、权限与历史回归',async({page,
   } finally {await reviewer.dispose();await sandbox.dispose();}
 
   const root='/api/projects/'+(await post(request,'/api/projects',{name:'合成多仓项目'})).id;
-  await post(request,'/api/gitlab/token',{token:'pat-905'});
+  await json(await grantToken(request,'pat-905'));
   await post(request,root+'/repositories',{repositoryIds:[31,21]});
   for(const c of data.repository) await measure(c,()=>repositoryCase(page,c,root,saved));
   expect(rows).toHaveLength(data.manual.length+data.decision.length+data.repository.length);

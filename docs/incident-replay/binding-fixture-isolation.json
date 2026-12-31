@@ -1,0 +1,15 @@
+{
+  "source": "PR #3 合成数据验收，b9206d9。",
+  "impact": "在概览用例后执行身份用例，后者无法绑定原来的测试账号。",
+  "cause": "两个分支共用替身用户 955 至 960，身份唯一约束阻止另一个账号再绑定。",
+  "gap": "独立运行两张票无法发现，串行运行也共用测试库。",
+  "risk": "高，影响身份与权限验证。",
+  "prevention": "本票使用独立的 9921 至 9932，组合运行概览和身份用例。",
+  "regression": "按 README 安装本地依赖。mvn package 后执行 npx playwright test tests/05-workbench.spec.mjs。",
+  "test": {
+    "file": "tests/05-workbench.spec.mjs",
+    "anchor": "旧项目页换绑冲突后清空旧原文和检索结果，保留新身份及可读来源"
+  },
+  "evidence": "本地组合串行先跑概览用例成功，接着身份测试建样被拒。修订后独立用例通过，组合另验。",
+  "pending": "独立盲审待配对。"
+}

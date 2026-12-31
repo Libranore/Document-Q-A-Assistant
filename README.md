@@ -1,10 +1,10 @@
 # 项目手册工作区
 
-## 研据工作台入口（B01）
+## 研据工作台入口
 
-多人配置显式访问 `/workbench/`，用已有助手账号登录。已加入项目可切换或直接打开 `/workbench/p/{项目 UUID}`，待接受邀请在个人概览单列。资料、成员和授权操作仍使用原页面。单人访问工作台会回到手册。原首页、书签及 OAuth 回跳不变。设置 `WORKBENCH_ENABLED=false` 并重启（Compose 部署需重新创建应用容器）可让多人入口回到 `/projects.html`，服务端继续强制显式阅读。
+多人配置显式访问 `/workbench/`，用已有助手账号登录。已加入项目可切换或直接打开 `/workbench/p/{项目 UUID}`，待接受邀请在个人概览单列。工作台「账号设置」支持个人 GitLab 授权、续期和解绑。原页面仍可使用。单人访问工作台会回到手册。原首页、书签及 OAuth 回跳不变。设置 `WORKBENCH_ENABLED=false` 并重启（Compose 部署需重新创建应用容器）可让多人入口回到 `/projects.html`，服务端继续强制显式阅读。
 
-打包需要 JDK 17、Maven、Node.js 20.19+（20.x）或 22.12+ 及 npm。`mvn package` 在 target 下按前端锁文件独立安装依赖，执行类型检查、组件测试和 Vite 构建，校验入口引用后打入 JAR。离线构建前须预热 npm 和 Maven 缓存。运行 JAR 无需 Node。前端开发执行 `npm --prefix frontend ci` 和 `npm --prefix frontend run dev`，使用输出端口的 127.0.0.1 地址。仅助手会话和项目列表走代理，后端默认 127.0.0.1:8088，可用 `WORKBENCH_BACKEND_PORT` 指定端口。反向代理部署需保证应用看到的协议、主机与外部 Origin 一致。TLS 在代理终止时，由可信代理覆盖转发头并限制后端直连，按部署配置服务端识别转发头，禁止直接信任客户端提供的转发头。
+打包需要 JDK 17、Maven、Node.js 20.19+（20.x）或 22.12+ 及 npm。`mvn package` 在 target 下按前端锁文件独立安装依赖，执行类型检查、组件测试和 Vite 构建，校验入口引用后打入 JAR。离线构建前须预热 npm 和 Maven 缓存。运行 JAR 无需 Node。前端开发执行 `npm --prefix frontend ci` 和 `npm --prefix frontend run dev`，使用输出端口的 127.0.0.1 地址。开发代理按路由、方法与来源放行助手会话、项目和成员管理、概览和摘要、个人授权及回跳。开发时将 OAuth 回调地址设为开发服务器的 `/api/gitlab/callback`。后端默认 127.0.0.1:8088，可用 `WORKBENCH_BACKEND_PORT` 指定端口。反向代理部署需保证应用看到的协议、主机与外部 Origin 一致。TLS 在代理终止时，由可信代理覆盖转发头并限制后端直连，按部署配置服务端识别转发头，禁止直接信任客户端提供的转发头。
 
 ### 升级和回退
 
@@ -24,6 +24,10 @@
 管理员在指定 GitLab 实例注册 OAuth 应用，仅勾选 `read_api`。将应用 ID、密钥和精确回调地址分别配置到 `DELIVERY_OAUTH_CLIENT_ID`、`DELIVERY_OAUTH_CLIENT_SECRET`、`DELIVERY_OAUTH_REDIRECT_URI`。例如 `https://assistant.example.org/api/gitlab/callback`，本机可使用 `http://127.0.0.1:8088/api/gitlab/callback`。回调须与登录助手的站点一致。非机密应用留空密钥。授权使用 PKCE，十分钟内仅最新一次操作有效。账号一对一绑定，助手在 OAuth 凭据到期后自动续期。退出助手不会停止后台同步。授权被撤销或无法续期时显示「授权已失效，请重新授权」，暂停本人的个人授权访问，保留绑定，须由原 GitLab 身份重新授权。单个仓库拒绝访问不影响其他项目。
 
 在任一管理入口点击「解绑 GitLab」并确认，或调用 `DELETE /api/gitlab`，即可更换账号。解绑停止使用本人的个人授权，保留仓库关联、问答、审批记录、任务与报告。重新连接时，按新身份当前可核实的权限显示。
+
+个人中心、项目页与工作台发起 OAuth、提交个人令牌或解绑时，都须携带登录时的 `X-Session-Generation` 和页面所见的 `X-GitLab-Revision`。后者从 `GET /api/gitlab` 或项目连接响应头读取。升级前打开的页面缺少确认信息，或身份已变化时，服务端返回 409。刷新后核对身份再提交，不能自动重试。OAuth 回调继续核对发起授权时保存的版本。
+
+旧项目页通过 `GET /api/gitlab/version` 核对当前账号的授权版本与失效标记。只读本地数据，不访问远程仓库。打开项目、读回项目内容（含提问和草稿操作的返回结果）、页面可见性变化及每三秒复核一次。授权变化后重新加载，复核超时或失败时清除旧页面内容并提示刷新。
 
 两个入口的「高级选项」都可以提交个人只读令牌。建议只勾选 `read_api`。助手通过 GitLab 的 `/user` 和 [令牌自查接口](https://docs.gitlab.com/api/personal_access_tokens/#self-inform) 核实用户 ID、有效状态及只读范围。无法核实时保留原授权。切换成功后所有使用个人授权的项目只用当前凭据，失效时须重新授权。个人中心通过 `GET /api/gitlab` 查看绑定，使用 `POST /api/gitlab/authorize` 或 `POST /api/gitlab/token` 授权，无需先加入项目。
 

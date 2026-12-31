@@ -1,8 +1,10 @@
+import { bindingHeaders, grantToken } from './gitlab-confirmation.mjs';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 
 async function post(api,url,data={}) {
-  const r=await api.post(url,{data});
+  const headers=url.includes('/gitlab/') ? await bindingHeaders(api) : {};
+  const r=await api.post(url,{data,headers});
   expect(r.status()).toBe(200);
   return r.json();
 }
@@ -117,22 +119,23 @@ const state=async(api,root)=>(await (await api.get(root+'/connection')).json()).
 test('旧连接和个人授权并发使用同一 GitLab 身份时只能归属一个成员',async({request,page})=>{
   const other=page.request,first=await project(request),second=await project(other);
   await post(request,first.root+'/connection',{token:'pat-613'});
-  for(const url of [second.root+'/connection','/api/gitlab/token'])
-    expect((await other.post(url,{data:{token:'pat-613-alt'}})).status()).toBe(409);
+  expect((await other.post(second.root+'/connection',{data:{token:'pat-613-alt'}})).status()).toBe(409);
+  expect((await grantToken(other,'pat-613-alt')).status()).toBe(409);
   expect((await request.delete(first.root+'/connection')).ok()).toBe(true);
+  const headers=await bindingHeaders(other);
   const results=await Promise.all([
     request.post(first.root+'/connection',{data:{token:'pat-613'}}),
-    other.post('/api/gitlab/token',{data:{token:'pat-613-alt'}})
+    other.post('/api/gitlab/token',{headers,data:{token:'pat-613-alt'}})
   ]);
   expect(results.map(r=>r.status()).sort()).toEqual([200,409]);
 });
 test('手动授权须核实只读权限和本人身份，拒绝时保留当前绑定和连接',async({page,request})=>{
   const {root}=await project(request),other=await project(page.request);
-  const submit=token=>request.post(root+'/gitlab/token',{data:{token}});
+  const submit=token=>grantToken(request,token,root+'/gitlab/token');
   const result=await submit('pat-601');
   expect(result.status()).toBe(200);
   expect(await result.json()).toMatchObject({gitlab:{id:601,username:'reader601'},method:'TOKEN'});
-  expect((await page.request.post(other.root+'/gitlab/token',{data:{token:'pat-601'}})).status()).toBe(409);
+  expect((await grantToken(page.request,'pat-601',other.root+'/gitlab/token')).status()).toBe(409);
   for(const token of ['pat-601','pat-612-unknown','pat-612-write','invalid']) {
     const rejected=await page.request.post(other.root+'/connection',{data:{token}});
     expect(rejected.status()).toBe(token==='pat-601'?409:403);
@@ -281,7 +284,7 @@ test('退出后自动续期同步，续期失败保留身份并在两个入口�
     await expect(page.locator('#oauthState')).toContainText('授权已失效，请重新授权');
     await expect(page.locator('#oauthState')).toContainText('@reader707');
   }
-  expect((await api.post('/api/gitlab/token',{data:{token:'pat-708'}})).status()).toBe(409);
+  expect((await grantToken(api,'pat-708')).status()).toBe(409);
   expect(await post(api,root+'/sync')).toMatchObject({connected:false,expired:true});
   await post(api,'/api/gitlab/token',{token:'pat-707'});
   expect(await get(api,root+'/connection')).toMatchObject({connected:true,expired:false,gitlab:{id:707}});

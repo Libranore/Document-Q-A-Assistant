@@ -3,17 +3,36 @@ const node = (tag,text) => Object.assign(document.createElement(tag),{textConten
 const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
-let account, migrating=false, owner=false;
-async function api(url, method='GET', data) {
-  const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
+let account, generation, migrating=false, owner=false;
+async function api(url, method='GET', data, headers={}) {
+  if(generation) headers={...headers,'X-Session-Generation':generation};
+  const response = await fetch(url,{method, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
+  if(response.status===409 && generation) {
+    if(headers['X-GitLab-Revision']!=null) {
+      if(id) document.documentElement.hidden=true;
+      // Unlike a rejected migration, an unbind conflict invalidates the previous identity.
+      if(method==='DELETE') bindingChanges.postMessage('invalidate');
+    }
+    const current=await fetch('/api/account-session',{cache:'no-store'}).then(r=>r.ok && r.json()).catch(()=>null);
+    if(current?.generation!==generation) {
+      reloadSession();
+      throw new Error('账号已切换');
+    }
+  }
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
+  // A result may have been in flight across a rebind, even before the next poll.
+  // An explicit grant or unbind changes the version itself and navigates away.
+  if(pageBinding && url.startsWith(path) && headers['X-GitLab-Revision']==null) await verifyBinding();
   const result=text && JSON.parse(text);
+  if(result && response.headers.has('X-GitLab-Revision'))
+    result.bindingRevision=response.headers.get('X-GitLab-Revision');
   if(runId && result) result.runId=runId;
   return result;
 }
 function fail(error) {
+  if(bindingStopped) return;
   $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。请重新打开并核对最新内容。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
   if(error.runId) $('error').textContent+=' 运行标识 '+error.runId;
 }
@@ -116,7 +135,7 @@ async function unfinished() {
   }));
 }
 async function start() {
-  try { account=(await api('/api/account-session')).account; }
+  try { ({account,generation}=await api('/api/account-session')); }
   catch(error) { if(error.status!==401) throw error; $('auth').hidden=false; return; }
   $('identity').textContent=account; $('session').hidden=false;
   if(!id && params.has('account')) {
@@ -127,6 +146,7 @@ async function start() {
     return;
   }
   if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
+  await watchBinding();
   const project=await api(path);
   if(params.has('evidence')) {
     const source=path+'/conversations/'+encodeURIComponent(params.get('conversation'))+'/evidence/'+encodeURIComponent(params.get('evidence'));
@@ -192,11 +212,88 @@ function renderDoc(doc) {
   if(!doc.reviews.length) block.append(node('p','未查到该版本在查询时点的可读审批记录。'));
   return block;
 }
+// A second device cannot publish on this browser's BroadcastChannel. Check the
+// local authorization version even on evidence pages that skip connection().
+let pageBinding, bindingStopped=false;
+async function bindingVersion() {
+  const response=await fetch('/api/gitlab/version',{
+    headers:{'X-Session-Generation':generation},cache:'no-store',redirect:'error',
+    signal:AbortSignal.timeout(4000)
+  });
+  if(!response.ok) throw new Error('无法核对授权');
+  const {revision,expired}=await response.json();
+  if(typeof revision!=='string' || !/^\d+$/.test(revision) || typeof expired!=='boolean') throw new Error('授权状态无效');
+  return revision+':'+expired;
+}
+async function verifyBinding() {
+  const current=await bindingVersion().catch(()=>null);
+  if(bindingStopped) throw new Error('授权已失效');
+  if(current===pageBinding) return;
+  bindingStopped=true;
+  if(current!==null) reloadSession();
+  else {
+    const message=node('p','无法核对 GitLab 授权，请刷新页面。');
+    message.setAttribute('role','alert');
+    const retry=node('button','刷新页面');
+    retry.addEventListener('click',reloadSession);
+    document.body.replaceChildren(message,retry);
+  }
+  throw new Error('请重新核对授权');
+}
+async function watchBinding() {
+  pageBinding=await bindingVersion();
+  let checking=false;
+  async function check() {
+    if(checking || bindingStopped) return;
+    checking=true;
+    try { await verifyBinding(); }
+    catch { stop(); }
+    finally { checking=false; }
+  }
+  function stop() {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange',check);
+  }
+  const timer=setInterval(check,3000);
+  document.addEventListener('visibilitychange',check);
+  window.addEventListener('pagehide',stop,{once:true});
+}
+
+let bindingRevision;
+async function changeBinding(url,method,data) {
+  const expected=bindingRevision;
+  try {
+    return await api(url,method,data,{'X-GitLab-Revision':expected});
+  } catch(error) {
+    if(error.status===409) {
+      if(id) {
+        // A rejected migration can also return 409 without changing the current identity.
+        const current=await api(path+'/connection').catch(()=>null);
+        if(expected!=null && current?.bindingRevision===expected && bindingRevision===expected) {
+          document.documentElement.hidden=false;
+        } else {
+          if(method!=='DELETE') bindingChanges.postMessage('invalidate');
+          reloadSession();
+        }
+        throw error;
+      }
+      bindingRevision=undefined;
+      $('oauthState').textContent='';
+      $('unbind').hidden=true;
+      try {
+        await connection();
+      } finally {
+        if(method!=='DELETE' && bindingRevision!==expected) bindingChanges.postMessage('invalidate');
+      }
+    }
+    throw error;
+  }
+}
 const bindingChanges=new BroadcastChannel('gitlab-binding');
 bindingChanges.onmessage=reloadSession;
 handle($('unbind'),'click',async()=>{
   if(!confirm('解绑后，所有使用个人授权的项目都将停止同步。项目关联和历史记录会保留。确认解绑？')) return;
-  await api((id?path:'/api')+'/gitlab','DELETE');
+  await changeBinding((id?path:'/api')+'/gitlab','DELETE');
   bindingChanges.postMessage('unbound');
   location.replace(id?'/projects.html?project='+encodeURIComponent(id):'/projects.html?account');
 });
@@ -204,16 +301,17 @@ function grantUrl(action) {
   return (id?path:'/api')+'/gitlab/'+action+(migrating?'?migrate=true':'');
 }
 handle($('authorize'),'click',async()=>{
-  const {url}=await api(grantUrl('authorize'),'POST',{});
+  const {url}=await changeBinding(grantUrl('authorize'),'POST',{});
   sessionStorage.setItem('gitlab-return','pending');
   location.assign(url);
 });
 if(sessionStorage.getItem('gitlab-return')) {
   sessionStorage.removeItem('gitlab-return');
-  if(!params.has('oauth')) bindingChanges.postMessage('authorized');
+  if(!params.has('oauth') || params.get('oauth')==='conflict') bindingChanges.postMessage('authorized');
 }
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');
+  bindingRevision=state.bindingRevision;
   $('unbind').hidden=!state.gitlab;
   $('authorize').hidden=!state.oauthConfigured;
   const manual=state.method==='TOKEN';
@@ -265,6 +363,7 @@ async function connection() {
         const response=await fetch(path+'/repositories/'+repo.id,{method:'DELETE'});
         if(response.status===409) {
           const blocked=await response.json();
+          await verifyBinding();
           $('error').replaceChildren(blocked.message);
           for(const task of blocked.tasks) $('error').append(' ',button('查看任务 '+task,()=>openTask(task)));
           return;
@@ -307,7 +406,7 @@ form('connect',async(data,submitter)=>{
   $('connect').reset();
   submitter.disabled=true;
   try {
-    await api(grantUrl('token'),'POST',data);
+    await changeBinding(grantUrl('token'),'POST',data);
     bindingChanges.postMessage('authorized');
     params.delete('oauth');
     location.replace('/projects.html?'+params);
