@@ -82,7 +82,7 @@ record MultiMergeReport(DeliveryTasks tasks,DeliveryDatabase data,RepositorySync
             for(var req:requirements) {
                 if(req.merges().isEmpty() || req.merges().contains(m.id())) scenarios.add(req.text());
             }
-            var report=investigation.investigate(code,reader.access,mr,null,previous,request,scenarios);
+            var report=investigation.investigate(ticket.project,ticket.account,code,reader.access,mr,null,previous,request,scenarios);
             var review=review(reader,m,report.sha());
             if(!report.sha().equals(sync.git.optional(reader.access.token(),path).path("sha").asText()))
                 throw new ResponseStatusException(CONFLICT,"提交已变化，请重新核对");

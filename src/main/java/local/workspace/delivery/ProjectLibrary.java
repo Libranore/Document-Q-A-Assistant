@@ -93,7 +93,10 @@ class ProjectLibrary {
         });
     }
     private Entry publish(String key,String filename,int number,String body,String project) {
-        data.db.update("insert into delivery_document_version values(?,?,?,?,current_timestamp)",key,number,filename,body);
+        // Avoid rounding a just-published version past a question asked in the same clock tick.
+        var published=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        data.db.update("insert into delivery_document_version values(?,?,?,?,?)",key,number,filename,body,
+            java.sql.Timestamp.from(published));
         return data.db.queryForObject("select folder,personal_id from delivery_document where project=? and id=?",
             (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null),project,key);
     }
