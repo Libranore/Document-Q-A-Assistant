@@ -34,6 +34,10 @@ class DeepInvestigation {
     }
     @jakarta.annotation.PreDestroy void close() { readers.shutdownNow(); }
 
+    String budget(int steps) {
+        return "预算上限 · 交付核查 "+calls+" 次读取 / "+timeout+" 毫秒，其他查证每轮 "+steps+" 步。";
+    }
+
     static boolean delivery(DecisionInquiry.Investigation run) {
         var scope=run.scope();
         return "deep".equals(run.depth()) && !run.followUp().historical() && scope.mode()==null && scope.pages().isEmpty()
@@ -111,6 +115,11 @@ class DeepInvestigation {
             var tests=budget.read(()->tasks.jobs(target,verified.token(),sha)).stream()
                 .filter(test->scenarios.contains(test.scenario()))
                 .sorted(Comparator.comparing(test->!"fail".equals(test.outcome()))).toList();
+            var finalIssue=budget.read(()->issues.current(verified,scope.issue()));
+            var finalHead=budget.read(()->sync.git.optional(verified.token(),GitLab.mr(access.repository(),scope.mr())));
+            if(finalIssue==null || !finalIssue.revision().equals(issue.revision()) ||
+                !sha.equals(finalHead.path("sha").asText()) || !same(access,sync.verified(project,account,id)))
+                throw new ResponseStatusException(CONFLICT,"证据已变化，请重新核对");
             budget.left();
             return new Findings(access.repository(),issue.revision(),sha,tests.stream().limit(12).toList(),
                 tests.size()>12?"测试记录较长，已截断，未核实其余记录":"");
