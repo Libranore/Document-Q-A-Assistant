@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GitBranch, RefreshCw, Plus, Unlink } from 'lucide-react'
 import { legacy, RequestError, type Identity, type Project } from '@/transport/api'
+import { BatchHistory } from '@/app/BatchProgress'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { repositoryApi, type Action, type Coverage } from './api'
@@ -40,7 +41,7 @@ function Panel({ identity, project }: Props) {
     setError('')
     if (write) {
       writing.current = true
-      setBusy(write.action === 'sync' ? '正在同步可读仓库…' : '正在更新关联…')
+      setBusy(write.action === 'sync' ? '正在同步可读仓库…' : write.action === 'background' ? '正在提交后台同步…' : '正在更新关联…')
       setMessage('')
       setSnapshot(undefined)
     }
@@ -54,7 +55,7 @@ function Panel({ identity, project }: Props) {
       setSnapshot(next)
       setChoosing(choices && next.authorized)
       if (write) setMessage(write.action === 'sync' ? '已复核同步结果' :
-        write.action === 'associate' ? '已更新仓库关联' : '已解除关联')
+        write.action === 'background' ? '已提交后台同步' : write.action === 'associate' ? '已更新仓库关联' : '已解除关联')
     } catch (reason) {
       if (signal.aborted) return
       setSnapshot(undefined)
@@ -183,9 +184,13 @@ function Sources({ data, owner, choosing, choose, change }: SourceProps) {
           ))}
           <div className="mt-3 flex flex-wrap gap-2">
             {owner && authorized && <Button variant="outline" onClick={() => choose(true)}><Plus size={16} />关联仓库</Button>}
+            {!paused && repositories.length > 0 && (authorized || limited) &&
+              <Button variant="outline" disabled={data.batches?.some(b => ['queued', 'running'].includes(b.state))}
+                onClick={() => change('background', repositories.map(r => r.id))}>后台同步</Button>}
             {!paused && (authorized || limited) && (repositories.length > 0 || partial) &&
               <Button onClick={() => change('sync', [])}>{failed ? '重试同步' : '立即同步'}</Button>}
           </div>
+          <BatchHistory jobs={data.batches} />
         </>
       )}
     </div>
