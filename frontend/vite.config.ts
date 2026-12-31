@@ -9,6 +9,7 @@ const backend = 'http://127.0.0.1:' + port
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
 const project = '/api/projects/' + uuid
 const teamPaths = new RegExp('^' + project + '(?:/accept|/members(?:/[a-zA-Z0-9_.%~-]+)?)?$')
+const memberRemoval = new RegExp('^' + project + '/members[?]account=(?:[a-zA-Z0-9_.-]|%[a-fA-F0-9]{2})+$')
 const summaryPaths = '^/api/workbench/(?:overview(?:[?].*)?|projects/' + uuid + '/tasks/' + uuid + '/summary(?:/access)?)$'
 
 export default defineConfig(({ command }) => ({
@@ -29,6 +30,7 @@ export default defineConfig(({ command }) => ({
           const endpoint = path.split('?')[0]
           const allowed = path === '/api/account-session' ? ['GET', 'POST', 'DELETE']
             : path === '/api/projects' ? ['GET', 'POST']
+            : memberRemoval.test(path) ? ['DELETE']
             : teamPaths.test(path) ? path.includes('/members/') ? ['DELETE']
               : path.endsWith('/accept') ? ['POST']
               : path.endsWith('/members') ? ['GET', 'POST']
@@ -52,6 +54,7 @@ export default defineConfig(({ command }) => ({
     cors: false,
     proxy: {
       '^/api/(account-session|projects)$': { target: backend, changeOrigin: true },
+      [memberRemoval.source]: { target: backend, changeOrigin: true },
       [teamPaths.source]: { target: backend, changeOrigin: true },
       [summaryPaths]: { target: backend, changeOrigin: true },
       // Register the dev server's /api/gitlab/callback as DELIVERY_OAUTH_REDIRECT_URI for local OAuth.

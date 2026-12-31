@@ -11,11 +11,14 @@ import { Button } from '@/ui/button'
 const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('gitlab-binding')
 
 export function useBindingChanges(onChange: () => void) {
+  // Capture the callback before the dialog removes its query from history.
+  const [callback] = useState(() => new URLSearchParams(location.search).get('oauth'))
+  useEffect(() => {
+    if (callback === 'connected' || callback === 'conflict') channel?.postMessage('invalidate')
+  }, [callback])
   useEffect(() => {
     const renew = () => onChange()
     channel?.addEventListener('message', renew)
-    if (new URLSearchParams(location.search).get('oauth') === 'connected')
-      channel?.postMessage('invalidate')
     return () => channel?.removeEventListener('message', renew)
   }, [onChange])
 }

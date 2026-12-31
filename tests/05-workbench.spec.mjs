@@ -1,3 +1,4 @@
+import { bindingHeaders, grantToken, unbind as unbindCurrent } from './gitlab-confirmation.mjs';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
@@ -10,7 +11,8 @@ async function register(api) {
 test('个人授权只允许回到已加入空间，取消不接受回调指定的地址', async ({ request }) => {
   await register(request);
   const project = await (await request.post('/api/projects', { data: { name: '工作台项目' } })).json();
-  const authorize = returnTo => request.post('/api/gitlab/authorize', { params: { returnTo }, data: {} });
+  const headers = await bindingHeaders(request);
+  const authorize = returnTo => request.post('/api/gitlab/authorize', { params: { returnTo }, data: {}, headers });
   for (const path of ['https://other.invalid/', '//other.invalid', '/workbench/../', '/workbench/?next=other']) {
     expect((await authorize(path)).status()).toBe(400);
   }
@@ -43,7 +45,7 @@ test('旧设置页不能解绑或覆盖另一个会话刚核实的个人授权',
   expect((await request.post('/api/gitlab/authorize', { data: {}, headers: foreign })).status()).toBe(403);
   expect((await request.post('/api/gitlab/token', { data, headers: foreign })).status()).toBe(403);
   expect((await request.delete('/api/gitlab', { headers: foreign })).status()).toBe(403);
-  expect((await second.post('/api/gitlab/token', { data })).ok()).toBeTruthy();
+  expect((await grantToken(second, data.token)).ok()).toBeTruthy();
   expect((await request.delete('/api/gitlab', { headers })).status()).toBe(409);
   expect((await request.post('/api/gitlab/token', { headers, data })).status()).toBe(409);
   expect((await request.post('/api/gitlab/authorize', { headers, data: {} })).status()).toBe(409);
@@ -95,7 +97,7 @@ for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(
   const user={account:'switch-'+randomUUID(),password:'synthetic-password'};
   await request.post('/api/accounts',{data:user});
   await page.request.post('/api/account-session',{data:user});
-  const bind=n=>request.post('/api/gitlab/token',{data:{token:'pat-'+n}});
+  const bind=n=>grantToken(request,'pat-'+n);
   const prev=8260+i*2;
   expect((await bind(prev)).ok()).toBe(true);
   const {id}=await (await request.post('/api/projects',{data:{name:'换绑'}})).json();
@@ -105,7 +107,7 @@ for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(
   const panel=i===2?page.getByRole('dialog'):page.locator('#oauthState');
   await expect(panel).toContainText('@reader'+prev);
   if(i===2) await action(page,'解绑账号').click();
-  await request.delete('/api/gitlab');
+  expect((await unbindCurrent(request)).ok()).toBe(true);
   expect((await bind(prev+1)).ok()).toBe(true);
   const unbind=()=>i===2?action(page,'确认解绑').click():page.locator('#unbind').click();
   const stale=page.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
@@ -119,16 +121,19 @@ for(const [i,entry] of ['个人中心','项目页','工作台'].entries()) test(
   await expect(panel).toContainText('尚未绑定');
 });
 
-for(const [title,entry,prev] of [
-  ['旧项目页换绑冲突后清空旧原文和检索结果，保留新身份及可读来源','旧项目页',955],
-  ['个人中心换绑冲突后清空其他标签的旧原文和检索结果','个人中心',957],
-  ['工作台换绑冲突后清空其他标签的旧原文和检索结果','工作台',959],
+for(const [title,entry,prev,mode] of [
+  ['旧项目页换绑冲突后清空旧原文和检索结果，保留新身份及可读来源','旧项目页',9921],
+  ['个人中心换绑冲突后清空其他标签的旧原文和检索结果','个人中心',9923],
+  ['工作台换绑冲突后清空其他标签的旧原文和检索结果','工作台',9925],
+  ['其他设备换绑后无操作的旧项目页也要清空旧原文和迟到结果','旧项目页',9927,'idle'],
+  ['个人中心 OAuth 回跳冲突后清空其他标签的旧原文','个人中心',9929,'oauth'],
+  ['工作台 OAuth 回跳冲突后清空其他标签的旧原文','工作台',9931,'oauth'],
 ]) test(title,async({page,request})=>{
   const next=prev+1;
   const user={account:'preview-'+randomUUID(),password:'synthetic-password'};
   expect((await request.post('/api/accounts',{data:user})).ok()).toBe(true);
   expect((await page.request.post('/api/account-session',{data:user})).ok()).toBe(true);
-  const bind=n=>request.post('/api/gitlab/token',{data:{token:'pat-'+n}});
+  const bind=n=>grantToken(request,'pat-'+n);
   expect((await bind(prev)).ok()).toBe(true);
   const {id}=await (await request.post('/api/projects',{data:{name:'预览换绑'}})).json();
   const root='/api/projects/'+id;
@@ -162,10 +167,18 @@ for(const [title,entry,prev] of [
   if(entry==='工作台') {
     await settings.goto('/workbench/');
     await action(settings,'账号设置').click();
-    await action(settings,'解绑账号').click();
+    if(!mode) await action(settings,'解绑账号').click();
   }
   const identity=entry==='工作台'?settings.getByRole('dialog'):settings.locator('#oauthState');
   await expect(identity).toContainText('@reader'+prev);
+  if(mode==='oauth') {
+    if(entry==='工作台') await action(settings,'改用 OAuth').click();
+    else await settings.locator('#authorize').click();
+    await settings.waitForURL(/[/]oauth[/]authorize[?]/);
+    const auth=new URL(settings.url());
+    auth.searchParams.set('test_user',prev);
+    await settings.goto(auth.href);
+  }
   const {hits}=await (await request.get(root+'/search?q=重试&source=21')).json();
   const url=new URL(hits[0].href,page.url());
   let release, ready;
@@ -179,16 +192,21 @@ for(const [title,entry,prev] of [
   },{times:1});
   await hit.click();
   expect(await loaded).toBe(200);
-  expect((await request.delete('/api/gitlab')).ok()).toBe(true);
+  expect((await unbindCurrent(request)).ok()).toBe(true);
   const revoke='http://127.0.0.1:18173/source-state?user='+next+'&repo=21&mode=revoke';
   expect((await request.post(revoke)).ok()).toBe(true);
   try {
     expect((await bind(next)).ok()).toBe(true);
     await sync();
-    const stale=settings.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
-    if(entry==='工作台') await action(settings,'确认解绑').click();
-    else await settings.locator('#unbind').click();
-    expect((await stale).status()).toBe(409);
+    if(mode==='oauth') {
+      await settings.getByRole('link',{name:'同意授权'}).click();
+      await expect(identity).toContainText(/冲突|其他绑定/);
+    } else if(!mode) {
+      const stale=settings.waitForResponse(r=>r.url().endsWith('/gitlab') && r.request().method()==='DELETE');
+      if(entry==='工作台') await action(settings,'确认解绑').click();
+      else await settings.locator('#unbind').click();
+      expect((await stale).status()).toBe(409);
+    }
     await expect(identity).toContainText('@reader'+next);
     await expect(panel).toContainText('@reader'+next);
     expect((await (await request.get('/api/gitlab')).json()).gitlab.id).toBe(next);
@@ -213,7 +231,7 @@ for(const [title,entry,prev] of [
 test('旧页在会话切换后不能解绑同版本的另一账号',async({page})=>{
   const bind=async id=>{
     await register(page.request);
-    expect((await page.request.post('/api/gitlab/token',{data:{token:'pat-'+id}})).ok()).toBe(true);
+    expect((await grantToken(page.request,'pat-'+id)).ok()).toBe(true);
   };
   await bind(8270);
   await page.goto('/projects.html?account');
@@ -226,4 +244,43 @@ test('旧页在会话切换后不能解绑同版本的另一账号',async({page}
   expect((await stale).status()).toBe(409);
   await expect(page.locator('#oauthState')).toContainText('@reader8271');
   expect((await (await page.request.get('/api/gitlab')).json()).gitlab.id).toBe(8271);
+});
+
+test('升级前缺少确认版本或登录代次的授权操作必须刷新，不能解绑或覆盖当前身份',async({request})=>{
+  await register(request);
+  const {id}=await (await request.post('/api/projects',{data:{name:'升级保留'}})).json();
+  expect((await grantToken(request,'pat-8280')).status()).toBe(200);
+  const current=await bindingHeaders(request);
+  for(const path of ['/api/gitlab','/api/projects/'+id+'/gitlab']) {
+    for(const headers of [{},{'X-Session-Generation':current['X-Session-Generation']},
+      {'X-GitLab-Revision':current['X-GitLab-Revision']}]) {
+      expect((await request.delete(path,{headers})).status()).toBe(409);
+      expect((await request.post(path+'/token',{data:{token:'pat-8280'},headers})).status()).toBe(409);
+      expect((await request.post(path+'/authorize',{data:{},headers})).status()).toBe(409);
+    }
+  }
+  expect(await bindingHeaders(request)).toEqual(current);
+  expect((await (await request.get('/api/gitlab')).json()).gitlab.id).toBe(8280);
+  expect((await request.delete('/api/gitlab',{headers:current})).status()).toBe(200);
+});
+
+test('项目页无法复核 GitLab 授权时清理旧内容，刷新后可重新核对',async({page})=>{
+  await register(page.request);
+  expect((await grantToken(page.request,'pat-8281')).status()).toBe(200);
+  const {id}=await (await page.request.post('/api/projects',{data:{name:'授权复核'}})).json();
+  await page.goto('/projects.html?project='+id);
+  await expect(page.locator('#oauthState')).toContainText('@reader8281');
+  let release;
+  const held=new Promise(resolve=>{release=resolve});
+  const route='**/api/gitlab/version';
+  await page.route(route,async r=>{await held; await r.abort().catch(()=>{});});
+  try {
+    await expect(page.getByRole('alert')).toContainText('无法核对 GitLab 授权',{timeout:10000});
+    await expect(page.locator('body')).not.toContainText('@reader8281');
+  } finally {
+    release();
+    await page.unroute(route);
+  }
+  await action(page,'刷新页面').click();
+  await expect(page.locator('#oauthState')).toContainText('@reader8281');
 });

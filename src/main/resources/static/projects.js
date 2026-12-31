@@ -22,6 +22,8 @@ async function api(url, method='GET', data, headers={}) {
   }
   if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
+  // A result may have been in flight across a rebind, even before the next poll.
+  if(pageBinding && method==='GET' && url.startsWith(path)) await verifyBinding();
   const result=text && JSON.parse(text);
   if(result && response.headers.has('X-GitLab-Revision'))
     result.bindingRevision=response.headers.get('X-GitLab-Revision');
@@ -29,6 +31,7 @@ async function api(url, method='GET', data, headers={}) {
   return result;
 }
 function fail(error) {
+  if(bindingStopped) return;
   $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。请重新打开并核对最新内容。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
   if(error.runId) $('error').textContent+=' 运行标识 '+error.runId;
 }
@@ -142,6 +145,7 @@ async function start() {
     return;
   }
   if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
+  await watchBinding();
   const project=await api(path);
   if(params.has('evidence')) {
     const source=path+'/conversations/'+encodeURIComponent(params.get('conversation'))+'/evidence/'+encodeURIComponent(params.get('evidence'));
@@ -207,6 +211,53 @@ function renderDoc(doc) {
   if(!doc.reviews.length) block.append(node('p','未查到该版本在查询时点的可读审批记录。'));
   return block;
 }
+// A second device cannot publish on this browser's BroadcastChannel. Check the
+// local authorization version even on evidence pages that skip connection().
+let pageBinding, bindingStopped=false;
+async function bindingVersion() {
+  const response=await fetch('/api/gitlab/version',{
+    headers:{'X-Session-Generation':generation},cache:'no-store',redirect:'error',
+    signal:AbortSignal.timeout(4000)
+  });
+  if(!response.ok) throw new Error('无法核对授权');
+  const {revision,expired}=await response.json();
+  if(typeof revision!=='string' || !/^\d+$/.test(revision) || typeof expired!=='boolean') throw new Error('授权状态无效');
+  return revision+':'+expired;
+}
+async function verifyBinding() {
+  const current=await bindingVersion().catch(()=>null);
+  if(bindingStopped) throw new Error('授权已失效');
+  if(current===pageBinding) return;
+  bindingStopped=true;
+  if(current!==null) reloadSession();
+  else {
+    const message=node('p','无法核对 GitLab 授权，请刷新页面。');
+    message.setAttribute('role','alert');
+    const retry=node('button','刷新页面');
+    retry.addEventListener('click',reloadSession);
+    document.body.replaceChildren(message,retry);
+  }
+  throw new Error('请重新核对授权');
+}
+async function watchBinding() {
+  pageBinding=await bindingVersion();
+  let checking=false;
+  async function check() {
+    if(checking || bindingStopped) return;
+    checking=true;
+    try { await verifyBinding(); }
+    catch { stop(); }
+    finally { checking=false; }
+  }
+  function stop() {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange',check);
+  }
+  const timer=setInterval(check,3000);
+  document.addEventListener('visibilitychange',check);
+  window.addEventListener('pagehide',stop,{once:true});
+}
+
 let bindingRevision;
 async function changeBinding(url,method,data) {
   const expected=bindingRevision;
@@ -255,7 +306,7 @@ handle($('authorize'),'click',async()=>{
 });
 if(sessionStorage.getItem('gitlab-return')) {
   sessionStorage.removeItem('gitlab-return');
-  if(!params.has('oauth')) bindingChanges.postMessage('authorized');
+  if(!params.has('oauth') || params.get('oauth')==='conflict') bindingChanges.postMessage('authorized');
 }
 async function connection() {
   const state=await api(id?path+'/connection':'/api/gitlab');

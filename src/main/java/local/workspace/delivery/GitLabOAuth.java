@@ -40,7 +40,10 @@ class GitLabOAuth {
     private long expectedRevision(String account,HttpServletRequest request) {
         long current=sync.personal.revision(account);
         String expected=request.getHeader(REVISION);
-        if(expected!=null && !expected.equals(Long.toString(current))) throw new ResponseStatusException(CONFLICT);
+        // WorkbenchSession verifies the supplied login generation. An old page that
+        // supplied neither confirmation must never inherit the latest binding.
+        if(request.getHeader("X-Session-Generation")==null || !Long.toString(current).equals(expected))
+            throw new ResponseStatusException(CONFLICT);
         return current;
     }
 
@@ -49,6 +52,14 @@ class GitLabOAuth {
         if(!account.equals(Accounts.current(request)) || sync.personal.revision(account)!=revision)
             throw new ResponseStatusException(CONFLICT);
         return result;
+    }
+
+    // No remote GitLab call or credential renewal for open-page checks.
+    record BindingVersion(String revision,boolean expired) {}
+    @GetMapping("/api/gitlab/version")
+    BindingVersion version(HttpServletRequest request) {
+        var version=sync.personal.readVersion(Accounts.current(request));
+        return new BindingVersion(Long.toString(version.revision()),version.expired());
     }
 
     @GetMapping("/api/gitlab")

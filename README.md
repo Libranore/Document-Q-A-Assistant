@@ -25,6 +25,10 @@
 
 在任一管理入口点击「解绑 GitLab」并确认，或调用 `DELETE /api/gitlab`，即可更换账号。解绑停止使用本人的个人授权，保留仓库关联、问答、审批记录、任务与报告。重新连接时，按新身份当前可核实的权限显示。
 
+个人中心、项目页与工作台发起 OAuth、提交个人令牌或解绑时，都须携带登录时的 `X-Session-Generation` 和页面所见的 `X-GitLab-Revision`。后者从 `GET /api/gitlab` 或项目连接响应头读取。升级前打开的页面缺少确认信息，或身份已变化时，服务端返回 409。刷新后核对身份再提交，不能自动重试。OAuth 回调继续核对发起授权时保存的版本。
+
+旧项目页通过 `GET /api/gitlab/version` 核对当前账号的授权版本与失效标记。只读本地数据，不访问远程仓库。打开项目、读回项目内容、页面可见性变化及每三秒复核一次。授权变化后重新加载，复核超时或失败时清除旧页面内容并提示刷新。
+
 两个入口的「高级选项」都可以提交个人只读令牌。建议只勾选 `read_api`。助手通过 GitLab 的 `/user` 和 [令牌自查接口](https://docs.gitlab.com/api/personal_access_tokens/#self-inform) 核实用户 ID、有效状态及只读范围。无法核实时保留原授权。切换成功后所有使用个人授权的项目只用当前凭据，失效时须重新授权。个人中心通过 `GET /api/gitlab` 查看绑定，使用 `POST /api/gitlab/authorize` 或 `POST /api/gitlab/token` 授权，无需先加入项目。
 
 升级时保持原 GitLab 实例和加密密钥。首次有效访问时从原路径核实仓库 ID，利用归档票据 ID 或 MR 留言 ID 和时间核对来源。核对不通过时保留历史并停止读取。旧库没有可核实的记录时，管理员可根据升级前的可信记录，将 `DELIVERY_LEGACY_REPOSITORY_IDS` 设为助手项目 ID 到原 GitLab 项目数字 ID 的 JSON 映射，例如 `{"项目UUID":123}`。该配置仅用于首次固定身份，切勿根据当前路径猜测原 ID。已固定的关联不允许换成其他仓库。旧令牌只在原项目及原仓库使用。逐个进入需要迁移的项目，点击「迁移到 OAuth」或在高级选项中选择「迁移到个人令牌」。确认身份后清除该项目的旧凭据，无权访问的资料随即隐藏。取消或验证失败仍可使用旧连接。个人中心授权不会迁移项目。可设置 `DELIVERY_PREVIOUS_JAR` 指向升级前的 JAR，运行 `npx playwright test tests/repository-upgrade.spec.mjs` 重放升级。

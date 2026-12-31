@@ -1,0 +1,15 @@
+{
+  "source": "PR #3 合成数据验收，b9206d9。",
+  "impact": "开发工作台无法移除普通账号或双点账号。",
+  "cause": "代理只允许旧路径，未匹配账号作为查询参数的删除请求。",
+  "gap": "打包模式回归未经过开发代理。",
+  "risk": "高，影响身份与权限验证。",
+  "prevention": "开发代理只开放单一账号的同源 DELETE。对照旧路径、方法、来源、重复参数和版本头。",
+  "regression": "按 README 安装本地依赖。mvn package 后执行 npx playwright test tests/05-proxy-workbench.spec.mjs。",
+  "test": {
+    "file": "tests/05-proxy-workbench.spec.mjs",
+    "anchor": "开发代理只允许同源按账号移除成员，原样传递确认信息"
+  },
+  "evidence": "b9206d9 与成员管理组合使用开发代理返回 403，同样请求直达隔离后端为 200。开发代理测试先失败后通过。",
+  "pending": "独立盲审待配对。"
+}

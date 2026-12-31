@@ -1,3 +1,4 @@
+import { bindingHeaders, unbind } from './gitlab-confirmation.mjs';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {startApp,stop} from './runtime-app.mjs';
@@ -12,7 +13,8 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
   const page=await browser.newPage({baseURL}),api=page.request;
   const get=async url=>(await api.get(url)).json();
   async function post(url,data){
-    const r=await api.post(url,{data});
+    const headers=url.includes('/gitlab/') ? await bindingHeaders(api) : {};
+    const r=await api.post(url,{data,headers});
     expect(r.status(),await r.text()).toBe(200);
     return r.json();
   }
@@ -92,7 +94,7 @@ test(setup+'并再次启动后旧书签、审批、在办任务及冻结报告�
       expect(await get(root+'/tasks/'+active.id)).toMatchObject({owner:owner.account,status:'IN_PROGRESS'});
     };
     await checkOriginal();
-    expect((await api.delete('/api/gitlab')).ok()).toBe(true);
+    expect((await unbind(api)).ok()).toBe(true);
     expect((await get(root+'/tasks/'+done.id)).snapshots).toEqual([]);
     expect((await api.get(citation.href)).status()).toBe(404);
     await post('/api/gitlab/token',{token:'pat-911'});
