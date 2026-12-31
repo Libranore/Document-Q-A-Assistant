@@ -365,6 +365,8 @@ function Workspace(props: Props) {
     <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
       {assistant ? <>
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
+        {assistant.resumeDraft && <Button variant="link" size="sm" disabled={sending || !!queued}
+          onClick={assistant.resumeDraft}>切回原草稿</Button>}
         <HistoryPicker identity={identity} project={project.id} entries={entries.filter(item => item.question !== '所选资料不可读')}
           disabled={sending || !!queued || !!context.fields.question} open={open} />
         {!selection && !sending && !queued && context.controls}

@@ -124,6 +124,25 @@ class ProjectQuestions {
         return evidence.materials(id,Accounts.current(request));
     }
 
+    private static void checkSelection(ProjectEvidence.Scope last,ProjectEvidence.Scope base) {
+        if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
+                last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
+                last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
+            throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
+        if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
+                (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
+            throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
+    }
+
+    void checkHandoff(String id,String account,String key,ProjectEvidence.Scope scope) {
+        if(key==null) return;
+        var last=recommendationContext(id,key,account);
+        checkSelection(last.scope(),scope);
+        if(last.cutoff()!=null || !Set.of("complete","stopped").contains(runs.progress(key).status())
+                || readableTurns(id,account).stream().noneMatch(row->row.id().equals(key)))
+            throw new ResponseStatusException(CONFLICT);
+    }
+
     record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices,boolean partial) {}
     private Resolution resolve(String id,String account,Question input,Saved prior,Instant at,DecisionInquiry.FollowUp follow) {
         var last=prior==null?null:prior.result.scope();
@@ -131,13 +150,7 @@ class ProjectQuestions {
         if(last!=null && last.mode()!=null && base.mode()==null)
             throw new ResponseStatusException(BAD_REQUEST,"请明确选择优先模式后再补查");
         if(base.mode()!=null) {
-            if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
-                    last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
-                    last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
-                throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
-            if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
-                    (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
-                throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
+            checkSelection(last,base);
             if(base.strict() && REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {

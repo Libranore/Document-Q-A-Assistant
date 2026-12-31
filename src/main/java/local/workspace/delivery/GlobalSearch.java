@@ -3,6 +3,7 @@ package local.workspace.delivery;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
 import local.workspace.Conversations;
+import local.workspace.Manuals;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -18,15 +19,19 @@ class GlobalSearch {
     private final Conversations conversations;
     private final DeliveryTasks tasks;
     private final RepositorySync sync;
+    private final ProjectEvidence evidence;
+    private final Manuals manuals;
 
     GlobalSearch(DeliveryDatabase data, PrivateProjects projects, ProjectQuestions questions,
-                 Conversations conversations, DeliveryTasks tasks, RepositorySync sync) {
+                 Conversations conversations, DeliveryTasks tasks, RepositorySync sync, ProjectEvidence evidence, Manuals manuals) {
         this.data=data;
         this.projects=projects;
         this.questions=questions;
         this.conversations=conversations;
         this.tasks=tasks;
         this.sync=sync;
+        this.evidence=evidence;
+        this.manuals=manuals;
     }
 
     record Query(String query, String after) {}
@@ -60,6 +65,77 @@ class GlobalSearch {
         return result.orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
 
+    record Pick(String key,String project,String id,String version) {}
+    record Handoff(String project,List<Pick> items,UUID conversationId,UUID afterTurn,ProjectEvidence.Scope keep) {}
+
+    private static String locator(String account,PrivateProjects.Project source,String identity) {
+        return EvidenceSearch.digest(account+"/"+(source==null?"":source.membershipRevision())+"/"+identity);
+    }
+
+    @PostMapping("/handoff")
+    ProjectEvidence.Scope handoff(@RequestBody Handoff input,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        if(input.items()==null || input.items().isEmpty() || input.items().size()>16)
+            throw new ResponseStatusException(BAD_REQUEST);
+        var project=input.project()==null?null:projects.require(input.project(),account);
+        String key=input.conversationId()==null?null:input.conversationId().toString();
+        var pages=new ArrayList<ProjectEvidence.Page>();
+        var merges=new ArrayList<ProjectEvidence.Merge>();
+        if(input.keep()!=null) {
+            if(!input.keep().strict()) throw new ResponseStatusException(BAD_REQUEST);
+            pages.addAll(input.keep().pages());
+            merges.addAll(input.keep().merges());
+        }
+        for(var pick:input.items()) {
+            if(pick==null || !Objects.equals(input.project(),pick.project()) || pick.id()==null || pick.version()==null)
+                throw new ResponseStatusException(BAD_REQUEST);
+            boolean mr=pick.id().matches("[1-9][0-9]{0,17}![1-9][0-9]{0,8}");
+            String identity=(mr?"3/":"1/")+input.project()+"/"+pick.id()+"/"+pick.version();
+            if(!locator(account,project,identity).equals(pick.key()))
+                throw new ResponseStatusException(NOT_FOUND);
+            if(mr) {
+                var ids=pick.id().split("!");
+                merges.add(new ProjectEvidence.Merge(Long.parseLong(ids[0]),Integer.parseInt(ids[1]),pick.version()));
+            } else {
+                if(!pick.id().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}") || !pick.version().matches("V[1-9][0-9]{0,8}")) throw new ResponseStatusException(BAD_REQUEST);
+                pages.add(new ProjectEvidence.Page(UUID.fromString(pick.id()),Integer.parseInt(pick.version().substring(1))));
+            }
+        }
+        var scope=new ProjectEvidence.Scope("",null,null,"",null,null,
+            List.copyOf(new LinkedHashSet<>(pages)),"strict",List.copyOf(new LinkedHashSet<>(merges)),null);
+        if(project==null) {
+            if(!scope.merges().isEmpty()) throw new ResponseStatusException(BAD_REQUEST);
+            for(var page:scope.pages()) {
+                var latest=manuals.get(page.document()).latestAvailableVersion();
+                if(latest==null || latest.number()!=page.version()) throw new ResponseStatusException(CONFLICT);
+            }
+            if(key!=null) {
+                var last=data.db.queryForList("""
+                    select t.id from conversation c join conversation_turn t on t.conversation_id=c.id
+                    where c.owner=? and c.id=? and not c.busy order by t.turn_order desc limit 1
+                    """,UUID.class,account,input.conversationId());
+                if(last.isEmpty() || !last.get(0).equals(input.afterTurn())) throw new ResponseStatusException(CONFLICT);
+            }
+            return scope;
+        }
+        questions.checkHandoff(project.id(),account,key,scope);
+        // Recheck only the selected heads. Never repeat a global search at confirmation.
+        for(var merge:scope.merges()) {
+            if(input.keep()!=null && input.keep().merges().contains(merge) &&
+                    input.items().stream().noneMatch(item->item.id().equals(merge.repositoryId()+"!"+merge.mr()))) continue;
+            var access=sync.verified(project.id(),account,merge.repositoryId());
+            if(access==null || !access.healthy()) throw new ResponseStatusException(NOT_FOUND);
+            var row=sync.git.optional(access.token(),GitLab.project(access.repository())+"/merge_requests/"+merge.mr());
+            if(row.path("iid").asInt()!=merge.mr() || row.path("project_id").asLong(merge.repositoryId())!=merge.repositoryId()
+                    || !merge.sha().equals(row.path("sha").asText()))
+                throw new ResponseStatusException(NOT_FOUND);
+        }
+        evidence.questionSources(project.id(),account,java.time.Instant.now(),scope);
+        if(!project.equals(projects.require(project.id(),account))) throw new ResponseStatusException(CONFLICT);
+        if(key!=null) questions.recommendationContext(project.id(),key,account);
+        return scope;
+    }
+
     // A key is a locator only. Rebuild the visible set on every request, including direct access.
     private static class Results {
         final String account,query,selected;
@@ -77,7 +153,7 @@ class GlobalSearch {
             String space=source==null?"个人空间":source.name();
             String project=source==null?null:source.id();
             String identity=order+"/"+project+"/"+id+"/"+version;
-            String key=EvidenceSearch.digest(account+"/"+(source==null?"":source.membershipRevision())+"/"+identity);
+            String key=locator(account,source,identity);
             if(selected!=null && !selected.equals(key)) return;
             if(selected==null && !title.toLowerCase(Locale.ROOT).contains(query) &&
                 !body.toLowerCase(Locale.ROOT).contains(query) && !id.equalsIgnoreCase(query)) return;
