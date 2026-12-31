@@ -1,3 +1,4 @@
+import { FollowButton } from '@/app/Follows'
 import { Report } from './Report'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -112,6 +113,7 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
       <h2 className="mt-6 mb-2">下一步</h2>
       <p>{current.nextAction}</p>
       {current.state !== 'DRAFT' && <Report projectId={current.projectId} taskId={current.taskId} generation={generation} />}
+      <div className="mt-4"><FollowButton generation={generation} project={task.projectId} kind="task" id={task.taskId} /></div>
       <Button className="mt-5" variant="outline" onClick={() => result.refetch()}>
         <RefreshCw size={15} />刷新摘要
       </Button>
