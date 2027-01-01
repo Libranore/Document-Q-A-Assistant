@@ -3,13 +3,13 @@ import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { message, type Api, type Version } from './api'
 
-export type Scope = { api: Api; generation: string; project?: string }
+export type Scope = { api: Api; generation: string; project?: string; revision?: string }
 
-function Source({ api, generation, project, path, version }: Scope & {
+function Source({ api, generation, project, revision, path, version }: Scope & {
   path: string; version: Pick<Version, 'number' | 'filename'>
 }) {
   const source = useQuery({
-    queryKey: [generation, project ?? 'me', 'source', path],
+    queryKey: [generation, project ?? 'me', 'source', path, revision],
     queryFn: ({ signal }) => api.read<{ text: string }>(path, signal),
   })
   return (

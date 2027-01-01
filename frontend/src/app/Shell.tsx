@@ -129,7 +129,7 @@ function Workspace(space: Space & { onExit: () => void }) {
             <LogOut size={18} />
           </Button>
         </header>
-        {library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}
+        {library ? <Library key={JSON.stringify([current?.id, joined.map(p => [p.id, p.membershipRevision]).sort()])} {...space} /> : <Overview {...space} />}
       </div>
     </div>
   )
@@ -145,16 +145,17 @@ export function Shell({ identity, onExit, onChange }: {
   const library = useLibraryView()
   const result = useQuery({
     // Personal sharing dialogs also depend on project membership.
-    ...(library ? { refetchInterval: 2000 } : {}),
+    ...(library ? { refetchInterval: 2000, refetchIntervalInBackground: true } : {}),
     queryKey: [identity.generation, id ?? 'me', 'projects', location.key],
     queryFn: async ({ signal }) => {
+      const check = library ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : signal
       if (!firstVisit.current) {
-        const latest = await checkIdentity(signal)
+        const latest = await checkIdentity(check)
         if (latest?.generation !== identity.generation || latest.account !== identity.account)
           throw new RequestError(409)
       }
       firstVisit.current = false
-      return projects(identity.generation, signal)
+      return projects(identity.generation, check)
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])

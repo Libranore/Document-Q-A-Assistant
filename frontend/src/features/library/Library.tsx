@@ -104,10 +104,10 @@ function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps
 export function Library({ identity, current, joined }: Space) {
   const [notice, notify] = useState('')
   const client = useQueryClient()
-  const api = libraryApi(identity.generation, () => {
+  const api = libraryApi(identity.generation, joined, () => {
     void client.invalidateQueries({ queryKey: [identity.generation, current?.id ?? 'me', 'projects'] })
   })
-  const scope = { api, generation: identity.generation, project: current?.id }
+  const scope = { api, generation: identity.generation, project: current?.id, revision: current?.membershipRevision }
   return (
     <main>
       <div className="content">

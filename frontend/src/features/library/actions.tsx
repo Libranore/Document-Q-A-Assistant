@@ -116,7 +116,7 @@ export function ShareAction({ scope: { generation, api }, notify, manual, versio
   const [id, setId] = useState('')
   const project = joined.find(item => item.id === id)
   const folders = useQuery({
-    queryKey: [generation, id, 'folders'],
+    queryKey: [generation, id, 'folders', project?.membershipRevision],
     enabled: !!project,
     queryFn: ({ signal }) => api.read<string[]>('projects/' + id + '/folders', signal),
   })

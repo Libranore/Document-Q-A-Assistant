@@ -1,4 +1,4 @@
-import { RequestError } from '@/transport/api'
+import { projects, type Project, RequestError } from '@/transport/api'
 
 export type Version = {
   number: number
@@ -16,17 +16,37 @@ export type Manual = {
 export type Document = { id: string; filename: string; folder: string | null; version: number; sharedPersonal: boolean }
 export type Published = Pick<Version, 'number' | 'filename'>
 
-export function libraryApi(generation: string, recheck: () => void) {
+export function libraryApi(generation: string, joined: Project[], recheck: () => void) {
   async function request<T>(path: string, options: RequestInit): Promise<T> {
+    const id = /^projects\/([^/]+)\//.exec(path)?.[1]
+    const revision = joined.find(project => project.id === id)?.membershipRevision
+    if (id && !revision) throw new RequestError(409)
+    const headers = new Headers(options.headers)
+    headers.set('X-Session-Generation', generation)
+    if (revision) headers.set('X-Membership-Revision', revision)
     const response = await fetch('/api/' + path, {
       ...options, redirect: 'error', cache: 'no-store',
-      headers: { ...options.headers, 'X-Session-Generation': generation },
+      headers,
     })
     if (!response.ok) {
       if ([401, 403, 404, 409].includes(response.status)) recheck()
       throw new RequestError(response.status)
     }
-    return response.json()
+    const result = await response.json()
+    if (id) {
+      // A successful body can arrive after removal, even before the next background check.
+      const timeout = AbortSignal.timeout(4000)
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+      try {
+        const current = await projects(generation, signal)
+        if (!current.some(p => p.id === id && p.accepted && p.membershipRevision === revision))
+          throw new RequestError(409)
+      } catch (error) {
+        if (!options.signal?.aborted) recheck()
+        throw error
+      }
+    }
+    return result
   }
 
   function read<T>(path: string, signal: AbortSignal) {

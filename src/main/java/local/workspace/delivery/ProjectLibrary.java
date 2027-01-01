@@ -3,6 +3,7 @@ package local.workspace.delivery;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 import local.workspace.Manuals;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DuplicateKeyException;
@@ -27,19 +28,23 @@ class ProjectLibrary {
     ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal) {
         this.data=data; this.projects=projects; this.personal=personal;
     }
-    private void member(String id,HttpServletRequest request) { projects.require(id,Accounts.current(request)); }
     @GetMapping("/folders")
     List<String> folders(@PathVariable String id,HttpServletRequest request) {
-        member(id,request);
-        return data.db.queryForList("select name from delivery_folder where project=? order by name",String.class,id);
+        var access=access(id,request);
+        var rows=data.db.queryForList("select d.name from delivery_folder d where d.project=? "
+            +SAME_MEMBERSHIP+" order by d.name",String.class,id,access.account(),access.revision());
+        recheck(id,request,access);
+        return rows;
     }
     @PostMapping("/folders")
     Folder createFolder(@PathVariable String id,@RequestBody Folder input,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         if(input.name==null || input.name.isBlank() || input.name.length()>120) throw new ResponseStatusException(BAD_REQUEST);
-        try { data.db.update("insert into delivery_folder values(?,?)",id,input.name.strip()); }
-        catch(DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
-        return new Folder(input.name.strip());
+        return write(id,request,access,()->{
+            try { data.db.update("insert into delivery_folder values(?,?)",id,input.name.strip()); }
+            catch(DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
+            return new Folder(input.name.strip());
+        });
     }
     private String folder(String id,String folder) {
         if(folder==null || folder.isBlank()) return null;
@@ -51,10 +56,23 @@ class ProjectLibrary {
     private Access access(String id,HttpServletRequest request) {
         String account=Accounts.current(request);
         Object login=request.getSession(false).getAttribute("generation");
-        return new Access(account,login,projects.require(id,account).membershipRevision());
+        String revision=projects.require(id,account).membershipRevision();
+        String seen=request.getHeader("X-Membership-Revision");
+        if(seen!=null && !seen.equals(revision)) throw new ResponseStatusException(CONFLICT);
+        return new Access(account,login,revision);
     }
     private void recheck(String id,HttpServletRequest request,Access expected) {
         if(!expected.equals(access(id,request))) throw new ResponseStatusException(CONFLICT);
+    }
+    // Serialize with PrivateProjects.remove. A new invitation cannot authorize a pending write.
+    private <T> T write(String id,HttpServletRequest request,Access expected,Supplier<T> action) {
+        return data.tx.execute(tx->{
+            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
+            recheck(id,request,expected);
+            T result=action.get();
+            recheck(id,request,expected);
+            return result;
+        });
     }
     // A newly accepted invitation must not authorize a read begun under the old membership.
     private static final String SAME_MEMBERSHIP="""
@@ -90,17 +108,19 @@ class ProjectLibrary {
     }
     @PutMapping("/documents/{doc}/folder")
     Map<String,String> move(@PathVariable String id,@PathVariable String doc,@RequestBody Folder dest,HttpServletRequest request) {
-        member(id,request);
-        if(data.db.update("update delivery_document set folder=? where project=? and id=?",folder(id,dest.name),id,doc)==0)
-            throw new ResponseStatusException(NOT_FOUND);
-        return Map.of("id",doc);
+        var access=access(id,request);
+        return write(id,request,access,()->{
+            if(data.db.update("update delivery_document set folder=? where project=? and id=?",folder(id,dest.name),id,doc)==0)
+                throw new ResponseStatusException(NOT_FOUND);
+            return Map.of("id",doc);
+        });
     }
     @PostMapping({"/documents","/documents/{doc}/versions"})
     Entry upload(@PathVariable String id,@PathVariable(required=false) String doc,@RequestBody Upload input,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         if(input.filename==null || input.filename.length()>255 || !input.filename.toLowerCase(Locale.ROOT).matches(".+\\.(md|markdown)")
             || input.text==null || input.text.isBlank() || input.text.length()>5*1024*1024) throw new ResponseStatusException(BAD_REQUEST);
-        return data.tx.execute(tx->{
+        return write(id,request,access,()->{
             String key=doc;
             if(key==null) {
                 key=UUID.randomUUID().toString();
@@ -118,15 +138,13 @@ class ProjectLibrary {
     }
     @PostMapping("/shares")
     Entry share(@PathVariable String id,@RequestBody Share input,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         if(input.manual==null) throw new ResponseStatusException(BAD_REQUEST);
         var manual=personal.get(input.manual);
         var version=manual.versions().stream().filter(v->v.number()==input.version).findFirst()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         var body=personal.versionText(input.manual,input.version).text();
-        return data.tx.execute(tx->{
-            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
-            member(id,request);
+        return write(id,request,access,()->{
             var keys=data.db.queryForList("select id from delivery_document where personal_id=? and project=?",String.class,input.manual.toString(),id);
             String key=keys.isEmpty()?UUID.randomUUID().toString():keys.get(0);
             if(keys.isEmpty()) data.db.update("insert into delivery_document values(?,?,?,?,?)",key,id,folder(id,input.folder),version.filename(),input.manual.toString());

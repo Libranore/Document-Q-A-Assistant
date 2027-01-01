@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.*;
 
 // Installed only in a test copy of the packaged application. No locks are held while
-// the other HTTP session removes the member and publishes the next version.
+// the owner removes the member, publishes the next version and optionally re-invites.
 @Component
 public class VersionBarrier implements BeanPostProcessor {
     @Override public Object postProcessAfterInitialization(Object bean,String name) {
@@ -19,9 +19,9 @@ public class VersionBarrier implements BeanPostProcessor {
             if(!method.getName().equals("require")) return;
             if(!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes context)) return;
             var request=context.getRequest();
-            if(!"GET".equals(request.getMethod()) || request.getAttribute("paused")!=null) return;
+            if(request.getAttribute("paused")!=null) return;
             String step=request.getHeader("X-Test-Barrier");
-            if(step==null || !step.matches("(removed|rejoined)-(versions|documents|body)")) return;
+            if(step==null || !step.matches("(removed|rejoined)-(versions|documents|body|folders|upload|share|move|create)")) return;
             request.setAttribute("paused",true);
             var dir=Path.of(System.getenv("VERSION_BARRIER"));
             Files.createFile(dir.resolve(step+".ready"));
