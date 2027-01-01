@@ -130,6 +130,77 @@ for(const disconnect of [true,false]) test('另一设备'+(disconnect?'断开项
   await expect(page.getByText('team/frontend !12')).toHaveCount(0);
 });
 
+async function holdRequest(page,path) {
+  let capture;
+  const pending=new Promise(resolve=>{capture=resolve});
+  await page.route(url=>url.pathname===path,capture,{times:1});
+  return {pending};
+}
+
+test('摘要首次复核前不展示另一设备解绑后迟到的旧来源',async({page,request})=>{
+  const {identity,summary}=await fixture(page.request,939);
+  await post(request,'/api/account-session',{account:identity.account,password:'synthetic-only'});
+  await page.goto('/workbench/');
+  const loaded=await holdRequest(page,summary);
+  const checking=await holdRequest(page,summary+'/access');
+  await page.getByRole('button',{name:'查看摘要'}).click();
+  const route=await loaded.pending;
+  const response=await route.fetch();
+  expect(response.status()).toBe(200);
+  expect(await response.text()).toContain('team/frontend');
+  expect((await request.delete('/api/gitlab')).ok()).toBe(true);
+  const fresh=await request.get(summary);
+  expect(fresh.status()).toBe(200);
+  expect(await fresh.text()).not.toContain('team/frontend');
+  await route.fulfill({response});
+  const guard=await checking.pending;
+  const drawer=page.getByRole('dialog',{name:'任务摘要'});
+  try {
+    await expect(drawer).not.toContainText(/team\/|部署未知|下一步/);
+    await expect(drawer.getByRole('status')).toBeVisible();
+  } finally { await guard.continue(); }
+  await expect(drawer).toBeHidden();
+  await expect(page.getByText('team/frontend !12')).toHaveCount(0);
+});
+
+test('摘要首次复核成功只对本次读取生效，刷新和重开需重新核对',async({page})=>{
+  const {summary}=await fixture(page.request,932);
+  await page.goto('/workbench/');
+  const trigger=page.getByRole('button',{name:'查看摘要'});
+  const drawer=page.getByRole('dialog',{name:'任务摘要'});
+  await trigger.click();
+  await expect(drawer).toContainText('team/frontend');
+  const refreshing=await holdRequest(page,summary+'/access');
+  await drawer.getByRole('button',{name:'刷新摘要'}).click();
+  const refresh=await refreshing.pending;
+  try {
+    await expect(drawer).not.toContainText('team/frontend');
+    await expect(drawer.getByRole('status')).toBeVisible();
+  } finally { await refresh.continue(); }
+  await expect(drawer).toContainText('team/frontend');
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  const reopening=await holdRequest(page,summary+'/access');
+  await trigger.click();
+  const reopened=await reopening.pending;
+  try {
+    await expect(drawer).not.toContainText('team/frontend');
+    await expect(drawer.getByRole('status')).toBeVisible();
+  } finally { await reopened.abort(); }
+  await expect(drawer).toBeHidden();
+  await trigger.click();
+  await expect(drawer).toContainText('team/frontend');
+
+  await test.step('后续复核超时也应收起已显示的证据',async()=>{
+    const delayed=await holdRequest(page,summary+'/access');
+    const poll=await delayed.pending;
+    try {
+      await expect(drawer).toBeHidden({timeout:7000});
+      await expect(page.getByText('team/frontend !12')).toHaveCount(0);
+    } finally { await poll.abort().catch(()=>{}); }
+  });
+});
+
 test('仅用可见版本解释核对进度、阻塞，终态不引入后续提交',async({page})=>{
   const api=page.request;
   const {summary,url}=await fixture(api,959);

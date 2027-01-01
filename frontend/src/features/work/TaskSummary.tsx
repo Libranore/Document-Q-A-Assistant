@@ -21,6 +21,9 @@ type Facts = {
 
 type Query = { generation: string; project?: string; task?: string; revision?: string; cursor?: string }
 
+// Identical permissions and sources can recur across reads, even when access changed in flight.
+let summaryRead = 0
+
 function useFacts({ generation, project, task, revision, cursor }: Query) {
   const params = new URLSearchParams()
   if (project) params.set('project', project)
@@ -30,14 +33,17 @@ function useFacts({ generation, project, task, revision, cursor }: Query) {
     : '/overview' + (params.size ? '?' + params : '')
   return useQuery({
     queryKey: [generation, project ?? 'me', 'workbench', task ?? 'overview', revision, cursor],
-    queryFn: async ({ signal }): Promise<Facts> => {
+    queryFn: async ({ signal }): Promise<Facts & { readId?: number }> => {
       const response = await fetch('/api/workbench' + path, {
         signal, headers: { 'X-Session-Generation': generation }, cache: 'no-store', redirect: 'error',
       })
       if (!response.ok) throw new RequestError(response.status)
       const facts: Facts = await response.json()
       if (!facts.sections?.tasks || !facts.sections.evidence) throw new Error('无法核实任务摘要')
-      return facts
+      if (!task) return facts
+      if (!facts.accessRevision || facts.sections.evidence.items.some(item => !item.accessKey))
+        throw new Error('无法核实摘要访问权限')
+      return { ...facts, readId: ++summaryRead }
     },
   })
 }
@@ -51,10 +57,11 @@ type Preview = { task: Task; generation: string; revision: string; projectName: 
 function Details({ task, generation, revision, projectName, setOpen }: Preview & { setOpen: (open: boolean) => void }) {
   const client = useQueryClient()
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
-  const access = result.data?.accessRevision
-  const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
+  const summary = result.isSuccess && result.isFetchedAfterMount && !result.isFetching ? result.data : undefined
+  const access = summary?.accessRevision
+  const sources = [...new Set(summary?.sections.evidence.items.map(item => item.accessKey))].join(',')
   const check = useQuery({
-    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access, sources],
+    queryKey: [generation, task.projectId, 'summary-access', task.taskId, summary?.readId, access, sources],
     enabled: !!access,
     refetchInterval: 2000,
     queryFn: async ({ signal }) => {
@@ -63,7 +70,7 @@ function Details({ task, generation, revision, projectName, setOpen }: Preview &
       const headers = new Headers({ 'X-Session-Generation': generation })
       if (sources) headers.set('X-Preview-Sources', sources)
       const response = await fetch(path, {
-        signal, headers, cache: 'no-store', redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]), headers, cache: 'no-store', redirect: 'error',
       })
       if (!response.ok) throw new RequestError(response.status)
       return (await response.json()).accessRevision === access
@@ -81,10 +88,10 @@ function Details({ task, generation, revision, projectName, setOpen }: Preview &
     })
   }, [invalid, client, generation, setOpen])
   if (invalid) return null
-  const current = result.data?.sections.tasks.items.find(item =>
+  const current = summary?.sections.tasks.items.find(item =>
     item.taskId === task.taskId && item.projectId === task.projectId)
-  if (result.isPending || result.isFetching) return <p role="status">正在读取摘要…</p>
-  if (result.isError || !current) {
+  if (result.isFetching || (!result.isError && check.data !== true)) return <p role="status">正在读取摘要…</p>
+  if (!summary || !current) {
     const changed = result.error instanceof RequestError && [401, 403, 404, 409].includes(result.error.status)
     return (
       <div role="alert" className="mt-5">
@@ -93,11 +100,11 @@ function Details({ task, generation, revision, projectName, setOpen }: Preview &
       </div>
     )
   }
-  const { evidence } = result.data.sections
+  const { evidence } = summary.sections
   return (
     <>
       <p className="mt-3 font-medium">{projectName} · 交付任务 {task.taskId.slice(0, 8)}</p>
-      <p className="mt-1 text-sm text-muted">截至 {time(result.data.asOf)} · 仅预览，不记录正式阅读</p>
+      <p className="mt-1 text-sm text-muted">截至 {time(summary.asOf)} · 仅预览，不记录正式阅读</p>
       <div className="my-5 rounded-xl bg-sidebar p-4">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="rounded bg-tint px-2 py-0.5 text-link">{states[current.state]}</span>
