@@ -16,6 +16,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
     setError('')
     try {
       await login(new FormData(event.currentTarget))
+      if (new URLSearchParams(location.search).has('resume')) history.replaceState(null, '', '/workbench/')
       onSuccess()
     } catch (error) {
       setPending(false)

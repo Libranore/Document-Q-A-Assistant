@@ -22,8 +22,10 @@ class ProjectOverview {
     private final WorkbenchTodos todos;
 
     private final VisitMapper visits;
+    private final Notifications notifications;
 
-    ProjectOverview(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,WorkbenchTodos todos,VisitMapper visits) {
+    ProjectOverview(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,WorkbenchTodos todos,VisitMapper visits,Notifications notifications) {
+        this.notifications=notifications;
         this.visits=visits;
         this.todos=todos;
         this.data=data;
@@ -126,6 +128,16 @@ class ProjectOverview {
         if(project==null) {
             personalDuties(groups,account,now,scope);
             assignments(groups.get(Section.changes),account,since,now);
+            // Optional changes share the inbox visibility checks but never depend on read state.
+            if(data.db.queryForObject("select exists(select 1 from workbench_follow where account=?)",Boolean.class,account)) {
+                for(var item:notifications.visible(account)) {
+                    if(item.target()==null || item.at().isBefore(since) || item.at().isAfter(now)) continue;
+                    String name=scope.joined.get(item.project());
+                    if(name==null) throw new ResponseStatusException(CONFLICT);
+                    groups.get(Section.changes).add(new Entry("watch/"+item.ids().get(0),item.project(),
+                        name+" · "+item.title(),item.at(),"关注动态"));
+                }
+            }
         }
         collectEvents(project,account,since,now,groups);
         var byTime=Comparator.comparing(Entry::at,Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(Entry::key);
