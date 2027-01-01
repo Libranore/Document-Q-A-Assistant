@@ -9,6 +9,7 @@ import type { Entry } from './api'
 type Item = Entry & { organization?: { root: string; title?: string; favorite: boolean; revision: number } }
 type Props = {
   identity: Identity; project?: string; entries: Item[]; selected?: string
+  filterFavorites?: (enabled: boolean) => void; favorites?: boolean
   disabled: boolean; open: (id: string) => void; compact?: boolean
 }
 
@@ -19,9 +20,10 @@ export function Organization(props: Props) {
   return <HistoryList key={JSON.stringify([identity.account, identity.generation, project])} {...props} />
 }
 
-function HistoryList({ identity, project, entries, selected, open, disabled, compact }: Props) {
+function HistoryList({ identity, project, entries, selected, open, disabled, compact, filterFavorites, favorites }: Props) {
   const [query, search] = useState('')
-  const [starred, filter] = useState(false)
+  const [local, filter] = useState(false)
+  const starred = favorites ?? local
   const keyword = query.trim().toLowerCase()
   const readable = entries.filter(item => typeof item.question === 'string' &&
     (!project || item.question !== '所选资料不可读'))
@@ -54,7 +56,7 @@ function HistoryList({ identity, project, entries, selected, open, disabled, com
     </label>
     <div className="flex items-center justify-between text-xs text-muted">
       <Button size="sm" variant="ghost" aria-pressed={starred} className="aria-pressed:bg-tint aria-pressed:text-link"
-        onClick={() => filter(!starred)}><Star size={14} fill={starred ? 'currentColor' : 'none'} />仅看收藏</Button>
+        onClick={() => (filterFavorites ?? filter)(!starred)}><Star size={14} fill={starred ? 'currentColor' : 'none'} />仅看收藏</Button>
       <span role="status">{results.length} 个会话</span>
     </div>
     <div className={compact ? 'grid max-h-44 overflow-auto' : 'grid max-h-48 gap-1 overflow-auto lg:max-h-[60vh]'}>
