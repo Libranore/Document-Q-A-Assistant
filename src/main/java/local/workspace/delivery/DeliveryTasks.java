@@ -472,7 +472,14 @@ class DeliveryTasks {
         return new HashSet<>(sources);
     }
 
-    record DraftSources(List<DraftSource> sources,boolean partial) {}
+    private String sourcesRevision(String project,String account) {
+        var generation=connectionGeneration(project,account);
+        var linked=currentSources(project,account,generation).stream()
+            .sorted(Comparator.comparingLong(DraftSource::id)).toList();
+        return EvidenceSearch.digest(sync.encode(Arrays.asList(project,account,generation,
+            sync.personal.readVersion(account),linked)));
+    }
+    record DraftSources(List<DraftSource> sources,boolean partial,String revision) {}
     @GetMapping("/sources")
     DraftSources sources(@PathVariable String project,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
@@ -491,7 +498,7 @@ class DeliveryTasks {
                 }
             }
             sources.retainAll(currentSources(project,account,generation));
-            return new DraftSources(sources,partial);
+            return new DraftSources(sources,partial,sourcesRevision(project,account));
         });
     }
 
@@ -550,7 +557,16 @@ class DeliveryTasks {
     View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return runs.execute("draft",response,()->data.tx.execute(tx->checkedDraftWrite(request,project,account,()->createDraft(project,account,input))));
+        return runs.execute("draft",response,()->data.tx.execute(tx->{
+            String expected=request.getHeader("X-Draft-Sources-Revision");
+            if(expected!=null && !expected.equals(sourcesRevision(project,account)))
+                throw new ResponseStatusException(CONFLICT);
+            var result=checkedDraftWrite(request,project,account,()->createDraft(project,account,input));
+            projects.lockTarget(request,project,account);
+            if(expected!=null && !expected.equals(sourcesRevision(project,account)))
+                throw new ResponseStatusException(CONFLICT);
+            return result;
+        }));
     }
     @PostMapping("/{id}/copy")
     View copy(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {

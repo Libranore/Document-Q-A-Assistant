@@ -16,7 +16,10 @@ class PersonalTodos {
     private final DeliveryDatabase data;
     private final PersonalTodoMapper mapper;
 
-    PersonalTodos(DeliveryDatabase data,PersonalTodoMapper mapper) {
+    private final PrivateProjects projects;
+
+    PersonalTodos(DeliveryDatabase data,PersonalTodoMapper mapper,PrivateProjects projects) {
+        this.projects=projects;
         this.data=data;
         this.mapper=mapper;
     }
@@ -39,12 +42,6 @@ class PersonalTodos {
         return new Draft(title,note,due.isEmpty()?null:due,input.project);
     }
 
-    private void requireLink(String account,String project) {
-        if(project!=null && data.db.queryForList("""
-            select project from delivery_member where project=? and account=? and accepted for update
-            """,String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
-    }
-
     private String owner(HttpServletRequest request) {
         String account=Accounts.current(request);
         String generation=request.getHeader("X-Session-Generation");
@@ -58,7 +55,7 @@ class PersonalTodos {
         String account=owner(request);
         var draft=checked(input);
         return data.tx.execute(tx->{
-            requireLink(account,draft.project);
+            if(draft.project!=null) projects.lockTarget(request,draft.project,account);
             String id=UUID.randomUUID().toString();
             mapper.create(id,account,draft,Instant.now().toString());
             return new Receipt(id,1);
@@ -97,7 +94,7 @@ class PersonalTodos {
             var old=current.draft;
             var draft=checked(new Draft(changed(input,"title",old.title),changed(input,"note",old.note),
                 changed(input,"due",old.due),changed(input,"project",old.project)));
-            if(input.has("project")) requireLink(account,draft.project);
+            if(input.has("project") && draft.project!=null) projects.lockTarget(request,draft.project,account);
             if(mapper.update(id,account,version,draft,complete,Instant.now().toString())!=1)
                 throw new ResponseStatusException(CONFLICT);
             return new Receipt(id,version+1);

@@ -97,7 +97,7 @@ test('交付任务从搜索面板最近访问回到项目摘要，保持只预�
   await page.goto('/workbench/')
   await expect(page.getByRole('button', { name: '全局搜索' })).toBeVisible()
   await page.keyboard.press('Control+k')
-  await page.getByRole('dialog', { name: '全局搜索' }).getByRole('button', { name: /交付任务/ }).click()
+  await page.getByRole('dialog', { name: '全局搜索' }).getByRole('button', { name: new RegExp('交付任务 · ' + task.id.slice(0, 8)) }).click()
   await expect(dialog).toContainText(task.id.slice(0, 8))
   await expect(dialog).toContainText('仅预览')
   await expect(page).toHaveURL(new RegExp('/p/' + project))

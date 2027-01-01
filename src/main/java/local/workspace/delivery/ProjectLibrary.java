@@ -91,6 +91,7 @@ class ProjectLibrary {
         if(input.filename==null || input.filename.length()>255 || !input.filename.toLowerCase(Locale.ROOT).matches(".+\\.(md|markdown)")
             || input.text==null || input.text.isBlank() || input.text.length()>5*1024*1024) throw new ResponseStatusException(BAD_REQUEST);
         return data.tx.execute(tx->{
+            projects.lockTarget(request,id,Accounts.current(request));
             String key=doc;
             if(key==null) {
                 key=UUID.randomUUID().toString();

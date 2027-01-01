@@ -91,6 +91,15 @@ class PrivateProjects {
         });
     }
 
+    // Serialize writes against removal. Clients that saw a membership revision must
+    // still be acting on that invitation, even after a remove/rejoin cycle.
+    void lockTarget(HttpServletRequest request,String project,String account) {
+        if(data.db.queryForList("""
+            select project from delivery_member where project=? and account=? and accepted for update
+            """,String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+        if(request.getHeader("X-Membership-Revision")!=null) checkRevision(request,project,account);
+    }
+
     // The membership row must already be locked in this transaction.
     private void checkRevision(HttpServletRequest request,String project,String account) {
         String expected=request.getHeader("X-Membership-Revision");

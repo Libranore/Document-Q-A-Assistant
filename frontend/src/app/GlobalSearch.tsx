@@ -1,3 +1,4 @@
+import { QuickAction, shortcuts, type Action } from './QuickAction'
 import { RecentList, Remember } from './Recent'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
@@ -21,7 +22,7 @@ function selectable(item: Item) {
   return item.group === '文档与需求' || item.group === 'GitLab' && item.id.includes('!')
 }
 
-export function GlobalSearch({ identity, joined, search }: Space & { search: SearchReturn }) {
+export function GlobalSearch({ identity, current, joined, search }: Space & { search: SearchReturn }) {
   const location = useLocation()
   const navigate = useNavigate()
   const action = useNavigationType()
@@ -50,14 +51,34 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
   const focus = useRef(restored?.focus)
   const opener = useRef<HTMLButtonElement>(null)
   const after = pages.at(-1)
+  const [quick, setQuick] = useState<Action>()
+  const [saving, lock] = useState(false)
+  const previous = useRef<HTMLElement | null>(null)
+  const handoff = useRef(false)
+
+  function close() {
+    show(false)
+    setQuick(undefined)
+    lock(false)
+    reset()
+    delete search.saved
+    change({ query: '', pages: [] })
+  }
 
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'k' || e.altKey || e.isComposing) return
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'k' ||
+        e.altKey || e.shiftKey || e.isComposing || e.keyCode === 229) return
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable ||
+        e.target.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])'))) return
       if (document.querySelector('[role="dialog"]') && !shown) return
       e.preventDefault()
+      if (e.repeat) return
       if (shown) input.current?.focus()
-      else opener.current?.click()
+      else {
+        previous.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        opener.current?.click()
+      }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
@@ -174,7 +195,7 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
   }
 
   useEffect(() => {
-    if (!shown || !query.trim() || review) return
+    if (!shown || quick || !query.trim() || review) return
     let active = true
     let timer: number
     let controller: AbortController
@@ -223,7 +244,7 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [shown, generation, query, after, selected, retry, review])
+  }, [shown, generation, query, after, selected, retry, review, quick])
 
   useEffect(() => {
     if (!results || !focus.current || selected) return
@@ -233,29 +254,41 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
   }, [results, selected])
 
   const recent = view.recent.map(id => joined.find(p => p.id === id)).filter(p => !!p)
+  const actions = shortcuts.filter(({ title }) => title.includes(query.trim()))
   const commands = [['个人资料', '/?view=library'], ['个人问答', '/?view=history'], ['工作概览', '/']]
     .filter(([name]) => name.includes(query.trim()))
   const item = detail?.item
   const label = 'mb-1 mt-3 text-xs font-semibold text-muted'
   const row = 'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-tint focus-visible:bg-tint'
   return <Dialog open={shown} onOpenChange={value => {
-    show(value)
-    if (!value) {
-      reset()
-      delete search.saved
-      change({ query: '', pages: [] })
-    }
+    if (value) show(true)
+    else if (!saving) close()
   }}>
     <DialogTrigger asChild>
       <Button ref={opener} className="ml-auto shrink-0" variant="ghost" aria-label="全局搜索" title="全局搜索 (Ctrl + K)">
         <Search size={17} /><span className="hidden sm:inline">搜索　Ctrl K</span>
       </Button>
     </DialogTrigger>
-    <DialogContent onOpenAutoFocus={e => { e.preventDefault(); input.current?.focus() }}
+    <DialogContent onCloseAutoFocus={event => {
+      const prior = previous.current
+      previous.current = null
+      if (handoff.current) {
+        handoff.current = false
+        event.preventDefault()
+      } else if (prior?.isConnected && prior !== document.body) {
+        event.preventDefault()
+        prior.focus({ preventScroll: true })
+      }
+    }} onOpenAutoFocus={e => { e.preventDefault(); input.current?.focus() }}
       className="left-1/2 top-[9dvh] w-[min(620px,94vw)] -translate-x-1/2 rounded-xl p-4 sm:p-6">
       <DialogTitle className="mb-3 font-semibold">全局搜索</DialogTitle>
       {notice && <p className="mb-2 text-sm text-muted" role="alert">{notice}</p>}
-      {review && target ? <section aria-label="确认选材" className="space-y-3 text-sm [overflow-wrap:anywhere]">
+      {quick ? <QuickAction action={quick} identity={identity} current={current} joined={joined}
+        busy={saving} lock={lock} back={() => {
+          setQuick(undefined)
+          requestAnimationFrame(() => input.current?.focus())
+        }} close={() => { handoff.current = quick === '快捷提问'; close() }} />
+        : review && target ? <section aria-label="确认选材" className="space-y-3 text-sm [overflow-wrap:anywhere]">
         <h2 className="font-semibold">{review.join ? '加入当前会话' : '新建问答'} · {target.name}
           {review.conversationId && ' · ' + review.conversationId.slice(0, 8)}</h2>
         {review.existing && <p>保留原选材 · {[
@@ -341,13 +374,17 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
             </button>
             </div>
           </div>)}
-          {!results.items.length && !commands.length && <p className="py-5">当前范围未命中，请调整关键词或检查来源权限。</p>}
+          {!results.items.length && !commands.length && !actions.length && <p className="py-5">当前范围未命中，请调整关键词或检查来源权限。</p>}
           {(after || results.next) && <div className="flex justify-between">
             <Button variant="ghost" disabled={!after} onClick={() => change({ query, pages: pages.slice(0, -1) })}>上一页</Button>
             <Button variant="ghost" disabled={!results.next} onClick={() => change({ query, pages: [...pages, results.next!] })}>下一页</Button>
           </div>}
         </>}
-        {!!commands.length && <h3 className={label}>{query.trim() ? '命令' : '快捷操作'}</h3>}
+        {(!!commands.length || !!actions.length) && <h3 className={label}>{query.trim() ? '命令' : '快捷操作'}</h3>}
+        {actions.map(({ title, icon: Icon }) => <button className={row} key={title}
+          onClick={() => { reset(); setQuick(title) }}>
+          <Icon size={16} className="shrink-0 text-link" />{title}
+        </button>)}
         {commands.map(([title, path]) => <button className={row} key={title} onClick={() => visit(path)}>{title}</button>)}
       </div>}
       </>}

@@ -47,6 +47,7 @@ export type Destination = {
 }
 const Context = createContext<{
   state: State
+  compose: (project: Project | undefined, question: string) => boolean
   prepare: (project: Project | undefined, join: boolean) => Destination | undefined
   current?: Project
   owner?: Project
@@ -197,7 +198,26 @@ export function AssistantProvider({ identity, memory, children, current, joined 
     }
   }
 
-  return <Context.Provider value={{ state, update, mount, owner, current, prepare }}>
+  function compose(project: Project | undefined, question: string) {
+    if (project) {
+      const draft = session.projects.get(project.id)
+      if (draft?.queued) return false
+      park(project.id, draft)
+      session.projects.set(project.id, { fresh: true, revision: project.membershipRevision,
+        fields: { question }, choice: {} })
+    } else {
+      if (session.draft?.queued || session.draft?.busy) return false
+      parkPersonal()
+      session.personal = undefined
+      session.draft = { text: question }
+    }
+    remount()
+    update({ started: true, mode: 'side',
+      pinned: project?.id === current?.id ? undefined : project?.id ?? 'me' })
+    return true
+  }
+
+  return <Context.Provider value={{ state, update, mount, owner, current, prepare, compose }}>
     {children}
     {visible && state.started && (owner
       ? <ProjectHistory key={revision} identity={identity} project={owner} assistant={{ host, page,

@@ -9,10 +9,11 @@ export type Plan = {
   personal: { title: string; note: string; version: number }
 }
 
-export async function savePersonal(generation: string, id: string | undefined, fields: object) {
+export async function savePersonal(generation: string, id: string | undefined, fields: object, membership?: string) {
   const response = await request('/api/workbench/personal-todos' + (id ? '/' + id : ''), {
     method: id ? 'PATCH' : 'POST',
-    headers: { 'X-Session-Generation': generation, 'Content-Type': 'application/json' },
+    headers: { 'X-Session-Generation': generation,
+      ...(membership && { 'X-Membership-Revision': membership }), 'Content-Type': 'application/json' },
     body: JSON.stringify(fields),
   })
   return (await response.json() as { id: string }).id
