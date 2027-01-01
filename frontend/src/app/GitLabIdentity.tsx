@@ -4,6 +4,8 @@ import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { Gitlab, Settings } from 'lucide-react'
 import { RequestError, type Identity } from '@/transport/api'
 import { changeGitLab, gitLabIdentity, type GrantAction } from '@/transport/identity'
+import { useWorkspace } from './session'
+import { themes } from './preferences'
 import { DefaultDetail } from '@/features/history/Detail'
 import { Button } from '@/ui/button'
 
@@ -29,6 +31,19 @@ const messages = new Map([
 
 type Props = { identity: Identity; current?: { id: string }; onChange: () => void }
 
+function Appearance() {
+  const { theme, setTheme, settings, save } = useWorkspace()
+  return <section className="space-y-2">
+    <h3>外观与个人偏好</h3>
+    <div role="group" aria-label="外观主题" className="flex flex-wrap gap-2">
+      {themes.map(value => <Button key={value} size="sm" aria-pressed={theme === value}
+        variant={theme === value ? 'default' : 'outline'} onClick={() => setTheme(value)}>{value}</Button>)}
+    </div>
+    {settings.isError && <p role="alert">偏好读取失败。<Button variant="link" onClick={() => settings.refetch()}>重试</Button></p>}
+    {save.isError && <p role="alert">偏好未能保存，请重试。</p>}
+  </section>
+}
+
 export function IdentityDialog(props: Omit<Props, 'onChange'>) {
   const [result, setResult] = useState(() => new URLSearchParams(location.search).get('oauth'))
   const [open, setOpen] = useState(!!result)
@@ -45,6 +60,7 @@ export function IdentityDialog(props: Omit<Props, 'onChange'>) {
         <DialogTitle>账号设置</DialogTitle>
         <p className="text-muted">{props.identity.account} · 个人账号</p>
         {result && messages.has(result) && <p role="alert">{messages.get(result)}</p>}
+        <Appearance />
         <DefaultDetail identity={props.identity} />
         <GitLabSettings {...props} onChange={() => {
           // Reload this space with a fresh session check, with no retained protected observers.

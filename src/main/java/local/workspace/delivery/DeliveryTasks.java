@@ -175,7 +175,9 @@ class DeliveryTasks {
     private final ProjectEvidence evidence;
     private final DeliveryRuns runs;
     private final BriefCache briefs;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs) {
+    private final NotificationEvents notices;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs,NotificationEvents notices) {
+        this.notices=notices;
         this.briefs=briefs;
         this.runs=runs;
         this.evidence=evidence;
@@ -405,7 +407,10 @@ class DeliveryTasks {
     private void event(String task,String action,String actor,String owner) {
         int seq=data.db.queryForObject("select count(*) from delivery_task_event where task=?",Integer.class,task)+1;
         data.db.update("insert into delivery_task_event values(?,?,?,?,?,?)",task,seq,action,actor,owner,Instant.now().toString());
-        briefs.changed(data.db.queryForObject("select project from delivery_task where id=?",String.class,task));
+        String project=data.db.queryForObject("select project from delivery_task where id=?",String.class,task);
+        if(!action.contains("草稿"))
+            notices.watched(project,"task",task,"event/"+seq,action.equals("转交") || action.equals("创建") || action.equals("开始核对")?owner:null);
+        briefs.changed(project);
     }
     @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
         projects.require(project,Accounts.current(request));
@@ -467,7 +472,14 @@ class DeliveryTasks {
         return new HashSet<>(sources);
     }
 
-    record DraftSources(List<DraftSource> sources,boolean partial) {}
+    private String sourcesRevision(String project,String account) {
+        var generation=connectionGeneration(project,account);
+        var linked=currentSources(project,account,generation).stream()
+            .sorted(Comparator.comparingLong(DraftSource::id)).toList();
+        return EvidenceSearch.digest(sync.encode(Arrays.asList(project,account,generation,
+            sync.personal.readVersion(account),linked)));
+    }
+    record DraftSources(List<DraftSource> sources,boolean partial,String revision) {}
     @GetMapping("/sources")
     DraftSources sources(@PathVariable String project,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
@@ -486,7 +498,7 @@ class DeliveryTasks {
                 }
             }
             sources.retainAll(currentSources(project,account,generation));
-            return new DraftSources(sources,partial);
+            return new DraftSources(sources,partial,sourcesRevision(project,account));
         });
     }
 
@@ -545,7 +557,16 @@ class DeliveryTasks {
     View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return runs.execute("draft",response,()->data.tx.execute(tx->checkedDraftWrite(request,project,account,()->createDraft(project,account,input))));
+        return runs.execute("draft",response,()->data.tx.execute(tx->{
+            String expected=request.getHeader("X-Draft-Sources-Revision");
+            if(expected!=null && !expected.equals(sourcesRevision(project,account)))
+                throw new ResponseStatusException(CONFLICT);
+            var result=checkedDraftWrite(request,project,account,()->createDraft(project,account,input));
+            projects.lockTarget(request,project,account);
+            if(expected!=null && !expected.equals(sourcesRevision(project,account)))
+                throw new ResponseStatusException(CONFLICT);
+            return result;
+        }));
     }
     @PostMapping("/{id}/copy")
     View copy(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
@@ -750,6 +771,7 @@ class DeliveryTasks {
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=?,"+RESET_READING+" where id=?",input.account,id);
             event(id,"转交",account,input.account);
+            notices.transfer(project,id,input.account,task.responsibilityVersion+1);
             if(input.responsibilityVersion!=null) return responsibilityOnly(task(project,id),account,account);
             return report(project,task(project,id),account,false,null);
         }));
@@ -759,8 +781,10 @@ class DeliveryTasks {
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         try {
             var view=readableReport(project,task,account,membership,refresh,selected);
-            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner))
+            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner)) {
                 DutyCycles.observe(data,sync,project,view);
+                notices.report(project,view);
+            }
             return view;
         } catch(ResponseStatusException failure) {
             // Cancellation is local. If GitLab is unavailable, expose only the project event history.
