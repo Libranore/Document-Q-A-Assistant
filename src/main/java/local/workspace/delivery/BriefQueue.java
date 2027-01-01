@@ -29,13 +29,16 @@ class BriefQueue {
     private final BatchEvents batches;
     private final EventMonitor monitor;
     private final String namesrv,topic,group;
+    private final boolean dispatchPaused;
     private final ScheduledExecutorService sender=Executors.newSingleThreadScheduledExecutor();
     private DefaultMQProducer producer;
     private DefaultMQPushConsumer consumer,keywordConsumer,todoConsumer,noticeConsumer,batchConsumer;
 
     BriefQueue(EventMonitor monitor,BatchEvents batches,BriefCache cache,DeliveryDatabase data,ObjectMapper json,KeywordEvents keywords,GitLabTodoEvents todos,NotificationEvents notices,@Value("${brief.namesrv:}") String namesrv,
                @Value("${brief.topic:WorkbenchBrief}") String topic,
-               @Value("${brief.group:WorkbenchBriefActivation}") String group) {
+               @Value("${brief.group:WorkbenchBriefActivation}") String group,
+               @Value("${brief.dispatch.paused:false}") boolean dispatchPaused) {
+        this.dispatchPaused=dispatchPaused;
         this.monitor=monitor;
         this.data=data;
         this.cache=cache;
@@ -144,6 +147,11 @@ class BriefQueue {
 
     private void dispatch() {
         try {
+            // Keep consumers online for in-flight messages. Leave unsent rows and their retry budgets intact.
+            if(dispatchPaused) {
+                connect();
+                return;
+            }
             long now=System.currentTimeMillis();
             // A missing activation after broker retries must not leave the current target pending forever.
             data.db.update("""
