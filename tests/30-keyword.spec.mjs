@@ -33,6 +33,45 @@ function server(info, config = {}) {
     WORKBENCH_ENABLED: 'true', BRIEF_NAMESRV: '', ...config })
 }
 
+async function sameCode(api, root, indexed) {
+  const pay = 'PAY_404 如何处理，处理方法：订单不存在。'
+  const refund = 'PAY_404 表示退款过期。'
+  const doc = await post(api, root + '/documents', upload('# 支付\n' + pay + '\n# 退款\n' + refund))
+  const query = '退款 PAY_404'
+  if (indexed) await expect.poll(async () => (await search(api, root, query)).keywordNotice, { timeout: 25000 }).toBe('')
+  const result = await search(api, root, query)
+  expect(result.hits.map(h => h.passage)).toEqual([refund])
+  expect((await (await api.get(result.hits[0].href)).json()).document.text).toBe(refund)
+  expect((await search(api, root, '支付 PAY_404')).hits.map(h => h.passage)).toEqual([pay])
+  expect((await search(api, root, 'PAY_404')).hits.map(h => h.passage)).toEqual([pay, refund])
+  const scope = { mode: 'strict', references: [{ document: doc.id, version: 1 }] }
+  const ask = question => post(api, root + '/questions/selected', { question, scope })
+  const qualified = '退款 PAY_404 如何处理？'
+  expect((await search(api, root, qualified)).hits.map(h => h.passage)).toEqual([refund])
+  expect((await ask(qualified)).citations.map(c => c.quote)).toEqual([refund])
+  expect((await ask('退款 PAY_404 处理方法？')).citations.map(c => c.quote)).toEqual([refund])
+  const generic = await ask('PAY_404 如何处理？')
+  expect(generic.answer).toContain('冲突')
+  expect(generic.citations.map(c => c.quote)).toEqual([pay, refund])
+  const answer = await ask(query)
+  expect(answer.answer).toContain(refund)
+  expect(answer.answer).not.toContain(pay)
+  const ambiguous = await ask('PAY_404')
+  expect(ambiguous.answer).toContain('冲突')
+  expect(ambiguous.citations.map(c => c.quote)).toEqual([pay, refund])
+}
+
+test('同码不同章节按问题限定选择原文，未限定时提示潜在冲突', async ({ playwright }, info) => {
+  const app = server(info)
+  const api = await playwright.request.newContext({ baseURL })
+  try {
+    await sameCode(api, await open(api), false)
+  } finally {
+    await api.dispose()
+    await stop(app)
+  }
+})
+
 test('关键词服务离线明确告知缺口，限定路径与标识符边界，原文仍可核对', async ({ playwright }, info) => {
   const app = server(info)
   const api = await playwright.request.newContext({ baseURL })
@@ -183,6 +222,7 @@ if (process.env.KEYWORD_ES_HOME) test('真实索引按可见版本投递关键�
     expect(envelope).toEqual({ eventId: expect.any(String), type: 'KeywordChanged', contract: 1,
       document: doc.id, version: 1, generation: 1, occurredAt: expect.any(Number), traceId: expect.any(String) })
     expect(await active()).toBe(0)
+    await sameCode(api, root, true)
   } finally {
     if (app) await stop(app)
     if (queue) await stop(queue)

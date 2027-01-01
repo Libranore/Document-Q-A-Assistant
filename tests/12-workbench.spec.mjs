@@ -139,3 +139,37 @@ for (const [user, mode] of [[982, 'concurrent'], [983, 'concurrent-review'], [98
     if (mode === 'failure') expect(latest.items[1].integrationTest).toBe('结果矛盾')
   })
 }
+
+test('同一任期旧项目页与工作台同时完成只追加一次终态，转交后两端旧确认均失效',async({page,request})=>{
+  test.setTimeout(90000)
+  const api=page.request
+  const {url,root,legacy,data}=await ready(api)
+  const old=url.replace('/workbench','')
+  const tab=await page.context().newPage()
+  await tab.goto('/projects.html?project='+root.split('/').at(-1))
+  await tab.getByRole('button',{name:'查看交付任务'}).click()
+  await page.goto('/workbench/')
+  await page.getByRole('button',{name:'查看摘要'}).click()
+  await page.getByRole('button',{name:'查看完整报告'}).click()
+  await post(api,old+'/read',data)
+  const responses=await Promise.all([tab.request.post(old+'/complete',{data}),api.post(url+'/complete',{data})])
+  expect(responses.map(r=>r.status()).sort()).toEqual([200,409])
+  const closed=await legacy()
+  expect(closed.status).toBe('COMPLETED')
+  expect(closed.history.filter(e=>e.action==='完成')).toHaveLength(1)
+  expect((await post(api,url+'/report')).status).toBe('COMPLETED')
+  const {account}=await login(request)
+  await post(api,root+'/members',{account})
+  await post(request,root+'/accept')
+  const second=await post(api,root+'/tasks',{issue:17,mr:8,environment:'staging'})
+  const transfer=root+'/tasks/'+second.id
+  const stamp={revision:second.snapshots[0].revision,sha:second.snapshots[0].sha,responsibilityVersion:second.responsibilityVersion}
+  await post(api,transfer+'/read',stamp)
+  await post(api,transfer+'/transfer',{account,responsibilityVersion:stamp.responsibilityVersion})
+  for(const path of [transfer,transfer.replace('/api/','/api/workbench/')]) {
+    expect([403,409]).toContain((await api.post(path+'/complete',{data:stamp})).status())
+  }
+  const current=await (await api.get(transfer)).json()
+  expect(current).toMatchObject({owner:account,read:false,status:'IN_PROGRESS'})
+  expect(current.history.map(e=>e.action)).toEqual(['创建','转交'])
+})
