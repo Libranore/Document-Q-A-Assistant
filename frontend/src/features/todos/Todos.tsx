@@ -1,8 +1,9 @@
+import { useFold } from '@/app/Fold'
 import { PersonalEditor, savePersonal, type Plan } from './PersonalEditor'
 import { RequestError } from '@/transport/api'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ListChecks } from 'lucide-react'
+import { ListChecks, Pin } from 'lucide-react'
 import { useWorkspace, type Space } from '@/app/session'
 import { TaskDetails } from '@/features/work/TaskSummary'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
@@ -15,7 +16,7 @@ type Item = {
   priority: string; reason: string; status: string; due?: string; at?: string
   closed: boolean; unassigned: boolean; plan?: { version: number; term: number; assignee?: string }
 }
-type Page = { items: Item[]; count: number; zone: string; coverage: string; nextCursor?: string }
+type Page = { items: Item[]; pins?: string[]; count: number; zone: string; coverage: string; nextCursor?: string }
 const label = { personal: '手动', confirm: '确认', evidence: '补证', issue: 'GitLab Issue', review: 'MR 审阅', follow: 'MR 跟进' }
 const title = (i: Item) => i.personal ? i.personal.title : i.gitlab
   ? i.gitlab.repository + (i.role === 'issue' ? '#' : '!') + i.gitlab.iid + ' ' + i.gitlab.title
@@ -26,6 +27,7 @@ const endpoint = '/api/workbench/todos'
 
 export function Todos({ identity, joined }: Space) {
   const { go } = useWorkspace()
+  const { folded, toggle } = useFold('todos')
   const client = useQueryClient()
   const [editor, edit] = useState<{ original?: Plan }>()
   const [preview, show] = useState('')
@@ -58,6 +60,27 @@ export function Todos({ identity, joined }: Space) {
     ? list.data.items.filter(i => i.project ? names.has(i.project) : i.personal) : []
   const latest = rows.find(i => i.task === editor?.original?.task)
   const refresh = () => client.invalidateQueries({ queryKey: [identity.generation, 'todos'] })
+  const pinned = new Set(list.data?.pins)
+  async function togglePin(item: Item) {
+    if (saving) return
+    save(true)
+    notify('')
+    const enabled = !pinned.has(key(item))
+    try {
+      const result = await fetch(endpoint + '/pin', {
+        headers: { ...headers, 'Content-Type': 'application/json' }, method: 'POST', redirect: 'error',
+        body: JSON.stringify({ key: key(item), enabled }),
+      })
+      if (!result.ok) throw new Error()
+      if (params.cursor) change('cursor', '')
+      select(key(item))
+      notify(enabled ? '工作已置顶，优先级不变' : '已取消置顶')
+    } catch { notify('未能确认置顶状态，请刷新核实') }
+    finally {
+      await refresh()
+      save(false)
+    }
+  }
   async function complete(item: Item) {
     if (!item.personal || saving) return
     save(true)
@@ -99,10 +122,11 @@ export function Todos({ identity, joined }: Space) {
           select(id + '/personal/1')
           notify('私人待办已保存')
         }} />}
-      <div className="section-head flex-wrap"><ListChecks size={18} /><h2>我的待办</h2>
+      <div className="section-head flex-wrap"><ListChecks size={18} /><h2>我的待办</h2>{toggle}
         <Button className="ml-auto" size="sm" onClick={() => edit({})}>新建待办</Button>
         <Button variant="link" onClick={() => list.refetch()}>刷新待办</Button>
       </div>
+      <div hidden={folded}>
       <div className="my-3 flex flex-wrap gap-2 text-sm">
         {Object.entries(filters).map(([value, text]) =>
           <Button key={value} size="sm" variant={(params.filter ?? 'all') === value ? 'default' : 'ghost'}
@@ -123,17 +147,20 @@ export function Todos({ identity, joined }: Space) {
           <p className="mb-3 text-xs text-muted">{list.data.count} 项 · {list.data.zone}
             {list.data.coverage === 'partial' && ' · 部分来源待核实'}</p>
           <div className="grid gap-4 lg:grid-cols-2">
-            <div>{[false, true].map(vacant => <div key={String(vacant)}>
-              {vacant && rows.some(i => i.unassigned) && <h3 className="mt-3">待分配</h3>}
-              {rows.filter(i => i.unassigned === vacant).map(i =>
+            <div>{['pinned', 'assigned', 'vacant'].map(group => <div key={group}>
+              {group === 'vacant' && rows.some(i => i.unassigned && !pinned.has(key(i))) && <h3 className="mt-3">待分配</h3>}
+              {rows.filter(i => (pinned.has(key(i)) ? 'pinned' : i.unassigned ? 'vacant' : 'assigned') === group).map(i =>
                 <button className="entry w-full flex-wrap rounded-lg px-2 py-3 text-left text-sm hover:bg-accent aria-pressed:bg-tint"
                   key={key(i)} aria-pressed={i === current} onClick={() => { select(key(i)); notify('') }}>
+                  {pinned.has(key(i)) && <Pin size={14} aria-label="已置顶" className="text-link" />}
                   <b className="text-link">{i.priority}</b> {label[i.role]} · {space(i)} · <span className="break-all">{title(i)}</span>
                   <span className="text-muted">{i.closed ? i.status : i.reason}</span>
                 </button>)}
             </div>)}</div>
             <article className="min-w-0 space-y-2 rounded-xl border p-4 text-sm break-all">
               <h3>{!current.personal && !current.gitlab && '交付'}{label[current.role]} · {title(current)}</h3>
+              <Button size="sm" variant="outline" disabled={saving} aria-pressed={pinned.has(key(current))}
+                onClick={() => void togglePin(current)}><Pin size={14} />{pinned.has(key(current)) ? '取消置顶' : '置顶工作'}</Button>
               <p>{current.status} · {current.reason}</p>
               <p>{current.unassigned ? '待分配' : current.account} · {current.due || '无截止时间'}</p>
               {current.at && <p className="text-muted">来源时间 {new Date(current.at).toLocaleString('zh-CN', { timeZone: list.data.zone })}</p>}
@@ -173,6 +200,7 @@ export function Todos({ identity, joined }: Space) {
       <p role="status">{message}</p>
       {params.cursor && <Button variant="link" onClick={() => change('cursor', '')}>首批待办</Button>}
       {list.isSuccess && list.data.nextCursor && <Button variant="link" onClick={() => change('cursor', list.data.nextCursor!)}>更多待办</Button>}
+      </div>
     </section>
   )
 }

@@ -1,6 +1,7 @@
 import { RecentList } from './Recent'
+import { useFold } from './Fold'
 import { FollowButton } from '@/app/Follows'
-import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
+import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2, Star } from 'lucide-react'
 import { AcceptInvitation, CreateProject, Management } from '@/features/settings/Membership'
 import { legacy } from '@/transport/api'
 import { Drafts } from '@/features/draft/Drafts'
@@ -17,22 +18,34 @@ import { Decisions } from '@/features/decisions/Decisions'
 import { type Space, useWorkspace } from './session'
 
 function Projects({ identity, joined, invitations }: Space) {
-  const { go } = useWorkspace()
+  const { go, settings, save } = useWorkspace()
+  const projects = useFold('projects')
+  const invited = useFold('invitations')
+  const favorites = new Set(settings.data?.favorites)
+  const sorted = [...joined].sort((a, b) => Number(favorites.has(b.id)) - Number(favorites.has(a.id)))
   return (
     <div className="mt-6 grid min-w-0 content-start gap-5">
       <section aria-labelledby="joined">
         <div className="section-head">
-          <Boxes size={18} /><h2 id="joined">已加入项目</h2>
+          <Boxes size={18} /><h2 id="joined">已加入项目</h2>{projects.toggle}
           <CreateProject identity={identity} />
         </div>
-        {joined.map(project =>
-          <Button key={project.id} variant="ghost" className="entry" aria-label={project.name}
-            onClick={() => go(project.id)}>
-            <Badge project={project} /> <span>{project.name}</span>
-            <ChevronRight size={16} className="ml-auto text-muted" />
-          </Button>
-        )}
-        {!joined.length && (
+        {!projects.folded && sorted.map(project => {
+          const favorite = favorites.has(project.id)
+          const label = (favorite ? '取消收藏项目 ' : '收藏项目 ') + project.name
+          return <div key={project.id} className="flex items-center gap-1">
+            <Button variant="ghost" className="entry min-w-0 flex-1" aria-label={project.name}
+              onClick={() => go(project.id)}>
+              <Badge project={project} /> <span>{project.name}</span>
+              <ChevronRight size={16} className="ml-auto text-muted" />
+            </Button>
+            <Button variant="ghost" size="icon" aria-label={label} title={label} aria-pressed={favorite}
+              onClick={() => save.mutate({ kind: 'favorite', value: project.id, enabled: !favorite })}>
+              <Star size={17} className={favorite ? 'fill-current text-amber-600 dark:text-amber-400' : 'text-muted'} />
+            </Button>
+          </div>
+        })}
+        {!projects.folded && !joined.length && (
           <div className="empty">
             <p>创建项目或接受邀请，和团队一起核对交付。没有 GitLab 也可以先使用个人资料。</p>
             <Button asChild variant="link" className="mt-2 px-0">
@@ -43,15 +56,15 @@ function Projects({ identity, joined, invitations }: Space) {
       </section>
       <section aria-labelledby="invited">
         <div className="section-head">
-          <Mail size={18} /><h2 id="invited">待接受邀请</h2>
+          <Mail size={18} /><h2 id="invited">待接受邀请</h2>{invited.toggle}
         </div>
-        {invitations.map(project =>
+        {!invited.folded && invitations.map(project =>
           <div className="entry" key={project.id}>
             <Badge project={project} /><span>{project.name}</span>
             <AcceptInvitation identity={identity} project={project} />
           </div>
         )}
-        {!invitations.length && <p className="empty">暂无待接受邀请</p>}
+        {!invited.folded && !invitations.length && <p className="empty">暂无待接受邀请</p>}
       </section>
     </div>
   )
@@ -59,23 +72,24 @@ function Projects({ identity, joined, invitations }: Space) {
 
 function ContinueWork({ identity, joined }: Space) {
   const { go, view } = useWorkspace()
+  const resume = useFold('continue')
   const available = new Map(joined.map(project => [project.id, project.name]))
   return <section className="mt-6" aria-label="继续工作">
-    <h2>继续工作</h2>
-    <RecentList identity={identity} joined={joined} />
-    <div className="mt-3 flex flex-wrap gap-2">
+    <div className="section-head"><h2>继续工作</h2>{resume.toggle}</div>
+    {!resume.folded && <RecentList identity={identity} joined={joined} />}
+    {!resume.folded && <div className="mt-3 flex flex-wrap gap-2">
       <Button variant="outline" onClick={() => document.getElementById('deliveries')?.focus()}>继续核对交付</Button>
       <Button variant="outline" asChild><Link to="?view=library">打开我的资料库</Link></Button>
       <Button variant="outline" asChild><Link to="?view=history">继续历史会话</Link></Button>
       {view.recent.filter(id => available.has(id)).slice(0, 3).map(id =>
         <Button variant="ghost" key={id} onClick={() => go(id)}>返回 {available.get(id)}</Button>)}
-    </div>
+    </div>}
   </section>
 }
 
 export function Overview(space: Space) {
   const { current, identity, joined, invitations } = space
-  const { go } = useWorkspace()
+  const { go, save } = useWorkspace()
   const date = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric', weekday: 'long' })
   return (
     <main>
@@ -86,6 +100,7 @@ export function Overview(space: Space) {
           {current && <div className="ml-auto"><Repositories project={current} identity={identity} /></div>}
           <span className="flex items-center gap-2 text-[13px] text-muted"><CalendarDays size={16} />{date}</span>
         </div>
+        {save.isError && <p role="alert">未能保存偏好，请重试。</p>}
         <div className="landscape grid min-h-40 content-center gap-3 px-6 py-5">
           <Landscape />
           <h2 className="max-w-2/3 text-xl">{current?.name ?? '你好，' + identity.account}</h2>

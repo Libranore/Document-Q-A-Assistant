@@ -46,6 +46,7 @@ function openWorkbench(command: (url: string, options: RequestInit) => Response,
     if (new Headers(options.headers).get('X-Session-Generation') !== 'g1') return new Response(null, { status: 409 })
     if (url === '/api/projects') return Response.json([project])
     if (url === '/api/workbench/recent') return Response.json(options.method === 'POST' ? { key: 'visit' } : [])
+    if (!options.method && url === '/api/workbench/preferences') return Response.json({ theme: '跟随系统' })
     if (!options.method && url === '/api/workbench/follows') return Response.json([])
     if (!options.method && url.startsWith('/api/workbench/notifications?'))
       return Response.json({ items: [], unread: 0, nextCursor: null })

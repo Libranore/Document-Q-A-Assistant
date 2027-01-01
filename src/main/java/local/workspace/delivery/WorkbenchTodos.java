@@ -39,7 +39,7 @@ class WorkbenchTodos {
         String source() { return role.equals("review") || role.equals("follow")?"mr":role; }
         String key() { return task+"/"+role+"/"+cycle; }
     }
-    record Page(String asOf,String zone,String coverage,String factsRevision,int count,List<Item> items,String nextCursor) {}
+    record Page(String asOf,String zone,String coverage,String factsRevision,int count,List<Item> items,List<String> pins,String nextCursor) {}
 
     @PostMapping("/{project}/{task}")
     Map<String,Integer> assign(@PathVariable String project,@PathVariable String task,@RequestBody Plan input,
@@ -94,6 +94,32 @@ class WorkbenchTodos {
         });
     }
 
+    record Pin(String key, Boolean enabled) {}
+    @PostMapping("/pin")
+    Pin pin(@RequestBody Pin input, HttpServletRequest request) {
+        String account = Accounts.current(request);
+        if (input.key == null || input.enabled == null || input.key.length() > 96)
+            throw new ResponseStatusException(BAD_REQUEST);
+        var visible = visibleItems(account, null, "all", Instant.now(), request);
+        if (visible.items.stream().noneMatch(item -> item.key().equals(input.key)))
+            throw new ResponseStatusException(NOT_FOUND);
+        data.db.update(input.enabled
+            ? "insert into workbench_pin(account, item_key) values(?,?) on conflict do nothing"
+            : "delete from workbench_pin where account=? and item_key=?", account, input.key);
+        return input;
+    }
+
+    record Visible(List<Item> items, boolean partial) {}
+    private Visible visibleItems(String account, String project, String source, Instant now, HttpServletRequest request) {
+        boolean personalOnly="personal".equals(project) || source.equals("personal");
+        var items=personalOnly?new ArrayList<Item>():visibleDuties(account,project,now,Projection.TODOS);
+        if(!Accounts.current(request).equals(account)) throw new ResponseStatusException(CONFLICT);
+        boolean partial=!personalOnly && gitlab.append(items,account,project,now,ZONE) || items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
+        if(!QuestionTools.active() && (source.equals("all") || source.equals("personal")))
+            personal.append(items,account,project,now);
+        return new Visible(items, partial);
+    }
+
     enum Filter { all, today, overdue, pending, completed }
     @GetMapping
     Page list(@RequestParam(defaultValue="all") Filter filter,@RequestParam(required=false) String project,
@@ -104,12 +130,9 @@ class WorkbenchTodos {
         if(!Set.of("all","confirm","evidence","issue","mr","personal").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        boolean personalOnly="personal".equals(project) || source.equals("personal");
-        var items=personalOnly?new ArrayList<Item>():visibleDuties(account,project,now,Projection.TODOS);
-        if(!Accounts.current(request).equals(account)) throw new ResponseStatusException(CONFLICT);
-        boolean partial=!personalOnly && gitlab.append(items,account,project,now,ZONE) || items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
-        if(!QuestionTools.active() && (source.equals("all") || source.equals("personal")))
-            personal.append(items,account,project,now);
+        var visible = visibleItems(account, project, source, now, request);
+        var items = visible.items;
+        boolean partial = visible.partial;
         items.removeIf(i->!source.equals("all") && !source.equals(i.source())
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
                 case all -> true;
@@ -122,15 +145,21 @@ class WorkbenchTodos {
             .thenComparing(Item::deadline,Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Item::key));
         String revision=EvidenceSearch.digest(sync.encode(Arrays.asList(account,request.getSession().getAttribute("generation"),
             project,filter,source,priority,items)));
+        // Keep the business revision and tool output independent of presentation preferences.
+        Set<String> pinned = QuestionTools.active() ? Set.of() : new HashSet<>(data.db.queryForList(
+            "select item_key from workbench_pin where account=?", String.class, account));
+        var pins = items.stream().map(Item::key).filter(pinned::contains).toList();
+        if (!pins.isEmpty()) items.sort(Comparator.comparing(item -> !pinned.contains(item.key())));
+        String displayRevision = pins.isEmpty() ? revision : EvidenceSearch.digest(revision + sync.encode(pins));
         int start=0;
         if(cursor!=null) {
             if(!cursor.matches("[1-9][0-9]{0,7}[.][0-9a-f]{64}")) throw new ResponseStatusException(BAD_REQUEST);
             start=Integer.parseInt(cursor.split("[.]")[0]);
-            if(start>=items.size() || !cursor.equals(token(start,revision))) throw new ResponseStatusException(CONFLICT);
+            if(start>=items.size() || !cursor.equals(token(start,displayRevision))) throw new ResponseStatusException(CONFLICT);
         }
         int end=Math.min(items.size(),start+30);
         return new Page(now.toString(),ZONE.getId(),partial?"partial":"complete",revision,items.size(),
-            items.subList(start,end),end<items.size()?token(end,revision):null);
+            items.subList(start,end),pins,end<items.size()?token(end,displayRevision):null);
     }
     // Same membership, lifecycle and evidence rules for the brief and the filtered list.
     enum Projection { TODOS, LOCAL_BRIEF }
