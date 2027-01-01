@@ -1,5 +1,5 @@
 import { useRemoval } from './Privacy'
-import { createContext, useContext, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useSyncExternalStore, createContext, useContext, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { MessagesSquare, PanelRightClose, Expand } from 'lucide-react'
 import { useWorkspace } from '@/app/session'
 import { ProjectHistory } from './Project'
@@ -80,9 +80,15 @@ function resume(identity: Identity, memory: AssistantMemory, joined: Project[], 
 }
 
 // Mounted only inside CheckedShell, after identity and membership have been revalidated.
+function observeVisibility(change: () => void) {
+  document.addEventListener('visibilitychange', change)
+  return () => document.removeEventListener('visibilitychange', change)
+}
+
 export function AssistantProvider({ identity, memory, children, current, joined }: {
   identity: Identity; memory: AssistantMemory; children: ReactNode; current?: Project; joined: Project[]
 }) {
+  const visible = useSyncExternalStore(observeVisibility, () => document.visibilityState !== 'hidden')
   const [session] = useState(() => resume(identity, memory, joined, current))
   const [state, update] = useReducer((s: State, patch: Partial<State>) => ({ ...s, ...patch }), session.state)
   const [revision, remount] = useReducer(n => n + 1, 0)
@@ -193,7 +199,7 @@ export function AssistantProvider({ identity, memory, children, current, joined 
 
   return <Context.Provider value={{ state, update, mount, owner, current, prepare }}>
     {children}
-    {state.started && (owner
+    {visible && state.started && (owner
       ? <ProjectHistory key={revision} identity={identity} project={owner} assistant={{ host, page,
         draft: session.projects.get(owner.id), remember,
         resumeDraft: session.parked.get(owner.id)?.length ? resumeDraft : undefined,

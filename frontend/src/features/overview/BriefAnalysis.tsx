@@ -21,7 +21,7 @@ type Scope = { project?: string; window: string; factsRevision: string; accessRe
 type Topic = 'summary' | 'changes'
 type Job = Scope & { topic: Topic; jobId: string; state: keyof typeof messages; result?: string; analyzedAt?: string }
 
-type Props = { generation: string; scope: Scope }
+type Props = { automatic?: boolean; generation: string; scope: Scope }
 export function BriefAnalysis(props: Props) {
   return <section aria-label="简报解读与追问" className="mt-4 grid gap-2 rounded-xl border px-3 py-2 text-sm">
     <Analysis {...props} topic="summary" />
@@ -29,7 +29,7 @@ export function BriefAnalysis(props: Props) {
   </section>
 }
 
-function Analysis({ generation, scope, topic }: Props & { topic: Topic }) {
+function Analysis({ automatic, generation, scope, topic }: Props & { topic: Topic }) {
   const follow = topic === 'changes'
   const headers = { 'X-Session-Generation': generation, 'Content-Type': 'application/json' }
   async function read(path: string, init: RequestInit): Promise<Job> {
@@ -49,7 +49,7 @@ function Analysis({ generation, scope, topic }: Props & { topic: Topic }) {
   const { mutate } = request
   const started = useRef(false)
   useEffect(() => {
-    if (follow) return
+    if (follow || automatic) return
     let frame = 0
     function visible() {
       cancelAnimationFrame(frame)
@@ -65,7 +65,7 @@ function Analysis({ generation, scope, topic }: Props & { topic: Topic }) {
       cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [mutate, follow])
+  }, [mutate, follow, automatic])
   const id = request.data?.jobId
   const status = useQuery({
     queryKey: [generation, 'brief-job', scope, topic, id], enabled: !!id, gcTime: 0, retry: false,
@@ -86,7 +86,7 @@ function Analysis({ generation, scope, topic }: Props & { topic: Topic }) {
   const job = error || request.isPending ? undefined : status.data ?? request.data
   const waiting = job && ['pending', 'ready', 'waiting', 'running', 'delayed'].includes(job.state)
   const hint = request.isPending ? '正在提交…' : error?.message === '409' ? messages.stale
-    : error ? '解读暂不可用，请稍后重试。' : job ? messages[job.state] : '等待页面可见。'
+    : error ? '解读暂不可用，请稍后重试。' : job ? messages[job.state] : automatic ? '事实已更新，可手动刷新解读。' : '等待页面可见。'
   const coverage = scope.project ? '仅据本项目可见的本地交付与共享版本统计' : '仅据本人的本地职责统计，不联合查询项目'
   return <div>
     <div className="flex flex-wrap items-center gap-2">

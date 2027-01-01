@@ -10,6 +10,7 @@ import { type Space, useWorkspace } from './session'
 import { IdentityDialog, useBindingChanges } from './GitLabIdentity'
 import { FeedbackDiagnosis } from './FeedbackDiagnosis'
 import { UsageDialog } from './UsageDialog'
+import { useUpdates } from './useUpdates'
 import { useInbox } from './Notifications'
 import { JobCenter } from './JobCenter'
 import { GlobalSearch, type SearchReturn } from './GlobalSearch'
@@ -100,6 +101,7 @@ function Workspace(space: Space & { onExit: () => void; search: SearchReturn }) 
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
   const library = useLibraryView()
   const history = useHistoryView()
+  const notice = useUpdates(space.identity.generation, space.current?.id)
   const { bell, banner } = useInbox(space, !history && !library)
   const ThemeIcon = theme === '浅色' ? Sun : theme === '深色' ? Moon : Monitor
   const button = useRef<HTMLButtonElement>(null)
@@ -150,6 +152,7 @@ function Workspace(space: Space & { onExit: () => void; search: SearchReturn }) 
             <LogOut size={18} />
           </Button>
         </header>
+        {notice && <p role="status" className="bg-tint px-4 py-1 text-xs text-link">{notice}</p>}
         {banner}
         {history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
           : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}

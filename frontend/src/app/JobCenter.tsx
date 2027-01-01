@@ -38,7 +38,7 @@ function Jobs({ identity, joined, close }: Props & { close: () => void }) {
   const headers = { 'X-Session-Generation': generation }
   const result = useQuery<Job[]>({
     queryKey: [generation, 'jobs', joined.map(p => p.membershipRevision)],
-    retry: false, gcTime: 0, refetchInterval: 3000, networkMode: 'always',
+    retry: false, gcTime: 0, meta: { live: 'jobs' }, networkMode: 'always',
     queryFn: async ({ signal }) => (await request(center, { signal, headers })).json(),
   })
   const action = useMutation({

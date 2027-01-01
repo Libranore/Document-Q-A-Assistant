@@ -37,8 +37,7 @@ export function useInbox({ identity, joined, current }: Space, overview: boolean
       if (cursor) params.set('cursor', cursor)
       return (await request(path + '?' + params, { headers, signal })).json()
     },
-    retry: false, gcTime: 0, refetchInterval: q => q.state.error ? 15000 : 3500,
-    refetchOnWindowFocus: 'always',
+    retry: false, gcTime: 0, meta: { live: 'notifications', params: { unreadOnly: unread, snoozedOnly: later, cursor } },
   })
   const data = query.isError ? undefined : query.data
   const rows = data?.items ?? []

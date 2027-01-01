@@ -35,7 +35,7 @@ export function Todos({ identity, joined }: Space) {
   const [saving, save] = useState(false)
   const headers = { 'X-Session-Generation': identity.generation }
   const list = useQuery({
-    queryKey: [identity.generation, 'todos', joined.map(p => p.id), params], refetchInterval: 8000,
+    queryKey: [identity.generation, 'todos', joined.map(p => p.id), params], meta: { live: 'todos', params },
     queryFn: async ({ signal }): Promise<Page> => {
       const res = await fetch(endpoint + '?' + new URLSearchParams(params),
         { headers, signal, cache: 'no-store', redirect: 'error' })

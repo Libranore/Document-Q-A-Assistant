@@ -13,7 +13,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
   const path = 'projects/' + scope.project + '/documents/' + doc.id + '/versions'
   const versions = useQuery({
     refetchInterval: 3000,
-    queryKey: [scope.generation, scope.project, 'documents', doc.id, doc.version],
+    queryKey: [scope.generation, scope.project, 'documents', doc.id],
     queryFn: ({ signal }) => scope.api.read<Published[]>(path, signal),
   })
   if (versions.isPending) return <p role="status">核对已发布版本…</p>
@@ -23,7 +23,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
       {versions.data.map(version => (
         <div className="entry flex-wrap last:border-b-0" key={version.number}>
           <span className="grow">V{version.number} · {version.filename}</span>
-          <Reader {...scope} document={doc.id} path={path + '/' + version.number} version={version} />
+          <Reader {...scope} latest={doc.version} document={doc.id} path={path + '/' + version.number} version={version} />
         </div>
       ))}
     </div>
