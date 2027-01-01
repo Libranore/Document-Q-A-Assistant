@@ -96,6 +96,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
   const [period, setPeriod] = useState('today')
   const [section, setSection] = useState<Section>()
   const [cursor, setCursor] = useState<string>()
+  const [automatic, setAutomatic] = useState(false)
   const [refresh, reload] = useState(0)
   const restore = useRef<{ key: Section; top: number } | null>(null)
   const panel = useRef<HTMLElement>(null)
@@ -112,13 +113,14 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
   }
   const access = useQuery({
     queryKey: [...scope, 'brief-access'],
-    refetchInterval: 2000, refetchOnWindowFocus: 'always', retry: false, gcTime: 0,
+    meta: { live: 'activity', params: { window: period, project } }, retry: false, gcTime: 0,
     queryFn: async ({ signal }) => {
       const result = await read(new URLSearchParams({ access: 'brief', window: period, ...(project ? { project } : {}) }), signal)
       if (!result.accessRevision) throw new Error()
       return result
     },
   })
+  useEffect(() => { if (access.isRefetchError) setAutomatic(true) }, [access.isRefetchError])
   const { refetch: checkAccess } = access
   useEffect(() => {
     const check = () => { void checkAccess() }
@@ -152,12 +154,13 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
     // On a visibility change keep old content hidden until the viewer refreshes.
     // Automatic updates may only replace facts inside the same authorized scope.
     if (summary.data.accessRevision !== access.data.accessRevision) return
+    setAutomatic(true)
     setBriefCursor(undefined)
     reload(n => n + 1)
   }, [permitted, summary.isSuccess, summary.data, access.data, access.isError, section])
   const data = permitted && summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items))
     ? summary.data : undefined
-  const receipt = !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
+  const receipt = !automatic && !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
   const acknowledged = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!receipt || !panel.current || acknowledged.current === receipt.token) return
@@ -196,14 +199,14 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       restore.current = null
     }
   }, [section, cursor])
-  const refreshPage = () => { setFailed(false); setBriefCursor(undefined); setCursor(undefined); setSection(undefined); reload(n => n + 1) }
+  const refreshPage = () => { setAutomatic(false); setFailed(false); setBriefCursor(undefined); setCursor(undefined); setSection(undefined); reload(n => n + 1) }
   const metrics = (Object.keys(labels) as Section[]).filter(k => project || k !== 'documents')
   return <section ref={panel} aria-label="工作动态" className="mt-5">
     <div className="flex flex-wrap items-center gap-2">
       <Activity size={18} /><h2 className="mr-auto">{project ? '项目动态' : '个人简报'}</h2>
       {!section && [['today', '今天'], ['week', '近七天']].map(([value, text]) =>
         <Button key={value} size="sm" variant={period === value ? 'default' : 'ghost'}
-          aria-pressed={period === value} onClick={() => { setBriefCursor(undefined); setPeriod(value); setFailed(false) }}>{text}</Button>)}
+          aria-pressed={period === value} onClick={() => { setBriefCursor(undefined); setAutomatic(false); setPeriod(value); setFailed(false) }}>{text}</Button>)}
       <Button size="sm" variant="outline" onClick={refreshPage}><RefreshCw size={14} />刷新动态</Button>
     </div>
     {!data ? summary.isPending || access.isPending ? <p role="status">正在读取动态…</p> :
@@ -231,7 +234,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
           }}>{labels[key]} <b className="text-xl text-link">{data.counts[key]}</b></button>)}
       </div>
       {data.accessRevision && data.factsRevision &&
-        <BriefAnalysis key={[generation, period, data.accessRevision, data.factsRevision].join('/')} generation={generation}
+        <BriefAnalysis automatic={automatic} key={[generation, period, data.accessRevision, data.factsRevision].join('/')} generation={generation}
           scope={{ project, window: period, accessRevision: data.accessRevision, factsRevision: data.factsRevision }} />}
       {!project && <PersonalBrief data={data} more={() => setBriefCursor(data.nextCursor)} />}
       {project && <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读和本人未结的交付，证据风险请按权限打开摘要核实。</p>}

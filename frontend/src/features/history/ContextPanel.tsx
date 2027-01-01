@@ -27,6 +27,7 @@ export type ProjectAssistant = {
   page?: PageObject
   host: HTMLElement | null
   draft?: ProjectDraft
+  resumeDraft?: () => void
   save: (draft: ProjectDraft) => void
   remember: (id?: string) => void
 }
