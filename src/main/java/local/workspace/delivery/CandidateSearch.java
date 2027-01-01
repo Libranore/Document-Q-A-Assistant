@@ -57,6 +57,8 @@ class CandidateSearch {
             .filter(d->!scope.filters.strict() || scope.filters.selected(d.ref())).toList();
         boolean shared=authorized.stream().anyMatch(d->d.ref().kind()==SourceKind.SHARED);
         var membership=projects.require(scope.project,scope.member);
+        // Pin the keyword index and semantic space together, even across a concurrent cutover.
+        String slot=shared && (keywords.enabled() || semantic.enabled())?IndexRollout.active(data):"v1";
         var routes=new LinkedHashMap<String,List<Hit>>();
         var coverage=fusion.coverage();
         boolean cached=false;
@@ -64,7 +66,7 @@ class CandidateSearch {
             routes.put("baseline",search.rank(question,plan,authorized,scope.filters));
         } else if(fusion.keyword) {
             if(shared && keywords.enabled()) {
-                var candidates=keywords.candidates(question,authorized,scope);
+                var candidates=keywords.candidates(slot,question,authorized,scope);
                 if(!candidates.notice().isBlank()) coverage.put("keyword",candidates.notice());
                 QuestionTools.checkDeadline();
                 routes.put("keyword",KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,
@@ -77,7 +79,7 @@ class CandidateSearch {
         }
         if(fusion.semantic && shared && semantic.enabled() && !QuickLookup.quick(question)) {
             QuestionTools.checkDeadline();
-            var result=semantic.locate(question,plan,authorized,scope);
+            var result=semantic.locate(slot,question,plan,authorized,scope);
             routes.put("semantic",result.hits());
             if(!result.notice().isBlank()) coverage.put("semantic",result.notice());
         }

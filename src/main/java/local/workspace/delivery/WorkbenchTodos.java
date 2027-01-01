@@ -15,10 +15,17 @@ class WorkbenchTodos {
     private final DeliveryDatabase data;
     private final PrivateProjects projects;
     private final RepositorySync sync;
-    private static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
+    static final ZoneId ZONE=ZoneId.of("Asia/Shanghai");
 
     private final BriefCache briefs;
-    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs) {
+    private final GitLabTodos gitlab;
+    private final PersonalTodos personal;
+    private final NotificationEvents notices;
+    WorkbenchTodos(DeliveryDatabase data,PrivateProjects projects,RepositorySync sync,BriefCache briefs,
+                   GitLabTodos gitlab,PersonalTodos personal,NotificationEvents notices) {
+        this.personal=personal;
+        this.notices=notices;
+        this.gitlab=gitlab;
         this.briefs=briefs;
         this.data=data;
         this.projects=projects;
@@ -28,7 +35,8 @@ class WorkbenchTodos {
     record Plan(String assignee,String due,Integer version,Integer term) {}
     record Item(String project,String task,String account,String role,String due,String priority,
                 String reason,boolean today,boolean overdue,boolean pending,boolean closed,boolean unassigned,
-                String status,int cycle,String at,Plan plan,Instant deadline) {
+                String status,int cycle,String at,Plan plan,Instant deadline,GitLabTodos.Link gitlab,PersonalTodos.Detail personal) {
+        String source() { return role.equals("review") || role.equals("follow")?"mr":role; }
         String key() { return task+"/"+role+"/"+cycle; }
     }
     record Page(String asOf,String zone,String coverage,String factsRevision,int count,List<Item> items,String nextCursor) {}
@@ -73,10 +81,14 @@ class WorkbenchTodos {
                 """,tester,due,task,task);
             boolean assigned=!Objects.equals(tester,before.assignee);
             // Match the overview cutoff precision. A rounded timestamp can land in the next microsecond.
-            if(tester!=null && (assigned || !Objects.equals(due,before.due))) db.update("""
-                insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
-                """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),
-                    assigned?"指派补证":"调整补证期限");
+            if(tester!=null && (assigned || !Objects.equals(due,before.due))) {
+                db.update("""
+                    insert into workbench_duty_event(task,plan_version,assignee,occurred,action) values(?,?,?,?,?)
+                    """,task,input.version+1,tester,java.sql.Timestamp.from(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)),
+                        assigned?"指派补证":"调整补证期限");
+                notices.assigned(project,task,tester,input.version+1,assigned);
+            }
+            if(!Objects.equals(due,before.due)) notices.deadline(project,task);
             briefs.changed(project);
             return Map.of("version",input.version+1);
         });
@@ -88,14 +100,17 @@ class WorkbenchTodos {
               @RequestParam(defaultValue="all") String source,@RequestParam(defaultValue="all") String priority,
               @RequestParam(required=false) String cursor,HttpServletRequest request) {
         String account=Accounts.current(request);
-        if(project!=null) projects.require(project,account);
-        if(!Set.of("all","confirm","evidence").contains(source) || !priority.matches("all|P[0-3]"))
+        if(project!=null && !project.equals("personal")) projects.require(project,account);
+        if(!Set.of("all","confirm","evidence","issue","mr","personal").contains(source) || !priority.matches("all|P[0-3]"))
             throw new ResponseStatusException(BAD_REQUEST);
         var now=Instant.now();
-        var items=visibleDuties(account,project,now,Projection.TODOS);
+        boolean personalOnly="personal".equals(project) || source.equals("personal");
+        var items=personalOnly?new ArrayList<Item>():visibleDuties(account,project,now,Projection.TODOS);
         if(!Accounts.current(request).equals(account)) throw new ResponseStatusException(CONFLICT);
-        boolean partial=items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
-        items.removeIf(i->!source.equals("all") && !source.equals(i.role)
+        boolean partial=!personalOnly && gitlab.append(items,account,project,now,ZONE) || items.stream().anyMatch(i->!i.closed && (i.cycle==0 || i.role.equals("evidence")));
+        if(!QuestionTools.active() && (source.equals("all") || source.equals("personal")))
+            personal.append(items,account,project,now);
+        items.removeIf(i->!source.equals("all") && !source.equals(i.source())
             || !priority.equals("all") && !priority.equals(i.priority) || !switch(filter) {
                 case all -> true;
                 case today -> i.today;
@@ -188,6 +203,6 @@ class WorkbenchTodos {
                       boolean vacant,String status,int cycle,String at,Plan plan,Instant now) {
         var rank=TodoPriority.rank(due,vacant?"duty":action,closed,now,ZONE);
         return new Item(project,task,account,role,due,rank.level(),rank.reason(),rank.today(),rank.overdue(),
-            !closed && !vacant && action.equals("confirm"),closed,vacant,status,cycle,at,plan,rank.deadline());
+            !closed && !vacant && action.equals("confirm"),closed,vacant,status,cycle,at,plan,rank.deadline(),null,null);
     }
 }

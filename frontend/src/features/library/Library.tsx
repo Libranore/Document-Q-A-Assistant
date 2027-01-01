@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { BookOpen, RefreshCw } from 'lucide-react'
+import { BatchHistory, type Batch } from '@/app/BatchProgress'
 import { type Space } from '@/app/session'
 import { legacy } from '@/transport/api'
 import { Button } from '@/ui/button'
@@ -26,8 +27,28 @@ function Personal({ scope, joined, notify }: PersonalProps) {
     refetchInterval: query => query.state.data?.some(m => m.versions.some(v =>
       v.status === 'RECEIVED' || v.status === 'PROCESSING')) ? 1500 : false,
   })
+  const path = 'workbench/jobs/documents'
+  const batches = useQuery({
+    queryKey: [generation, 'me', 'document-batches'],
+    queryFn: ({ signal }) => api.read<Batch[]>(path, signal),
+    retry: false, gcTime: 0, networkMode: 'always', refetchInterval: 3000,
+  })
+  const [selection, select] = useState<{ manual: string; version: number }[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  async function submit() {
+    if (busy || !selection.length) return
+    setBusy(true)
+    setError('')
+    try {
+      await api.write(path, selection)
+      select([])
+      await batches.refetch()
+    } catch (cause) {
+      setError(message(cause))
+      await manuals.refetch()
+    } finally { setBusy(false) }
+  }
   async function change(path: string) {
     if (busy) return
     setBusy(true)
@@ -48,15 +69,30 @@ function Personal({ scope, joined, notify }: PersonalProps) {
         <UploadAction scope={scope} notify={notify} />
       </div>
       {error && <p role="alert">{error}</p>}
+      {!!manuals.data.length && <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Button variant="outline" disabled={!selection.length || busy || batches.data?.some(b => ['queued', 'running'].includes(b.state))}
+          onClick={submit}>批量处理{selection.length ? '（' + selection.length + '）' : ''}</Button>
+        <span className="text-sm text-muted">按选中的上传版本重建段落索引，每批最多 50 份。</span>
+        {!!selection.length && <Button variant="ghost" disabled={busy} onClick={() => select([])}>清空选择</Button>}
+      </div>}
+      {batches.isError ? <p className="text-sm text-muted">暂时无法核对批次进度，请稍后刷新。</p>
+        : <BatchHistory generation={generation} jobs={batches.data} />}
       {!manuals.data.length && <p className="empty">暂无个人手册</p>}
       {manuals.data.map(manual => {
         const latest = manual.versions[0]
+        const checked = selection.some(item => item.manual === manual.id && item.version === latest.number)
         return (
           <section className="border-b py-4" key={manual.id}>
             <div className="flex flex-wrap items-center gap-3">
+              <input type="checkbox" className="mt-0 size-4 p-0" aria-label={'选择 ' + latest.filename + ' V' + latest.number}
+                checked={checked} disabled={busy || ['RECEIVED', 'PROCESSING'].includes(latest.status) || (!checked && selection.length >= 50)}
+                onChange={e => {
+                  const others = selection.filter(item => item.manual !== manual.id)
+                  select(e.target.checked ? [...others, { manual: manual.id, version: latest.number }] : others)
+                }} />
               <div className="min-w-0 grow">
                 <h3 className="font-medium">{manual.filename}</h3>
-                <p className="mt-1 text-sm text-muted">V{latest.number} · {labels[latest.status]}</p>
+                <p className="mt-1 text-sm text-muted">V{latest.number} · {latest.filename !== manual.filename && latest.filename + ' · '}{labels[latest.status]}</p>
               </div>
               {manual.latestAvailableVersion &&
                 <span className="rounded-md bg-tint px-2 py-1 text-sm text-link">默认提问 V{manual.latestAvailableVersion.number}</span>}
@@ -88,7 +124,7 @@ function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps
               {version.status === 'FAILED' &&
                 <Button size="sm" disabled={busy} onClick={() => change(path + '/retry')}>重试 V{version.number}</Button>}
               {version.status === 'READY' && <>
-                <Reader {...scope} manual={manual.latestAvailableVersion?.number === version.number ? manual.id : undefined} path={path + '/source'} version={version} />
+                <Reader {...scope} latest={manual.latestAvailableVersion?.number} manual={manual.latestAvailableVersion?.number === version.number ? manual.id : undefined} path={path + '/source'} version={version} />
                 {joined.length > 0 && <ShareAction manual={manual.id} scope={scope} notify={notify} version={version} joined={joined} />}
                 {!version.archived && manual.manageableVersions.includes(version.number) &&
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => change(path + '/archive')}>归档 V{version.number}</Button>}

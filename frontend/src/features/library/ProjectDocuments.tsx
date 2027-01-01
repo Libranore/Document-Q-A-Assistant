@@ -1,3 +1,4 @@
+import { FollowButton } from '@/app/Follows'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FolderOpen } from 'lucide-react'
@@ -12,7 +13,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
   const path = 'projects/' + scope.project + '/documents/' + doc.id + '/versions'
   const versions = useQuery({
     refetchInterval: 3000,
-    queryKey: [scope.generation, scope.project, 'documents', doc.id, doc.version],
+    queryKey: [scope.generation, scope.project, 'documents', doc.id],
     queryFn: ({ signal }) => scope.api.read<Published[]>(path, signal),
   })
   if (versions.isPending) return <p role="status">核对已发布版本…</p>
@@ -22,7 +23,7 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
       {versions.data.map(version => (
         <div className="entry flex-wrap last:border-b-0" key={version.number}>
           <span className="grow">V{version.number} · {version.filename}</span>
-          <Reader {...scope} document={doc.id} path={path + '/' + version.number} version={version} />
+          <Reader {...scope} latest={doc.version} document={doc.id} path={path + '/' + version.number} version={version} />
         </div>
       ))}
     </div>
@@ -56,6 +57,7 @@ function DocumentRow({ scope, doc, folders, notify }: Props & { doc: Document; f
         <FolderOptions folders={folders} />
       </select>
       {!doc.sharedPersonal && !doc.knowledge && <UploadAction scope={scope} notify={notify} id={doc.id} title={doc.filename} />}
+      {scope.project && <FollowButton generation={scope.generation} project={scope.project} kind="document" id={doc.id} />}
       <Button size="sm" variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>版本记录</Button>
       {error && <p role="alert" className="basis-full text-destructive">{error}</p>}
       {expanded && <History scope={scope} doc={doc} />}
