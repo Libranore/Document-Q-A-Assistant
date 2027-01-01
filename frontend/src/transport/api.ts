@@ -34,7 +34,7 @@ export async function login(form: FormData) {
   })
 }
 
-export type Project = { id: string; name: string; creator: string; accepted: boolean }
+export type Project = { id: string; name: string; creator: string; accepted: boolean; membershipRevision: string }
 
 export async function projects(generation: string, signal: AbortSignal): Promise<Project[]> {
   const response = await request('/api/projects', { signal, headers: { 'X-Session-Generation': generation } })

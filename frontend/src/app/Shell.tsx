@@ -8,6 +8,8 @@ import { Badge, Mark } from '@/ui/Brand'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { type Space, useWorkspace } from './session'
 import { Overview } from './Overview'
+import { Link } from 'react-router'
+import { Library, useLibraryView } from '@/features/library/Library'
 
 function Switcher({ current, joined }: Space) {
   const { go } = useWorkspace()
@@ -38,7 +40,8 @@ function Switcher({ current, joined }: Space) {
 
 function Navigation(space: Space & { toggle?: ReactNode }) {
   const { current, joined, identity } = space
-  const { view, go } = useWorkspace()
+  const { view, go, dispatch } = useWorkspace()
+  const library = useLibraryView()
   const recent = view.recent.map(id => joined.find(p => p.id === id)).filter(p => !!p)
   return (
     <>
@@ -47,13 +50,14 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
       </div>
       <Switcher {...space} />
       <nav className="grow">
-        <Button variant="ghost" className="nav-item" aria-current="page" onClick={() => go(current?.id)}>
+        <Button variant="ghost" className="nav-item" aria-current={library ? undefined : 'page'} onClick={() => go(current?.id)}>
           <LayoutDashboard size={18} />{current ? '项目概览' : '工作概览'}
         </Button>
         <Button asChild variant="ghost" className="nav-item">
-          {current
-            ? <a href={legacy('/projects.html?project=' + encodeURIComponent(current.id))}><Files size={18} />项目资料与交付</a>
-            : <a href={legacy('/')}><Files size={18} />个人资料</a>}
+          <Link to="?view=library" aria-current={library ? 'page' : undefined}
+            onClick={() => dispatch({ type: 'mobile', open: false })}>
+            <Files size={18} />{current ? '项目资料' : '个人资料'}
+          </Link>
         </Button>
         <Button asChild variant="ghost" className="nav-item">
           <a href={legacy('/projects.html')}><Boxes size={18} />我的项目</a>
@@ -76,8 +80,9 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
   )
 }
 
-function Workspace(space: Space & { onExit: () => void }) {
+function Workspace(space: Space & { onExit: () => void; projectsUnavailable: boolean }) {
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
+  const library = useLibraryView()
   const ThemeIcon = theme === '浅色' ? Sun : theme === '深色' ? Moon : Monitor
   const button = useRef<HTMLButtonElement>(null)
   const restore = useRef(false)
@@ -115,7 +120,7 @@ function Workspace(space: Space & { onExit: () => void }) {
           ) : view.collapsed && toggle}
           <span className="truncate text-muted">{current?.name ?? '个人空间'}</span>
           <ChevronRight size={14} className="text-muted" />
-          <span className="shrink-0">{current ? '项目概览' : '工作概览'}</span>
+          <span className="shrink-0">{library ? (current ? '项目资料' : '个人资料') : (current ? '项目概览' : '工作概览')}</span>
           <Button className="ml-auto" variant="ghost" size="icon" title={'切换主题 · ' + theme}
             aria-label="切换主题" aria-description={theme} onClick={cycleTheme}>
             <ThemeIcon size={18} />
@@ -124,7 +129,7 @@ function Workspace(space: Space & { onExit: () => void }) {
             <LogOut size={18} />
           </Button>
         </header>
-        <Overview {...space} />
+        {library ? <Library key={JSON.stringify([current?.id, joined.map(p => [p.id, p.membershipRevision]).sort()])} {...space} /> : <Overview {...space} />}
       </div>
     </div>
   )
@@ -137,16 +142,30 @@ export function Shell({ identity, onExit, onChange }: {
   const location = useLocation()
   const id = useMatch('/p/:id')?.params.id
   const firstVisit = useRef(true)
+  const library = useLibraryView()
   const result = useQuery({
+    // Personal sharing dialogs also depend on project membership.
+    ...(library ? { refetchInterval: 2000, refetchIntervalInBackground: true } : {}),
     queryKey: [identity.generation, id ?? 'me', 'projects', location.key],
     queryFn: async ({ signal }) => {
+      const check = library ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : signal
       if (!firstVisit.current) {
-        const latest = await checkIdentity(signal)
+        const latest = await checkIdentity(check)
         if (latest?.generation !== identity.generation || latest.account !== identity.account)
           throw new RequestError(409)
       }
       firstVisit.current = false
-      return projects(identity.generation, signal)
+      try {
+        return await projects(identity.generation, check)
+      } catch (error) {
+        // A project outage must not grant access to cached projects or block personal manuals.
+        if (!library || id || signal.aborted ||
+            (error instanceof RequestError && [401, 409].includes(error.status))) throw error
+        const current = await checkIdentity(AbortSignal.any([signal, AbortSignal.timeout(4000)]))
+        if (current?.generation !== identity.generation || current.account !== identity.account)
+          throw new RequestError(409)
+        return null
+      }
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])
@@ -158,5 +177,6 @@ export function Shell({ identity, onExit, onChange }: {
   if (id && !current) return (
     <div role="alert">无法访问该项目。<Button onClick={() => go()}>返回个人空间</Button></div>
   )
-  return <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+  return <Workspace onExit={onExit} identity={identity} joined={joined} current={current} projectsUnavailable={result.data === null}
+    invitations={result.data?.filter(p => !p.accepted) ?? []} />
 }

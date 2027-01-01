@@ -133,7 +133,13 @@ test('同一审批时间线通过 API 和网页回读，撤回、再批准和只
   await expect(page.getByText(/team\/pay · 已连接/)).toBeVisible();
   await page.getByLabel('你的问题').fill('支付失败后重试几次？');
   await page.getByLabel('查询日期').fill('2026-04-08');
-  await page.getByRole('button',{name:'发送问题'}).click();
+  // 后台查证可能经历多次进度刷新，等当前会话完成后再检查页面渲染。
+  const completed=page.waitForResponse(async response=>{
+    const id=new URL(page.url()).searchParams.get('conversation');
+    return id && new URL(response.url()).pathname===root+'/conversations/'+id &&
+      response.ok() && (await response.json()).run?.status==='complete';
+  },{timeout:35000});
+  await Promise.all([completed,page.getByRole('button',{name:'发送问题'}).click()]);
   await expect(page.getByRole('article')).toContainText('5 次。 — 整体批准已撤回');
   await page.getByRole('link',{name:/bbbbbbbb 原文及批准记录/}).click();
   await expect(page.getByRole('blockquote')).toContainText('5 次');
