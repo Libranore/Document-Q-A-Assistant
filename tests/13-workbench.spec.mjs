@@ -53,7 +53,7 @@ test('离任保留历史，过期转交拒绝，取消只审计一次',async({pa
   expect(closed.history.at(-1).reason).toBe('本轮暂停');
 });
 
-test('旧页双标签与工作台转交交错，旧任期不能再次转交或取消',async({page,request,playwright,baseURL})=>{
+test('旧页双标签与工作台转交交错，旧任期不能再次转交或取消',async({page,request,playwright,baseURL},info)=>{
   test.setTimeout(90000);
   const api=page.request;
   const {owner,id,root,task,url}=await fixture(api);
@@ -80,6 +80,7 @@ test('旧页双标签与工作台转交交错，旧任期不能再次转交或�
   expect(await act(page,'transfer','转交任务')).toBe(200);
   expect(await act(tab,'transfer','转交任务')).toBe(409);
   await expect(tab.locator('#error')).toContainText('已更新');
+  await tab.screenshot({path:info.outputPath('stale-transfer.png'),fullPage:true});
   const current=async()=> (await (await api.get(url)).json());
   expect((await current()).history.map(e=>e.action)).toEqual(['创建','转交']);
   await open(tab,next.account);

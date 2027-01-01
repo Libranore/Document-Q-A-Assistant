@@ -90,7 +90,7 @@ test('严格选材定位旧版段落和偏移，撤销时收回已打开的原�
   await expect(page.locator('body')).not.toContainText('支付失败后重试 3 次。', { timeout: 14000 })
 })
 
-test('新增失败证据使当前摘要与正文同时标明冲突，原报告保留历史结论', async ({ page }) => {
+test('新增失败证据使当前摘要与正文同时标明冲突，原报告保留历史结论', async ({ page }, info) => {
   const api = page.request
   const root = await project(api)
   const repo = 'delivery/answers-' + randomUUID()
@@ -112,6 +112,7 @@ test('新增失败证据使当前摘要与正文同时标明冲突，原报告�
   await expect(result).not.toContainText('测试通过')
   await result.getByText(/展开交付证据/).click()
   await expect(result.getByRole('table')).toContainText('结果矛盾')
+  await result.screenshot({ path: info.outputPath('release-conflict.png') })
   const old = await post(api, root + '/questions/tools/delivery', { task: task.id, revision: snapshot.revision })
   expect(old.items[0].test).toBe('通过')
 })
