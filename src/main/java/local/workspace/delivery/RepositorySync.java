@@ -174,10 +174,15 @@ class RepositorySync {
             UUID.randomUUID().toString(),id,account);
     }
     void unavailable(String id,String account,Access access) {
+        unavailable(id,account,access.id(),access.generation,access.primary);
+    }
+    // Retire the observed generation so an older in-flight sync cannot undo a denial.
+    void unavailable(String id,String account,long repository,String generation,boolean primary) {
         data.tx.executeWithoutResult(tx->{
             if(data.db.update("""
-                update delivery_repository_sync set healthy=false where project=? and account=? and instance=? and repository_id=? and generation=?
-                """,id,account,git.host,access.id(),access.generation)==1 && access.primary)
+                update delivery_repository_sync set healthy=false,generation=?
+                where project=? and account=? and instance=? and repository_id=? and generation=?
+                """,UUID.randomUUID().toString(),id,account,git.host,repository,generation)==1 && primary)
                 data.db.update("update delivery_connection set healthy=false where project=? and account=?",id,account);
         });
     }
