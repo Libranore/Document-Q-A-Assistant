@@ -1,3 +1,4 @@
+import { Resume } from './Resume'
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useMatch } from 'react-router'
@@ -154,8 +155,8 @@ function Workspace(space: Space & { onExit: () => void; search: SearchReturn }) 
         </header>
         {notice && <p role="status" className="bg-tint px-4 py-1 text-xs text-link">{notice}</p>}
         {banner}
-        {history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
-          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}
+        <Resume {...space}>{history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
+          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}</Resume>
       </div>
     </div></AssistantFrame>
   )

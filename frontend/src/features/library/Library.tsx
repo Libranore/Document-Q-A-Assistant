@@ -1,3 +1,4 @@
+import { useResume } from '@/app/Recent'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
@@ -109,7 +110,8 @@ function Personal({ scope, joined, notify }: PersonalProps) {
 function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps & {
   manual: Manual; busy: boolean; change: (path: string) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const resume = useResume()
+  const [expanded, setExpanded] = useState(resume?.id === manual.id)
   return (
     <>
       <Button size="sm" variant="outline" aria-expanded={expanded}
@@ -124,7 +126,7 @@ function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps
               {version.status === 'FAILED' &&
                 <Button size="sm" disabled={busy} onClick={() => change(path + '/retry')}>重试 V{version.number}</Button>}
               {version.status === 'READY' && <>
-                <Reader {...scope} latest={manual.latestAvailableVersion?.number} manual={manual.latestAvailableVersion?.number === version.number ? manual.id : undefined} path={path + '/source'} version={version} />
+                <Reader {...scope} latest={manual.latestAvailableVersion?.number} manualId={manual.id} manual={manual.latestAvailableVersion?.number === version.number ? manual.id : undefined} path={path + '/source'} version={version} />
                 {joined.length > 0 && <ShareAction manual={manual.id} scope={scope} notify={notify} version={version} joined={joined} />}
                 {!version.archived && manual.manageableVersions.includes(version.number) &&
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => change(path + '/archive')}>归档 V{version.number}</Button>}

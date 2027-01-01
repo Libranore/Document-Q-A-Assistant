@@ -1,3 +1,4 @@
+import { RecentList } from './Recent'
 import { FollowButton } from '@/app/Follows'
 import { ArrowUpRight, Boxes, CalendarDays, ChevronRight, Mail, Settings2 } from 'lucide-react'
 import { AcceptInvitation, CreateProject, Management } from '@/features/settings/Membership'
@@ -56,11 +57,12 @@ function Projects({ identity, joined, invitations }: Space) {
   )
 }
 
-function ContinueWork({ joined }: Space) {
+function ContinueWork({ identity, joined }: Space) {
   const { go, view } = useWorkspace()
   const available = new Map(joined.map(project => [project.id, project.name]))
   return <section className="mt-6" aria-label="继续工作">
     <h2>继续工作</h2>
+    <RecentList identity={identity} joined={joined} />
     <div className="mt-3 flex flex-wrap gap-2">
       <Button variant="outline" onClick={() => document.getElementById('deliveries')?.focus()}>继续核对交付</Button>
       <Button variant="outline" asChild><Link to="?view=library">打开我的资料库</Link></Button>

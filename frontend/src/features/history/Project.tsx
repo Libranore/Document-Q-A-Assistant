@@ -1,3 +1,4 @@
+import { Remember, useResume } from '@/app/Recent'
 import { Answer, AnswerReport, type Citation, type Report, type Source as ReportSource } from './Answer'
 import { DetailSelect, detailLabel, type Detail } from './Detail'
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
@@ -113,6 +114,8 @@ function Workspace(props: Props) {
   const [choices, setChoices] = useState<number[]>([])
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
+  const visit = useResume()
+  const [favorites, filterFavorites] = useState(!assistant && !!visit?.filtered)
   const [queued, queue] = useState<ProjectQueue | undefined>(assistant?.draft?.queued)
   const [connection, setConnection] = useState<'live' | 'polling' | 'lost'>('live')
   const [subscription, restart] = useState(0)
@@ -378,10 +381,12 @@ function Workspace(props: Props) {
         {history.isPending ? <p role="status">正在读取…</p>
           : history.isError ? <p role="alert">暂时无法读取历史。</p>
           : !entries.length && <p className="text-muted">暂无历史问题。</p>}
-        {!history.isError && <Organization identity={identity} project={project.id} entries={entries}
+        {!history.isError && <Organization favorites={favorites} filterFavorites={filterFavorites} identity={identity} project={project.id} entries={entries}
           selected={selected} disabled={sending || !!queued} open={open} />}
       </section>}
       <div className="min-w-0 space-y-4">
+        {current && current.question !== '所选资料不可读' && <Remember generation={identity.generation}
+          kind="conversation" project={project.id} id={current.id} filtered={favorites} />}
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
         {chat.isError && <p role="alert">暂时无法读取该会话，请核对所选资料、版本及权限。
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}

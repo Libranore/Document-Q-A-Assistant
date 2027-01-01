@@ -1,3 +1,4 @@
+import { useResume } from '@/app/Recent'
 import { useSearchParams } from 'react-router'
 import type { Space } from '@/app/session'
 import { PersonalHistory } from './Personal'
@@ -8,7 +9,9 @@ export function useHistoryView() {
 }
 
 export function History({ identity, current }: Space) {
-  const turn = useSearchParams()[0].get('turn') ?? ''
+  const resume = useResume()
+  const [params] = useSearchParams()
+  const turn = resume?.id ?? params.get('turn') ?? ''
   const initial = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(turn) ? turn : undefined
   return (
     <main>

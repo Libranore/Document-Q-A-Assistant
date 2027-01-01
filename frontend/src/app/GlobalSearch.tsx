@@ -1,3 +1,4 @@
+import { RecentList, Remember } from './Recent'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useNavigationType } from 'react-router'
 import { ArrowLeft, ArrowUpRight, Search } from 'lucide-react'
@@ -303,6 +304,8 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
       }}><ArrowLeft size={15} />返回搜索结果</Button>}
       {query.trim() && !error && !(selected ? detail : results) && <p role="status" className="mt-3">正在核对可见范围…</p>}
       {item && detail && <article className="mt-3 break-words">
+        {item.group === '文档与需求' && <Remember generation={generation} kind="document" project={item.project}
+          id={item.id} version={Number(item.version.slice(1))} />}
         <h2 className="font-semibold">{item.title}</h2>
         <p className={label}>{item.space} · {item.version}</p>
         {selectable(item) && !picks.length && <Button className="my-2" size="sm" onClick={() => prepare(false, item)}>询问 AI</Button>}
@@ -315,7 +318,7 @@ export function GlobalSearch({ identity, joined, search }: Space & { search: Sea
       {!selected && <div ref={list} className="text-sm">
         {!query.trim() && <>
           <h3 className={label}>最近访问</h3>
-          {!recent.length && <p className="px-3 py-2 text-muted">本次登录还没有访问过项目。</p>}
+          <RecentList identity={identity} joined={joined} visit={visit} />
           {recent.map(p => <button key={p.id} className={row} onClick={() => visit('/p/' + p.id)}>{p.name}</button>)}
         </>}
         {results && <>

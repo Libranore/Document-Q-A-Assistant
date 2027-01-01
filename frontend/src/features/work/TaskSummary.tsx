@@ -1,3 +1,4 @@
+import { Remember } from '@/app/Recent'
 import { FollowButton } from '@/app/Follows'
 import { Report } from './Report'
 import { useEffect, useRef, useState } from 'react'
@@ -89,6 +90,7 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
   const { evidence } = result.data.sections
   return (
     <>
+      <Remember generation={generation} kind="task" project={task.projectId} id={task.taskId} />
       <p className="mt-3 font-medium">{projectName} · 交付任务 {task.taskId.slice(0, 8)}</p>
       <p className="mt-1 text-sm text-muted">截至 {time(result.data.asOf)} · 仅预览，不记录正式阅读</p>
       <div className="my-5 rounded-xl bg-sidebar p-4">

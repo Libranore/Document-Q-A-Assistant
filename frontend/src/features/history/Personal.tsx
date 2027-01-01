@@ -1,3 +1,4 @@
+import { Remember, useResume } from '@/app/Recent'
 import { DetailSelect, detailLabel } from './Detail'
 import { Feedback } from './Feedback'
 import { Organization } from './Organization'
@@ -128,6 +129,8 @@ export function PersonalHistory({ identity, assistant, initial }: { identity: Id
   const controller = useRef<AbortController | null>(null)
   const stopping = useRef<AbortController | null>(null)
   const [savingStop, setSavingStop] = useState(false)
+  const resume = useResume()
+  const [favorites, filterFavorites] = useState(!assistant && !!resume?.filtered)
   const [queued, queue] = useState<Queued | undefined>(assistant?.draft?.queued)
   const [disconnected, setDisconnected] = useState(false)
   useEffect(() => () => {
@@ -331,7 +334,7 @@ export function PersonalHistory({ identity, assistant, initial }: { identity: Id
         <Button variant="outline" className="w-full" disabled={!!pending || !!queued || savingStop} onClick={() => open()}><Plus size={16} />新对话</Button>
         <h2 className="mt-5 mb-2 font-medium">历史问答</h2>
         {entries.isError ? <p role="alert">无法获取会话</p>
-          : <Organization identity={identity} entries={entries.data ?? []} selected={id}
+          : <Organization favorites={favorites} filterFavorites={filterFavorites} identity={identity} entries={entries.data ?? []} selected={id}
             disabled={!!pending || !!queued || savingStop} open={open} />}
         {!entries.isError && !entries.data?.length && !entries.isPending && <p className="text-sm text-muted">暂无历史问答</p>}
       </section>}
@@ -358,6 +361,7 @@ export function PersonalHistory({ identity, assistant, initial }: { identity: Id
           </div>
         )}
         <section aria-label={assistant ? '助手会话' : '当前会话'} aria-live="polite" className="max-h-[46dvh] overflow-y-auto">
+          {id && turns.length > 0 && <Remember generation={identity.generation} kind="conversation" id={id} filtered={favorites} />}
           {id && history.isPending && <p role="status">正在读取会话…</p>}
           {id && history.isError && <p role="alert">无法读取此会话。</p>}
           {turns.filter(turn => turn.id !== pending?.id).map(turn => <Answer key={turn.id} turn={turn} identity={identity} conversation={id} />)}
