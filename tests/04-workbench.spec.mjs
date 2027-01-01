@@ -165,6 +165,132 @@ test('跨设备移除成员后旧项目页清空项目和预览，迟到原文�
   } finally { release() }
 });
 
+async function holdNext(page, pattern) {
+  let ready;
+  const loaded = new Promise(resolve => { ready = resolve; });
+  await page.route(pattern, async route => {
+    const response = await route.fetch();
+    ready({ route, response });
+  }, { times: 1 });
+  return { loaded };
+}
+
+async function pausedMember(page, request) {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  await register(request);
+  const { account, generation } = await register(page.request);
+  const { id } = await (await request.post(projects, { data: { name: '旧页资料库' } })).json();
+  const path = projects + '/' + id;
+  const join = async () => {
+    expect((await request.post(path + '/members', { data: { account } })).ok()).toBe(true);
+    await acceptInvitation(page.request, path);
+  };
+  await join();
+  return { account, generation, id, path, join };
+}
+
+// Catch even transient disclosure before a later request clears the DOM.
+async function watchDisclosure(page) {
+  await page.evaluate(() => {
+    window.exposed = false;
+    new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes)
+        if (/旧页资料库|每周四下午|仅项目可见的条款|old-run/.test(node.textContent)) window.exposed = true;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  return () => expect.poll(() => page.evaluate(() => window.exposed ? '已泄露' :
+    document.body.textContent.includes('无法访问该项目') ? '已清空' : '等待复核'), { timeout: 8000 }).toBe('已清空');
+}
+
+for (const [change, title] of [
+  ['移除', '旧项目页在下一轮轮询前拒绝迟到内容 · 移除'],
+  ['移除后重新加入', '旧项目页在下一轮轮询前拒绝迟到内容 · 移除后重新加入'],
+  ['同账号重新登录', '旧项目页在下一轮轮询前拒绝迟到内容 · 同账号重新登录'],
+  ['移除且返回运行错误', '旧项目页在下一轮轮询前拒绝迟到内容 · 移除且返回运行错误'],
+]) {
+  test(title, async ({ page, request }) => {
+    const { account, generation, id, path, join } = await pausedMember(page, request);
+    expect((await request.post(path + '/documents', {
+      data: { filename: '共享条款.md', text: '仅项目可见的条款' },
+    })).ok()).toBe(true);
+    await page.goto('/projects.html?project=' + id);
+    await expect(page.locator('#business')).toContainText('全部业务');
+    const expectCleared = await watchDisclosure(page);
+    const documentRequest = await holdNext(page, '**/documents/*/versions/1');
+    await button(page, '查看文档').click();
+    const { route, response } = await documentRequest.loaded;
+    expect(response.status()).toBe(200);
+    expect(await response.text()).toContain('仅项目可见的条款');
+    // A poll started before the content arrived must not authorize its display.
+    const poll = await holdNext(page, url => url.pathname === path);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const earlier = await poll.loaded;
+    expect(earlier.response.status()).toBe(200);
+    try {
+      if (change === '同账号重新登录') {
+        const login = await page.request.post('/api/account-session', { data: { account, password: 'test-only-password' } });
+        expect(login.ok()).toBe(true);
+        expect((await login.json()).generation).not.toBe(generation);
+      } else {
+        await removeMembership(request, path, account);
+        expect((await page.request.get(path + '/documents')).status()).toBe(404);
+        if (change === '移除后重新加入') await join();
+      }
+      if (change === '移除且返回运行错误')
+        await route.fulfill({ status: 503, headers: { 'X-Delivery-Run': 'old-run' }, body: '' });
+      else await route.fulfill({ response });
+      await expectCleared();
+    } finally {
+      await earlier.route.fulfill({ response: earlier.response }).catch(() => {});
+    }
+    await expect(page.locator('body')).not.toContainText(/旧页资料库|共享条款|仅项目可见的条款|old-run/);
+    if (change === '移除后重新加入') {
+      await page.reload();
+      await button(page, '查看文档').click();
+      await expect(page.locator('#preview')).toContainText('仅项目可见的条款');
+    }
+  });
+}
+
+for (const target of ['标题', '问答', '证据', '证据复核超时']) {
+  test('旧项目页在下一轮轮询前拒绝迟到内容 · ' + target, async ({ page, request }) => {
+    const { account, id, path } = await pausedMember(page, request);
+    let url = '/projects.html?project=' + id, endpoint = path;
+    if (target !== '标题') {
+      expect((await request.post(path + '/documents', {
+        data: { filename: '发布.md', text: '发布窗口在每周四下午。' },
+      })).ok()).toBe(true);
+      const chat = await (await page.request.post(path + '/questions', { data: { question: '发布窗口写了什么？' } })).json();
+      expect(chat.answer).toContain('每周四下午');
+      url += '&conversation=' + chat.id;
+      endpoint += '/conversations/' + chat.id;
+      if (target.startsWith('证据')) {
+        endpoint = chat.citations[0].href;
+        url += '&evidence=' + endpoint.split('/').at(-1);
+      }
+    }
+    const held = await holdNext(page, u => u.pathname === endpoint);
+    await page.goto(url);
+    const { route, response } = await held.loaded;
+    expect(response.status()).toBe(200);
+    expect(await response.text()).toContain(target === '标题' ? '旧页资料库' : '每周四下午');
+    const expectCleared = await watchDisclosure(page);
+    const timeout = target === '证据复核超时';
+    const check = timeout && await holdNext(page, u => u.pathname === path);
+    if (!timeout) await removeMembership(request, path, account);
+    await route.fulfill({ response });
+    await expectCleared();
+    if (timeout) {
+      const late = await check.loaded;
+      expect(late.response.status()).toBe(200);
+      await late.route.fulfill({ response: late.response }).catch(() => {});
+      await expect(page.locator('body')).not.toContainText('每周四下午');
+    }
+  });
+}
+
 test('旧项目页的撤回和接受只对所见邀请生效', async ({ page, request, browser, baseURL }) => {
   await register(page.request);
   const {account} = await register(request);
