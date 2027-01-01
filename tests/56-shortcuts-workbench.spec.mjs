@@ -99,7 +99,7 @@ test('新建交付只保存所选项目草稿，换仓清空原编号，拒绝�
   await register(api)
   const a = await project(api, '甲仓')
   const b = await project(api, '乙仓')
-  await post(api, '/api/gitlab/token', { token: 'pat-908' })
+  await post(api, '/api/gitlab/token', { token: 'pat-56001' })
   await post(api, root(a) + '/repositories', { repositoryIds: [21] })
   await post(api, root(b) + '/repositories', { repositoryIds: [31] })
   await page.goto('/workbench/')
