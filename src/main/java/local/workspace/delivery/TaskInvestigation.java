@@ -78,7 +78,9 @@ class TaskInvestigation {
     static String issuePath(Target t) {return GitLab.project(t.repository)+"/issues/"+t.issue;}
     String base(Target t) {return git.host+"/"+t.repository+"/-/";}
     static List<Requirement> requirements(JsonNode issue,Collection<SelectedMerge> selected,boolean starting) {
-        String body=issue.path("description").asText();
+        return requirements(issue.path("description").asText(),selected,starting);
+    }
+    static List<Requirement> requirements(String body,Collection<SelectedMerge> selected,boolean starting) {
         var repositories=new HashMap<String,Long>();
         var locked=new HashSet<MergeRequestId>();
         for(var merge:selected) {

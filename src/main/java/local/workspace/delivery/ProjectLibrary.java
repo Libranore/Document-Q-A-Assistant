@@ -28,7 +28,9 @@ class ProjectLibrary {
     private final KeywordEvents keywords;
 
     private final BriefCache briefs;
-    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords,BriefCache briefs) {
+    private final NotificationEvents notices;
+    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords,BriefCache briefs,NotificationEvents notices) {
+        this.notices=notices;
         this.briefs=briefs;
         this.keywords=keywords;
         this.data=data; this.projects=projects; this.personal=personal;
@@ -89,6 +91,7 @@ class ProjectLibrary {
         if(input.filename==null || input.filename.length()>255 || !input.filename.toLowerCase(Locale.ROOT).matches(".+\\.(md|markdown)")
             || input.text==null || input.text.isBlank() || input.text.length()>5*1024*1024) throw new ResponseStatusException(BAD_REQUEST);
         return data.tx.execute(tx->{
+            projects.lockTarget(request,id,Accounts.current(request));
             String key=doc;
             if(key==null) {
                 key=UUID.randomUUID().toString();
@@ -130,6 +133,7 @@ class ProjectLibrary {
         data.db.update("insert into delivery_document_version(document,number,filename,body,published) values(?,?,?,?,?)",key,number,filename,body,
             java.sql.Timestamp.from(published));
         keywords.changed(project,key,number);
+        notices.watched(project,"document",key,String.valueOf(number),null);
         briefs.changed(project);
         return data.db.queryForObject("select folder,personal_id,exists(select 1 from knowledge_publication k where k.document=delivery_document.id) from delivery_document where project=? and id=?",
             (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null,r.getBoolean(3)),project,key);

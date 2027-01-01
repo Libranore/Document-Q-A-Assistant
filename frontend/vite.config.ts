@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 const readCoverage = /^\/api\/projects\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/repository-coverage(?:\/choices)?$/
-const writeCoverage = /^\/api\/projects\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/repository-coverage\/(?:associate|detach|sync)$/
+const writeCoverage = /^\/api\/projects\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\/repository-coverage\/(?:associate|detach|sync|background)$/
 const port = Number(process.env.WORKBENCH_BACKEND_PORT ?? 8088)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('WORKBENCH_BACKEND_PORT 无效')
 const backend = 'http://127.0.0.1:' + port
@@ -19,16 +19,30 @@ const library = '/api/projects/' + objectId
 const document = library + '/documents/' + objectId
 const conversation = library + '/conversations/' + objectId
 const libraryRoutes = [
+  { path: '/api/workbench/recent', methods: ['GET', 'POST'] },
+  { path: '/api/workbench/recent/' + uuid, methods: ['GET'] },
+  { path: '/api/workbench/search(?:/open|/handoff)?', methods: ['POST'] },
   { path: library + '/decision-review(?:[?].*)?', methods: ['GET'] },
   { path: library + '/tasks(?:/sources|/' + objectId + '/scope)?', methods: ['GET'] },
   { path: library + '/tasks/(?:drafts|' + objectId + '/(?:start|copy))', methods: ['POST'] },
   { path: library + '/tasks/' + objectId + '/draft', methods: ['PUT'] },
   { path: '/api/workbench/activity(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
+  { path: '/api/workbench/updates', methods: ['POST'] },
   { path: '/api/workbench/activity/seen', methods: ['POST'] },
+  { path: '/api/workbench/notifications(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
+  { path: '/api/workbench/notifications/(?:read|snooze|restore)', methods: ['POST'] },
+  { path: '/api/workbench/(?:answer-detail|preferences)', methods: ['GET', 'POST'] },
+  { path: '/api/workbench/follows', methods: ['GET', 'POST'] },
+  { path: '/api/workbench/jobs', methods: ['GET'] },
+  { path: '/api/workbench/jobs/documents', methods: ['GET', 'POST'] },
+  { path: '/api/workbench/jobs/' + uuid + '/(?:cancel|retry)', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid + '/cancel', methods: ['POST'] },
   { path: '/api/workbench/briefs/refresh', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid, methods: ['GET'] },
+  { path: '/api/workbench/personal-todos', methods: ['POST'] },
+  { path: '/api/workbench/personal-todos/' + uuid, methods: ['PATCH'] },
   { path: '/api/workbench/todos(?:[?][a-zA-Z0-9=&.-]*)?', methods: ['GET'] },
+  { path: '/api/workbench/todos/pin', methods: ['POST'] },
   { path: '/api/workbench/todos/[a-f0-9-]{36}/[a-f0-9-]{36}', methods: ['POST'] },
   { path: '/api/workbench/projects/[a-f0-9-]{36}/responsibility', methods: ['GET'] },
   { path: '/api/projects/[a-f0-9-]{36}/tasks/[a-f0-9-]{36}/(transfer|cancel)', methods: ['POST'] },
@@ -37,6 +51,7 @@ const libraryRoutes = [
   { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
   { path: library + '/(?:materials|repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },
   { path: conversation + '(?:/events|/evidence/[a-f0-9]{64}(?:[?]expand=true)?)?', methods: ['GET'] },
+  { path: library + '/questions/prepare', methods: ['POST'] },
   { path: '/api/questions|' + library + '/questions(?:/selected)?[?]background=true|' + conversation + '/(?:resume|stop|retry)', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '/turns/' + objectId + '/stop', methods: ['POST'] },
   { path: '/api/manuals|' + library + '/(?:folders|documents)|' + document + '/versions', methods: ['GET', 'POST'] },

@@ -97,6 +97,14 @@ test('项目停止撤销执行租约，旧步骤不能写回，重复重试只�
     expect(await read(next)).toMatchObject({ question, previousId: chat.id, scope: before.scope, run: { calls: 1 } })
     expect((await read(url)).run).toEqual(result.run)
     expect((await read(root + '/conversations?history=true'))).toHaveLength(2)
+    const usage = () => read('/api/workbench/usage?group=conversation')
+    await expect.poll(async () => (await usage()).totals).toMatchObject({ calls: 2, retries: 1 })
+    const billed = await usage()
+    expect(billed.groups.find(g => g.key === chat.id).totals).toMatchObject({ calls: 2, retries: 1 })
+    expect((await api.delete(next)).status()).toBe(200)
+    const deleted = await usage()
+    expect(deleted.totals).toEqual(billed.totals)
+    for (const id of [chat.id, retries[0].id]) expect(JSON.stringify(deleted)).not.toContain(id)
   } finally { await api.delete(hold, { data: { question } }) }
 })
 

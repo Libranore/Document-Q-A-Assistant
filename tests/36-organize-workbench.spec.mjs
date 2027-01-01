@@ -155,3 +155,39 @@ test('交付问答未显式限制仓库时也随来源撤权清除收藏', async
   expect(await list(api, root)).toEqual([{ id: reply.id, question: '所选资料不可读' }])
   expect((await edit(api, path, { revision: 1, title: '拒绝写入' })).status()).toBe(404)
 })
+
+for (const [user,suffix] of [[9837,'/-/merge_requests/12'],[9838,''],[9839,'.git?ref=main']])
+test(suffix ? '本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏 ' + suffix
+  : '本地会话的收藏标题含 GitLab 链接时也要按当前仓库权限隐藏', async ({request: api, baseURL}) => {
+  await register(api)
+  const root = '/api/projects/' + (await post(api, '/api/projects', {name:'资料'})).id
+  await post(api, '/api/gitlab/token', {token:'pat-'+user})
+  await post(api, root + '/repositories', {repositoryIds:[21]})
+  await post(api, root + '/sync', {})
+  const doc = await post(api, root + '/documents', {filename:'指南.md', text:'/v1/foo 请求返回成功。'})
+  const reply = await post(api, root + '/questions/selected', {
+    question:'/v1/foo', scope:{mode:'strict', references:[{document:doc.id,version:1}]},
+  })
+  const path = root + '/conversations/' + reply.id
+  const title = 'https://gitlab.example/team/pay' + suffix
+  expect((await edit(api,path,{revision:0,title:'https://docs.gitlab.com/api/issues/'})).status()).toBe(204)
+  expect((await edit(api,path,{revision:1,title})).status()).toBe(204)
+  expect((await edit(api,path,{revision:2,favorite:true})).status()).toBe(204)
+  expect((await list(api,root))[0].organization).toMatchObject({title,favorite:true})
+  const linked = await post(api,root+'/questions/selected',{
+    question:title, scope:{mode:'strict',references:[{document:doc.id,version:1}]},
+  })
+  const detail = root+'/conversations/'+linked.id
+  expect((await (await api.get(detail)).json()).question).toBe(title)
+  const revoke = new URL('/source-state?user='+user+'&repo=21&mode=revoke',baseURL)
+  revoke.port = baseURL.includes(':19085') ? '19173' : '18173'
+  await api.post(revoke.href)
+  try {
+    const rows = await list(api,root)
+    expect(rows).toEqual([{id:linked.id,question:'所选资料不可读'},{id:reply.id,question:'/v1/foo'}])
+    const reopened = await api.get(detail)
+    expect((await reopened.json()).question).toBe('所选资料不可读')
+    expect(await reopened.text()).not.toContain('team/pay')
+    expect((await edit(api,path,{revision:3,favorite:false})).status()).toBe(404)
+  } finally { await api.delete(revoke.href) }
+})

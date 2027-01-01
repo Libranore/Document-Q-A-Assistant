@@ -175,7 +175,9 @@ class DeliveryTasks {
     private final ProjectEvidence evidence;
     private final DeliveryRuns runs;
     private final BriefCache briefs;
-    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs) {
+    private final NotificationEvents notices;
+    DeliveryTasks(DeliveryDatabase data,RepositorySync sync,PrivateProjects projects,TaskInvestigation investigation,ProjectEvidence evidence,DeliveryRuns runs,BriefCache briefs,NotificationEvents notices) {
+        this.notices=notices;
         this.briefs=briefs;
         this.runs=runs;
         this.evidence=evidence;
@@ -311,20 +313,30 @@ class DeliveryTasks {
                 sources.addAll(s.release);
                 var version=releaseVersion(reader,task.target.mr(),s.sha,s.environment,ref.deployments,sources);
                 lines.add(version.deploymentTimes.isEmpty()?"实际部署待确认":"已上线");
-                reports.add(new ReleaseReport(s.revision,s.at,s.environment,List.of(version),s.items.stream().map(ReleaseCheck::new).toList()));
+                var checks=new ArrayList<ReleaseCheck>();
                 for(var item:s.items) {
-                    lines.add(item.scenario+" · "+item.implementation+" · "+item.test+" "+item.todo);
+                    boolean conflict=false;
                     sources.addAll(item.evidence);
                     for(var job:ref.jobs) {
                         if(!job.scenario().equals(item.scenario) || !reader.allows(job.source())) continue;
                         boolean conflicting=item.test.equals("通过") && job.outcome().equals("fail")
                             || item.test.equals("失败") && job.outcome().equals("pass");
                         if(conflicting && item.evidence.stream().noneMatch(e->e.digest().equals(job.key()))) {
-                            lines.add(item.scenario+" · 新增测试与报告结果矛盾，请重新核对。");
+                            conflict=true;
                             sources.add(reader.citation(job.source()));
                         }
                     }
+                    // Derive both views from the same readable evidence. The stored
+                    // report remains the historical result at its original revision.
+                    var check=conflict
+                        ?new ReleaseCheck(item.scenario,item.approval,item.implementation,"结果矛盾",
+                            item.approval.equals("已获批")?"查明差异并复测":item.approval+"，查明差异并复测")
+                        :new ReleaseCheck(item);
+                    checks.add(check);
+                    lines.add(check.scenario+" · "+check.implementation+" · "+check.test+" "+check.todo);
+                    if(conflict) lines.add(item.scenario+" · 新增测试与报告结果矛盾。历史报告 V"+s.revision+" · "+s.at+" · "+item.test+"。");
                 }
+                reports.add(new ReleaseReport(s.revision,s.at,s.environment,List.of(version),checks));
             }
         });
         return new ReleaseAnswer(lines.isEmpty()?"目前没有可核实的交付依据。":String.join("\n",lines),List.copyOf(sources),reports);
@@ -405,7 +417,10 @@ class DeliveryTasks {
     private void event(String task,String action,String actor,String owner) {
         int seq=data.db.queryForObject("select count(*) from delivery_task_event where task=?",Integer.class,task)+1;
         data.db.update("insert into delivery_task_event values(?,?,?,?,?,?)",task,seq,action,actor,owner,Instant.now().toString());
-        briefs.changed(data.db.queryForObject("select project from delivery_task where id=?",String.class,task));
+        String project=data.db.queryForObject("select project from delivery_task where id=?",String.class,task);
+        if(!action.contains("草稿"))
+            notices.watched(project,"task",task,"event/"+seq,action.equals("转交") || action.equals("创建") || action.equals("开始核对")?owner:null);
+        briefs.changed(project);
     }
     @GetMapping List<Summary> list(@PathVariable String project,HttpServletRequest request) {
         projects.require(project,Accounts.current(request));
@@ -467,7 +482,14 @@ class DeliveryTasks {
         return new HashSet<>(sources);
     }
 
-    record DraftSources(List<DraftSource> sources,boolean partial) {}
+    private String sourcesRevision(String project,String account) {
+        var generation=connectionGeneration(project,account);
+        var linked=currentSources(project,account,generation).stream()
+            .sorted(Comparator.comparingLong(DraftSource::id)).toList();
+        return EvidenceSearch.digest(sync.encode(Arrays.asList(project,account,generation,
+            sync.personal.readVersion(account),linked)));
+    }
+    record DraftSources(List<DraftSource> sources,boolean partial,String revision) {}
     @GetMapping("/sources")
     DraftSources sources(@PathVariable String project,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
@@ -486,7 +508,7 @@ class DeliveryTasks {
                 }
             }
             sources.retainAll(currentSources(project,account,generation));
-            return new DraftSources(sources,partial);
+            return new DraftSources(sources,partial,sourcesRevision(project,account));
         });
     }
 
@@ -545,7 +567,16 @@ class DeliveryTasks {
     View draft(@PathVariable String project,@RequestBody TaskInput input,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(project,account);
-        return runs.execute("draft",response,()->data.tx.execute(tx->checkedDraftWrite(request,project,account,()->createDraft(project,account,input))));
+        return runs.execute("draft",response,()->data.tx.execute(tx->{
+            String expected=request.getHeader("X-Draft-Sources-Revision");
+            if(expected!=null && !expected.equals(sourcesRevision(project,account)))
+                throw new ResponseStatusException(CONFLICT);
+            var result=checkedDraftWrite(request,project,account,()->createDraft(project,account,input));
+            projects.lockTarget(request,project,account);
+            if(expected!=null && !expected.equals(sourcesRevision(project,account)))
+                throw new ResponseStatusException(CONFLICT);
+            return result;
+        }));
     }
     @PostMapping("/{id}/copy")
     View copy(@PathVariable String project,@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
@@ -750,6 +781,7 @@ class DeliveryTasks {
             if(!member(project,input.account)) throw new ResponseStatusException(BAD_REQUEST);
             data.db.update("update delivery_task set owner_account=?,"+RESET_READING+" where id=?",input.account,id);
             event(id,"转交",account,input.account);
+            notices.transfer(project,id,input.account,task.responsibilityVersion+1);
             if(input.responsibilityVersion!=null) return responsibilityOnly(task(project,id),account,account);
             return report(project,task(project,id),account,false,null);
         }));
@@ -759,8 +791,10 @@ class DeliveryTasks {
         if(!member(project,account)) throw new ResponseStatusException(NOT_FOUND);
         try {
             var view=readableReport(project,task,account,membership,refresh,selected);
-            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner))
+            if(refresh && task.status()==Status.IN_PROGRESS && account.equals(task.owner)) {
                 DutyCycles.observe(data,sync,project,view);
+                notices.report(project,view);
+            }
             return view;
         } catch(ResponseStatusException failure) {
             // Cancellation is local. If GitLab is unavailable, expose only the project event history.

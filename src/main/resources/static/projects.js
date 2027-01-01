@@ -544,7 +544,7 @@ async function finishTask(id,url,data) {
     $('error').textContent='任务、权限或报告已更新，请重新加载页面，阅读最新完整报告后重新确认。';
   }
 }
-function cancellationForm(id,url) {
+function cancellationForm(id,url,responsibilityVersion) {
   const form=node('form',''), label=node('label','取消原因 ');
   const reason=node('input',''),submit=node('button','取消交付任务');
   reason.required=true;
@@ -555,7 +555,7 @@ function cancellationForm(id,url) {
   handle(form,'submit',async()=>{
     if(!reason.value.trim()) return;
     submit.disabled=true;
-    try {await finishTask(id,url+'/cancel',{reason:reason.value});}
+    try {await finishTask(id,url+'/cancel',{reason:reason.value,responsibilityVersion});}
     finally {submit.disabled=!reason.value.trim();}
   });
   return form;
@@ -667,11 +667,11 @@ async function openTask(id,created) {
     if(task.canRead || task.read) confirmationActions(panel,task,url);
     else panel.append(node('p','暂时无法查看完整报告，请核对权限与证据后重新核对。'));
   }
-  if(task.canCancel) panel.append(cancellationForm(id,url));
+  if(task.canCancel) panel.append(cancellationForm(id,url,task.responsibilityVersion));
   if(task.canTransfer) {
     const select=node('select','');select.setAttribute('aria-label','接手成员');
     for(const member of await api(path+'/members')) if(member.accepted && member.account!==task.owner) select.append(option(member.account,member.account));
-    if(select.length) panel.append(select,button('转交任务',async()=>{const result=await api(url+'/transfer','POST',{account:select.value});await tasks();await openTask(id,result);}));
+    if(select.length) panel.append(select,button('转交任务',()=>finishTask(id,url+'/transfer',{account:select.value,responsibilityVersion:task.responsibilityVersion})));
   }
 }
 const newTaskFields=mergeEditor($('newTask'));
