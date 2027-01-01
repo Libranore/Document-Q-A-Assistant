@@ -350,3 +350,52 @@ test('个人共享弹窗不能把旧确认带入重新加入的项目',async({pa
   await expect(page.getByRole('status')).toContainText('已共享 V1');
   expect(await (await request.get(root+'/documents')).json()).toMatchObject([{filename:'待确认.md'}]);
 });
+
+test('项目复核挂起时保留个人手册，隐藏项目和共享操作',async({page})=>{
+  const api=page.request;
+  await register(api);
+  await post(api,'/api/projects',{name:'暂不可确认的项目'});
+  await upload(api,null,'个人手册.md','个人原文未受影响');
+  await page.goto('/workbench/?view=library');
+  await button(page,'版本记录').click();
+  await expect(button(page,'共享 V1')).toBeVisible();
+  let resume;
+  const wait=new Promise(resolve=>resume=resolve);
+  await page.route(u=>u.pathname==='/api/projects',async route=>{await wait;await route.continue().catch(()=>{});});
+  try {
+    await expect(button(page,'共享 V1')).not.toBeVisible({timeout:8500});
+    await expect(page.getByText('个人手册.md',{exact:true})).toBeVisible();
+    await expect(button(page,'上传资料')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('暂不可确认的项目');
+    if(!await button(page,'查看 V1 原文').isVisible()) await button(page,'版本记录').click();
+    await button(page,'查看 V1 原文').click();
+    await expect(page.getByRole('dialog')).toContainText('个人原文未受影响');
+  } finally {resume();}
+});
+
+test('同账号重新登录后个人资料页拒绝迟到原文',async({page})=>{
+  const {account}=await register(page.request);
+  const manual=await upload(page.request,null,'个人指南.md','旧会话原文');
+  await page.goto('/workbench/?view=library');
+  await button(page,'版本记录').click();
+  let ready;
+  const pending=new Promise(resolve=>ready=resolve);
+  await page.route('**/manuals/'+manual+'/versions/1/source',async route=>{
+    const response=await route.fetch();
+    ready({route,response});
+  },{times:1});
+  await button(page,'查看 V1 原文').click();
+  const {route,response}=await pending;
+  expect(response.status()).toBe(200);
+  await page.evaluate(()=>{
+    window.exposed=false;
+    new MutationObserver(records=>{
+      for(const r of records) for(const n of r.addedNodes)
+        if(n.textContent.includes('旧会话原文')) window.exposed=true;
+    }).observe(document.body,{subtree:true,childList:true});
+  });
+  await post(page.request,'/api/account-session',{account,password:'synthetic-only'});
+  await route.fulfill({response});
+  await expect(page.getByRole('dialog')).not.toBeVisible({timeout:6000});
+  expect(await page.evaluate(()=>window.exposed)).toBe(false);
+});

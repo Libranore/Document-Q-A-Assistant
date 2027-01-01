@@ -80,7 +80,7 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
   )
 }
 
-function Workspace(space: Space & { onExit: () => void }) {
+function Workspace(space: Space & { onExit: () => void; projectsUnavailable: boolean }) {
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
   const library = useLibraryView()
   const ThemeIcon = theme === '浅色' ? Sun : theme === '深色' ? Moon : Monitor
@@ -155,7 +155,17 @@ export function Shell({ identity, onExit, onChange }: {
           throw new RequestError(409)
       }
       firstVisit.current = false
-      return projects(identity.generation, check)
+      try {
+        return await projects(identity.generation, check)
+      } catch (error) {
+        // A project outage must not grant access to cached projects or block personal manuals.
+        if (!library || id || signal.aborted ||
+            (error instanceof RequestError && [401, 409].includes(error.status))) throw error
+        const current = await checkIdentity(AbortSignal.any([signal, AbortSignal.timeout(4000)]))
+        if (current?.generation !== identity.generation || current.account !== identity.account)
+          throw new RequestError(409)
+        return null
+      }
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])
@@ -167,5 +177,6 @@ export function Shell({ identity, onExit, onChange }: {
   if (id && !current) return (
     <div role="alert">无法访问该项目。<Button onClick={() => go()}>返回个人空间</Button></div>
   )
-  return <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+  return <Workspace onExit={onExit} identity={identity} joined={joined} current={current} projectsUnavailable={result.data === null}
+    invitations={result.data?.filter(p => !p.accepted) ?? []} />
 }

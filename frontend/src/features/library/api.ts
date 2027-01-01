@@ -1,4 +1,4 @@
-import { projects, type Project, RequestError } from '@/transport/api'
+import { identity as checkIdentity, type Identity, projects, type Project, RequestError } from '@/transport/api'
 
 export type Version = {
   number: number
@@ -16,7 +16,7 @@ export type Manual = {
 export type Document = { id: string; filename: string; folder: string | null; version: number; sharedPersonal: boolean }
 export type Published = Pick<Version, 'number' | 'filename'>
 
-export function libraryApi(generation: string, joined: Project[], recheck: () => void) {
+export function libraryApi({ generation, account }: Identity, joined: Project[], recheck: () => void) {
   async function request<T>(path: string, options: RequestInit): Promise<T> {
     const id = /^projects\/([^/]+)\//.exec(path)?.[1]
     const revision = joined.find(project => project.id === id)?.membershipRevision
@@ -33,18 +33,22 @@ export function libraryApi(generation: string, joined: Project[], recheck: () =>
       throw new RequestError(response.status)
     }
     const result = await response.json()
-    if (id) {
-      // A successful body can arrive after removal, even before the next background check.
-      const timeout = AbortSignal.timeout(4000)
-      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
-      try {
+    // A successful reply can arrive after removal or re-login, before the next poll.
+    const timeout = AbortSignal.timeout(4000)
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+    try {
+      if (id) {
         const current = await projects(generation, signal)
         if (!current.some(p => p.id === id && p.accepted && p.membershipRevision === revision))
           throw new RequestError(409)
-      } catch (error) {
-        if (!options.signal?.aborted) recheck()
-        throw error
+      } else {
+        const current = await checkIdentity(signal)
+        if (current?.generation !== generation || current.account !== account)
+          throw new RequestError(409)
       }
+    } catch (error) {
+      if (!options.signal?.aborted) recheck()
+      throw error
     }
     return result
   }
