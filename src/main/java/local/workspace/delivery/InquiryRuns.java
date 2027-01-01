@@ -89,6 +89,7 @@ class InquiryRuns {
                 queue.addAll(edges.getOrDefault(id,List.of()));
                 data.db.queryForList("select lease from delivery_inquiry where chat=? for update",String.class,id)
                     .stream().filter(Objects::nonNull).forEach(leases::add);
+                retainRetryUsage(id);
                 data.db.update("delete from delivery_inquiry_event where chat=?",id);
                 data.db.update("delete from delivery_inquiry where chat=?",id);
                 data.db.update("delete from delivery_personal_citation where chat=?",id);
@@ -97,6 +98,22 @@ class InquiryRuns {
         });
         leases.forEach(worker::stop);
         return List.copyOf(deleted);
+    }
+
+    // Older traces inferred manual retries from the parent event. Preserve only the
+    // fact of the retry before removing that event in the same transaction.
+    private void retainRetryUsage(String parent) {
+        data.db.query("""
+            select t.turn_id,t.payload from model_trace t join delivery_inquiry_event e on e.payload=t.turn_id
+            where e.chat=? and e.event_id='retry' and t.owner_digest is not null
+            """,row->{
+            String payload=row.getString(2);
+            var trace=sync.decode(payload,new TypeReference<com.fasterxml.jackson.databind.node.ObjectNode>(){});
+            if(trace.path("manualRetry").asBoolean()) return;
+            trace.put("manualRetry",true);
+            data.db.update("update model_trace set payload=? where turn_id=? and payload=?",
+                sync.encode(trace),row.getString(1),payload);
+        },parent);
     }
 
     String create(String project,String account,String question,Instant at,ProjectEvidence.Scope scope,FollowUp followUp,boolean background,boolean partial,String depth,String detail,boolean prepare) {
@@ -363,6 +380,10 @@ class InquiryRuns {
         Map<String,Object> claim() {
             if(!acquire(token,key,now())) return Map.of("skip",true);
             checkpoint=loadCheckpoint(key,project,account);
+            var follow=checkpoint.result.followUp();
+            if(follow!=null && follow.previousId()!=null && Boolean.TRUE.equals(data.db.queryForObject("""
+                select exists(select 1 from delivery_inquiry_event where chat=? and event_id='retry' and payload=?)
+                """,Boolean.class,follow.previousId(),key))) trace.manualRetry();
             answer=checkpoint.result.answer();
             if(changed(project,account,checkpoint) || "deep".equals(checkpoint.result.depth()) &&
                     !evidenceVersion.current(project,account,checkpoint.result.scope(),answer.citations())) {

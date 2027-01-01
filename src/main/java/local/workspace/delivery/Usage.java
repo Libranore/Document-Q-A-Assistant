@@ -206,7 +206,7 @@ class Usage {
             if("brief".equals(trace.path("scene").asText()))
                 context=briefs.getOrDefault(trace.path("conversation").asText(),context);
             if(trace.path("calls").asInt()>0) uncertain.remove(context.job);
-            boolean retry=row.getBoolean(7);
+            boolean retry=trace.path("manualRetry").asBoolean() || row.getBoolean(7);
             totals.add(trace,recorded,period,retry);
             groups.computeIfAbsent(context.label(group,trace),k->new Totals()).add(trace,recorded,period,retry);
         },account,account,account,account,ModelPolicy.digest(account));

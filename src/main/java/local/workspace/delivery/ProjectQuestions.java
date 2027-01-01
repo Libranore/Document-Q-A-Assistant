@@ -375,7 +375,8 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if (REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find() && !visibleNames(original.question,readableRepositories(id,account)))
+        if (mentionsRepository(original.question)
+                && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
             if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
@@ -558,7 +559,30 @@ class ProjectQuestions {
         return visible;
     }
 
-    private static boolean visibleNames(String question,Map<Long,String> readable) {
+    // Check GitLab's project path before stripping API paths and URL hosts.
+    private static final Pattern GITLAB_LINK=Pattern.compile("(?i)(https?://[^/\\s?#]+)/([a-z0-9_.%/-]+)");
+    private static boolean mentionsRepository(String question) {
+        return GITLAB_LINK.matcher(question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find();
+    }
+    private boolean visibleNames(String question,Map<Long,String> readable) {
+        var links=GITLAB_LINK.matcher(question);
+        while(links.find()) {
+            try {
+                String origin=links.group(1);
+                String path=org.springframework.web.util.UriUtils.decode(links.group(2),java.nio.charset.StandardCharsets.UTF_8);
+                int marker=path.indexOf("/-/");
+                if(marker>=0) path=path.substring(0,marker);
+                else {
+                    // Leave ordinary API and documentation URLs alone.
+                    if(!origin.equalsIgnoreCase(sync.git.host) && !origin.matches("(?i)https?://gitlab[.:-].*")) continue;
+                    path=path.replaceFirst("/+$","").replaceFirst("\\.git$","");
+                    if(!path.contains("/")) continue;
+                }
+                if(!readable.containsValue(path)) return false;
+            } catch(IllegalArgumentException invalid) {
+                return false;
+            }
+        }
         var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
         while(names.find()) if(!readable.containsValue(names.group())) return false;
         return true;
@@ -582,7 +606,7 @@ class ProjectQuestions {
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+        if(!mentionsRepository(question) && !payload.has("deliveryTasks"))
             return published(id,payload)?question:"所选资料不可读";
         return title(id,question,payload,readableRepositories(id,account));
     }
