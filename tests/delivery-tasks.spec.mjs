@@ -1,3 +1,4 @@
+import { acceptInvitation, removeMembership } from './membership.mjs';
 import {test,expect} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {startRedis} from './redis-server.mjs';
@@ -18,7 +19,7 @@ test('成员明确创建共享交付任务，个人问答保持私有',async({pa
   const project=await post(request,'/api/projects',{name:'交付核对'});
   const root='/api/projects/'+project.id;
   await post(request,root+'/members',{account:guest.account});
-  await post(page.request,root+'/accept',{});
+  await acceptInvitation(page.request, root);
   await post(request,root+'/repository',{repository:'team/pay'});
   await post(request,root+'/connection',{token:'task-'+randomUUID()});
   const task=await post(request,root+'/tasks',{issue:51,mr:1,environment:'production'});
@@ -87,7 +88,7 @@ test('转交再转回或移除再加入都不能复用原任期的阅读或确�
   await post(request,'/api/accounts',guest);
   const invite=async()=>{
     await post(api,f.root+'/members',{account:guest.account});
-    await post(request,f.root+'/accept',{});
+    await acceptInvitation(request, f.root);
   };
   await invite();
   await post(request,f.root+'/connection',{token:'full-'+guest.account});
@@ -113,7 +114,7 @@ test('转交再转回或移除再加入都不能复用原任期的阅读或确�
     data=fresh;
   }
   await requireFreshRead(true);
-  expect((await api.delete(f.root+'/members/'+guest.account)).ok()).toBe(true);
+  expect((await removeMembership(api, f.root, guest.account)).ok()).toBe(true);
   for(const action of ['read','complete']) expect((await request.post(url+'/'+action,{data})).status()).toBe(404);
   await invite();
   await post(request,f.root+'/connection',{token:'full-'+guest.account});
@@ -150,7 +151,7 @@ test('只有现任负责人或项目创建者可填写原因取消进行中任�
   const f=await fixture(page,'cancel'),api=page.request, guest=user(),tasks=f.root+'/tasks';
   await post(request,'/api/accounts',guest);
   await post(api,f.root+'/members',{account:guest.account});
-  await post(request,f.root+'/accept',{});
+  await acceptInvitation(request, f.root);
   const draft=await post(api,tasks+'/drafts',{issue:17,mr:8,environment:'production'});
   const url=tasks+'/'+draft.id, reason='核对范围选错';
   const cancel=(client,reason)=>client.post(url+'/cancel',{data:{reason}});
@@ -203,7 +204,7 @@ test('网页负责人和项目创建者都可取消，普通成员只读，历�
       const member=user();
       await post(client,'/api/accounts',member);
       await post(admin,f.root+'/members',{account:member.account});
-      await post(client,f.root+'/accept',{});
+      await acceptInvitation(client, f.root);
     }
     await post(maker.request,f.root+'/connection',{token:'full-'+randomUUID()});
     for(const view of [maker,page]) {
@@ -254,7 +255,7 @@ test('草稿可重开修改，旧页面和重复确认不能改动已锁定的�
   const guest=user();
   await post(request,'/api/accounts',guest);
   await post(api,f.root+'/members',{account:guest.account});
-  await post(request,f.root+'/accept',{});
+  await acceptInvitation(request, f.root);
   await page.goto('/projects.html?project='+f.project.id);
   await page.getByLabel('交付票据').fill('17');
   await page.getByRole('button',{name:'新建任务草稿'}).click({timeout:4000});
@@ -364,7 +365,7 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     for(const ctx of [maker,heir]){
       const identity=user();accounts.push(identity.account);
       await post(ctx.request,'/api/accounts',identity);
-      await post(page.request,f.root+'/members',{account:identity.account});await post(ctx.request,f.root+'/accept',{});
+      await post(page.request,f.root+'/members',{account:identity.account});await acceptInvitation(ctx.request, f.root);
       await post(ctx.request,f.root+'/connection',{token:(ctx===heir?'limited':'full')+identity.account});
     }
     await f.stage('manual');
@@ -372,7 +373,7 @@ test('离任后转交，接手人按本人可读报告完成人工核验',async(
     expect((await post(maker.request,url+'/read',confirmation(t))).canComplete).toBe(true);
     expect((await heir.request.post(url+'/complete',{data:{}})).status()).toBe(403);
     expect((await maker.request.post(url+'/transfer',{data:{account:accounts[1]}})).status()).toBe(403);
-    expect((await page.request.delete(f.root+'/members/'+accounts[0])).ok()).toBeTruthy();
+    expect((await removeMembership(page.request, f.root, accounts[0])).ok()).toBeTruthy();
     await f.open();await page.getByLabel('接手成员').selectOption(accounts[1]);await page.getByRole('button',{name:'转交任务'}).click();
     await expect(page.locator('#taskReport h3')).toContainText(accounts[1]);
     const guest=await heir.newPage();await guest.goto('/projects.html?project='+f.project.id);
@@ -543,7 +544,7 @@ test('普通成员先查上线也能看到新增的矛盾结果，查询带运�
   const guest=user();
   await post(request,'/api/accounts',guest);
   await post(page.request,f.root+'/members',{account:guest.account});
-  await post(request,f.root+'/accept',{});
+  await acceptInvitation(request, f.root);
   await post(request,f.root+'/connection',{token:'full-'+randomUUID()});
   await f.stage('passed');
   const task=await f.create(page.request);
@@ -614,7 +615,7 @@ test('原负责人在任时也可转交，保留双方、操作者与清单，�
   const f=await fixture(page,'active-transfer'), guest=user(), api=page.request;
   await post(request,'/api/accounts',guest);
   await post(api,f.root+'/members',{account:guest.account});
-  await post(request,f.root+'/accept',{});
+  await acceptInvitation(request, f.root);
   await post(request,f.root+'/connection',{token:'full-'+guest.account});
   await f.stage('passed');
   const created=await f.create(request),url=f.root+'/tasks/'+created.id;
@@ -643,4 +644,24 @@ test('重开上线问答时隐藏已断开的仓库名',async({page})=>{
   const reopened=await (await api.get(f.root+'/conversations/'+chat.id)).json();
   expect(JSON.stringify(reopened)).not.toContain(f.repo);
   expect(reopened.deliverySources).toEqual([]);
+});
+
+test('旧页撤回过期邀请不会撤销成员当前任期的正式阅读',async({page,request})=>{
+  test.setTimeout(60000);
+  const f=await fixture(page,'read-invite'),api=page.request,guest=user();
+  await post(request,'/api/accounts',guest);
+  await post(api,f.root+'/members',{account:guest.account});
+  await page.goto('/projects.html?project='+f.project.id);
+  const remove=page.getByRole('button',{name:'移除 '+guest.account,exact:true});
+  await expect(remove).toBeVisible();
+  await acceptInvitation(request, f.root);
+  await post(request,f.root+'/connection',{token:'full-'+guest.account});
+  await f.stage('passed');
+  const created=await f.create(request),url=f.root+'/tasks/'+created.id;
+  expect((await post(request,url+'/read',confirmation(created))).canComplete).toBe(true);
+  await remove.click();
+  await expect(page.locator('#error')).toContainText('冲突');
+  expect(await (await request.get(url)).json()).toMatchObject({
+    owner:guest.account,responsibilityVersion:created.responsibilityVersion,read:true,canComplete:true
+  });
 });

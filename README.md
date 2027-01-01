@@ -52,6 +52,7 @@ API 使用会话 cookie。向 `POST /api/accounts` 注册或向 `POST /api/accou
 
 升级前先停止二版应用，备份 H2 文件。默认从原 `SPRING_DATASOURCE_URL`（缺省为 `jdbc:h2:file:./data/manuals`）读取。若移动过数据文件，首次注册前设置 `DELIVERY_LEGACY_URL`，并按需设置 `DELIVERY_LEGACY_USER` 和 `DELIVERY_LEGACY_PASSWORD`。显式指定 `DELIVERY_LEGACY_URL` 后若找不到源库，注册返回 503，修正配置并重启后可重试。Compose 默认兼容全新安装，导入旧库时设置 `DELIVERY_LEGACY_REQUIRED=true`，防止空卷被当成全新工作区。首个成功注册的账号在同一事务内接收二版手册、所有版本、段落、会话和轮次。每类记录都核对数量，导入失败可修复后重新注册。迁移结果保存在 `workspace_import`。旧会话书签和原文偏移沿用，原 H2 文件可供回退。
 
+- 升级后请刷新已打开的项目页面，再核对并确认邀请或移除操作。接口客户端应从当时展示的项目或成员记录取得 `membershipRevision`，在接受邀请、撤回邀请和移除成员时传入 `X-Membership-Revision`。撤回和移除还要传入所见的 `X-Expected-Accepted`，分别为 `false` 和 `true`。缺失或过期时返回 409，重新读取后必须由用户再次确认。移除可以使用 `DELETE /api/projects/{id}/members?account=...`，账号按查询参数编码，原成员路径仍支持带版本的请求。
 - 在「我的项目」接受邀请后即可建文件夹、上传 Markdown 或移动文档。选择「个人手册版本」可把该版分享到项目。项目中可以打开已分享版本，后续个人修订可再次主动分享。
 - 在「查找依据」或「个人问答」输入业务用语，可以限定分支、合并请求、票据或小业务。创建者可以校正模块名称或排除目录。搜索结果可预览命中段落；回答中的链接固定到版本与偏移。开发暂缓和恢复采用当前成员可读的 MR 作者或经办人通知，生效条件另引对应版本原文。
 - GitLab 断连后仍可查个人手册及共享资料。再次打开原问答、搜索结果或引用时，按本人当前权限重新读取证据。

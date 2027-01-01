@@ -11,8 +11,8 @@ const owner={account:'oncall',password:'release-fixture'}, outsider={account:'ou
 const reader={account:'teammate',password:'member-fixture'};
 const repo='delivery/recovery';
 
-async function post(client,url,data) {
-  const response=await client.post(url,{data});
+async function post(client,url,data,headers={}) {
+  const response=await client.post(url,{data,headers});
   expect(response.status(),await response.text()).toBe(200);
   return response.json();
 }
@@ -115,9 +115,11 @@ async function seed(browser,d) {
     const shared=await post(api,root+'/questions',{question:'上线了吗？',scope:{mr:8}});
     await post(api,'/api/accounts',reader);
     await post(api,'/api/account-session',owner);
-    await post(api,root+'/members',{account:reader.account});
+    const invitation=await post(api,root+'/members',{account:reader.account});
     await post(api,'/api/account-session',reader);
-    await post(api,root+'/accept',{});
+    // The pinned release may predate membership revisions.
+    await post(api,root+'/accept',{},invitation.membershipRevision
+      ? {'X-Membership-Revision':invitation.membershipRevision} : {});
     await post(api,'/api/accounts',outsider);
     return {root,id,done:done.id,pending:pending.id,links:finished.snapshots.at(-1).items[0].evidence.map(e=>e.url),shared:shared.id};
   } finally {await session.close();}

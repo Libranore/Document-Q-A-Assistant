@@ -3,17 +3,31 @@ const node = (tag,text) => Object.assign(document.createElement(tag),{textConten
 const params = new URLSearchParams(location.search);
 const id = params.get('project');
 const path = '/api/projects/' + encodeURIComponent(id);
-let account, migrating=false, owner=false;
-async function api(url, method='GET', data) {
-  const response = await fetch(url,{method, cache:'no-store', headers:data ? {'Content-Type':'application/json'} : {}, body:data && JSON.stringify(data)});
+let account, generation, membershipRevision, migrating=false, owner=false;
+const projectAccess=new AbortController();
+async function api(url, method='GET', data, headers={}, signal=projectAccess.signal) {
+  if(generation) headers={...headers,'X-Session-Generation':generation};
+  const response = await fetch(url,{method, signal, cache:'no-store', headers:data ? {...headers,'Content-Type':'application/json'} : headers, body:data && JSON.stringify(data)});
   const runId=response.headers.get("X-Delivery-Run");
-  if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId});
   const text = await response.text();
+  // Check after the whole body arrives, before exposing either data or an error's run ID.
+  // Logging out invalidates the session itself and never returns project content.
+  if(membershipRevision && url!=='/api/account-session') await verifyMembership();
+  else if(response.status===409 && generation) {
+    const current=await fetch('/api/account-session',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+    if(!current.ok || (await current.json()).generation!==generation) {
+      reloadSession();
+      throw new Error('账号已切换');
+    }
+  }
+  projectAccess.signal.throwIfAborted();
+  if (!response.ok) throw Object.assign(new Error(),{status:response.status,runId,body:text});
   const result=text && JSON.parse(text);
   if(runId && result) result.runId=runId;
   return result;
 }
 function fail(error) {
+  if(projectAccess.signal.aborted) return;
   $('error').textContent = ({400:'请核对输入内容。',401:'请先登录或核对账号密码。',403:'无权执行此操作。',404:'资料不存在或目前无权查看。',409:'操作与当前状态冲突。请重新打开并核对最新内容。',429:'交付核对队列积压，请稍后重试。',504:'取材超时，请稍后重新核对。',503:'服务暂时不可用，请稍后重试。'})[error.status] || '操作失败，请稍后重试。';
   if(error.runId) $('error').textContent+=' 运行标识 '+error.runId;
 }
@@ -41,21 +55,57 @@ async function members() {
     const li=node('li','');
     li.append(node('span',m.account+' · '+(m.accepted?'已加入':'待接受')));
     if(m.account!==account) li.append(button('移除 '+m.account,async()=>{
-      await api(path+'/members/'+encodeURIComponent(m.account),'DELETE'); await members();
+      try {
+        await api(path+'/members?account='+encodeURIComponent(m.account),'DELETE',undefined,{
+          'X-Membership-Revision':m.membershipRevision,'X-Expected-Accepted':String(m.accepted)
+        });
+      } catch(error) {
+        if(error.status===409) await members();
+        throw error;
+      }
+      await members();
     }));
     return li;
   }));
 }
+let listRequest=0, listApplied=0, listSnapshot;
 async function home() {
-  $('home').hidden=false;
-  const projects=await api('/api/projects');
+  const request=++listRequest;
+  let projects;
+  try {
+    projects=await api('/api/projects','GET',undefined,{},AbortSignal.timeout(6000));
+  } catch(error) {
+    if(request<=listApplied) return;
+    listApplied=request;
+    listSnapshot=undefined;
+    $('list').replaceChildren();
+    throw error;
+  }
+  if(request<=listApplied) return;
+  listApplied=request;
+  // Include membershipRevision even when a reinvitation has the same name.
+  if(JSON.stringify(projects)===JSON.stringify(listSnapshot)) return;
+  listSnapshot=projects;
   $('list').replaceChildren(...projects.map(p=>{
     const li=node('li',p.name+' ');
     li.append(p.accepted?button('进入项目',()=>go(p.id)):button('接受邀请',async()=>{
-      await api('/api/projects/'+p.id+'/accept','POST',{}); go(p.id);
+      try {
+        await api('/api/projects/'+p.id+'/accept','POST',{}, {'X-Membership-Revision':p.membershipRevision});
+      } catch(error) {
+        if(error.status===409) await home();
+        throw error;
+      }
+      if(listSnapshot?.some(row=>row.id===p.id && row.membershipRevision===p.membershipRevision)) go(p.id);
     }));
     return li;
   }));
+}
+function watchList() {
+  $('home').hidden=false;
+  const refresh=()=>home().catch(fail);
+  setInterval(refresh,3000);
+  document.addEventListener('visibilitychange',refresh);
+  refresh();
 }
 function showChat(chat) {
   const article=node('article','');
@@ -86,6 +136,7 @@ function showChat(chat) {
     if(['running','waiting'].includes(chat.run.status)) {
       const url=path+'/conversations/'+chat.id;
       const stream=new EventSource(url+'/events');
+      projectAccess.signal.addEventListener('abort',()=>stream.close(),{once:true});
       const version=[chat.run.status,chat.run.completed.length,chat.run.calls].join('-');
       stream.addEventListener('progress',async event=>{
         if(!article.isConnected) {stream.close();return;}
@@ -115,8 +166,43 @@ async function unfinished() {
     const item=node('li','');item.append(link);return item;
   }));
 }
+// Each response needs a new check. A poll already in flight may predate the removal.
+async function verifyMembership() {
+  projectAccess.signal.throwIfAborted();
+  try {
+    const response=await fetch(path,{cache:'no-store',redirect:'error',
+      signal:AbortSignal.any([projectAccess.signal,AbortSignal.timeout(4000)]),
+      headers:{'X-Session-Generation':generation}});
+    const project=response.ok && await response.json();
+    if(project.id===id && project.accepted===true && membershipRevision &&
+        project.membershipRevision===membershipRevision && !projectAccess.signal.aborted) return;
+  } catch { /* An unconfirmed membership cannot keep a preview visible. */ }
+  if(!projectAccess.signal.aborted) {
+    projectAccess.abort();
+    const message=node('p','无法访问该项目，请重新核对成员资格或连接。');
+    message.setAttribute('role','alert');
+    const home=node('a','返回项目列表');
+    home.href='/projects.html';
+    document.body.replaceChildren(message,home);
+  }
+  projectAccess.signal.throwIfAborted();
+}
+// A removal on another device cannot reach this tab's BroadcastChannel.
+function watchMembership() {
+  let checking=false;
+  async function check() {
+    if(checking || projectAccess.signal.aborted) return;
+    checking=true;
+    try { await verifyMembership(); }
+    catch { /* verifyMembership has closed the page. */ }
+    finally { checking=false; }
+  }
+  const timer=setInterval(check,3000);
+  document.addEventListener('visibilitychange',check,{signal:projectAccess.signal});
+  projectAccess.signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
+}
 async function start() {
-  try { account=(await api('/api/account-session')).account; }
+  try { ({account,generation}=await api('/api/account-session')); }
   catch(error) { if(error.status!==401) throw error; $('auth').hidden=false; return; }
   $('identity').textContent=account; $('session').hidden=false;
   if(!id && params.has('account')) {
@@ -126,8 +212,11 @@ async function start() {
     await connection();
     return;
   }
-  if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} await home(); return; }
+  if(!id) { const back=params.get('return'); if(back) {const url=new URL(back,location.origin);if(url.origin===location.origin && url.pathname==='/'){location.replace(url);return;}} watchList(); return; }
   const project=await api(path);
+  membershipRevision=project.membershipRevision;
+  await verifyMembership();
+  watchMembership();
   if(params.has('evidence')) {
     const source=path+'/conversations/'+encodeURIComponent(params.get('conversation'))+'/evidence/'+encodeURIComponent(params.get('evidence'));
     const view=await api(source);
@@ -262,14 +351,14 @@ async function connection() {
     if(owner) {
       const detach=button('解除关联',async()=>{
         if(!confirm('解除关联后将停止本项目对此仓库的同步和查询，历史记录会保留。确认解除？')) return;
-        const response=await fetch(path+'/repositories/'+repo.id,{method:'DELETE'});
-        if(response.status===409) {
-          const blocked=await response.json();
+        try { await api(path+'/repositories/'+repo.id,'DELETE'); }
+        catch(error) {
+          if(error.status!==409 || !error.body) throw error;
+          const blocked=JSON.parse(error.body);
           $('error').replaceChildren(blocked.message);
           for(const task of blocked.tasks) $('error').append(' ',button('查看任务 '+task,()=>openTask(task)));
           return;
         }
-        if(!response.ok) throw {status:response.status};
         location.reload();
       });
       detach.setAttribute('aria-label','解除关联 '+repo.path);
@@ -383,7 +472,9 @@ async function browse() {
   if(!value) return;
   const docs=await api(path+'/decisions?business='+encodeURIComponent(value));
   $('decisions').replaceChildren(...docs.map(view=>{
-    const li=node('li',view.document.ref.repository+' · '+view.status+' · '+view.business+' ');li.append(button(view.document.ref.path,()=>preview(view.document)));return li;
+    const li=node('li',view.document.ref.repository+' · '+view.status+' · '+view.business+' ');
+    li.append(button(view.document.ref.path,async()=>{await verifyMembership();preview(view.document);}));
+    return li;
   }));
 }
 handle($('business'),'change',browse);
