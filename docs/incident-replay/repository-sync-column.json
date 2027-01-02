@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b23 第五组，基线 163503f。",
+  "impact": "已有同步失败列的默认值错误，启动仍接受不兼容的定义。",
+  "cause": "启动脚本使用 IF NOT EXISTS，缺少类型、可空性和默认值检查。",
+  "gap": "原有升级测试未断言同步失败列的结构。",
+  "risk": "高，已有同步失败列的默认值错误，启动仍接受不兼容的定义。",
+  "prevention": "在 Flyway 前后校验列定义，空库、旧库和保留已有失败标记的库均要重启复核。",
+  "regression": "mvn package 后执行 npx playwright test tests/explicit-read-upgrade.spec.mjs",
+  "test": {
+    "file": "tests/explicit-read-upgrade.spec.mjs",
+    "anchor": "同步失败列默认值错误时拒绝升级并保留原定义"
+  },
+  "evidence": "基线对默认值 true 的库未拒绝启动。修订后拒绝建立迁移基线，原定义保留。",
+  "pending": "保留本地合成用例，线上出现频率未知。"
+}

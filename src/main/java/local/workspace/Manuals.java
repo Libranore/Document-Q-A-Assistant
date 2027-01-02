@@ -216,6 +216,28 @@ public class Manuals {
         return get(id);
     }
 
+    // Called in the item transaction. Replacing passages and completing the item commit together.
+    public enum Reindex { READY, EMPTY, CHANGED }
+    public Reindex reindex(String owner, UUID version) {
+        var manual = db.sql("""
+                select id from project_manual where owner=? and id=(
+                    select project_id from manual_version where id=?) for update
+                """).params(owner, version).query(UUID.class).optional();
+        if (manual.isEmpty()) return Reindex.CHANGED;
+        var current = db.sql("""
+                select status from manual_version where id=? and not archived
+                and version_number=(select max(version_number) from manual_version where project_id=?) for update
+                """).params(version, manual.get()).query(Status.class).optional();
+        if (current.isEmpty() || current.get() == Status.RECEIVED || current.get() == Status.PROCESSING)
+            return Reindex.CHANGED;
+        if (current.get() == Status.EMPTY) return Reindex.EMPTY;
+        db.sql("delete from passage where version_id=?").param(version).update();
+        index(version);
+        if (!"READY".equals(db.sql("select status from manual_version where id=?").param(version).query(String.class).single()))
+            throw new IllegalStateException("Incomplete index");
+        return Reindex.READY;
+    }
+
     @Transactional
     public void index(UUID id) {
         String source = sourceText(id);

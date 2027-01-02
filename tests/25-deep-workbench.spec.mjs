@@ -1,5 +1,28 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { startApp, stop } from './runtime-app.mjs'
+
+// These cases hold GitLab requests between confirmation and publication.
+// Keep the explicit sync in project(), but isolate the evidence snapshot from
+// the shared app's three-second background sync. Ticket 47 tests actual changes.
+const port = 27525
+const baseURL = 'http://127.0.0.1:' + port
+test.use({ baseURL })
+let app
+test.beforeAll(async ({ playwright }) => {
+  app = startApp(port, 18174, {
+    SERVER_ADDRESS: '127.0.0.1', DELIVERY_REDIS_URL: 'redis://127.0.0.1:18174/12',
+    DELIVERY_SYNC_PERIOD_MS: '3600000', DELIVERY_INCREMENTAL_PERIOD_MS: '3600000',
+  })
+  const api = await playwright.request.newContext({ baseURL })
+  try {
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+      { timeout: 25000 }).toBe(200)
+  } finally {
+    await api.dispose()
+  }
+})
+test.afterAll(async () => { if (app) await stop(app) })
 
 async function post(api, url, data) {
   const res = await api.post(url, { data })
@@ -33,6 +56,36 @@ test('直接调用也要确认，快速不发模型请求', async ({ request: ap
 const fixture = token => 'http://127.0.0.1:18173/deep?token=' + token
 const reads = async (api, token) => (await (await api.get(fixture(token))).json()).reads
 const target = { ...deep, scope: { ...scope, issue: 52, mr: 52 } }
+
+test('深度查证不采信其他 MR 或依赖未满足的同名测试', async ({ request: api }) => {
+  const token = 'pat-25010'
+  const root = await project(api, token)
+  for (const variant of ['mismatch', 'dependency']) {
+    await api.put(fixture(token) + '&fixture=' + variant)
+    await api.delete(fixture(token))
+    const chat = await post(api, root + '/questions', target)
+    expect(chat.answer).toContain('未核实')
+    expect(chat.answer).not.toContain('测试通过')
+    expect(await reads(api, token)).not.toContain('tests-' + 'c'.repeat(40))
+    expect(chat.deliverySources.some(s => s.quote.includes('构建原文'))).toBe(false)
+  }
+})
+
+test('同一场景第十三条测试与前面冲突时保留两方证据', async ({ request: api }) => {
+  const token = 'pat-25011'
+  const root = await project(api, token)
+  await api.put(fixture(token) + '&fixture=conflict')
+  await api.delete(fixture(token))
+  const chat = await post(api, root + '/questions', target)
+  const history = await (await api.get(root + '/conversations/' + chat.id)).json()
+  for (const result of [chat, history]) {
+    expect(result.answer).toContain('测试冲突')
+    expect(result.answer).toContain('截断')
+    const quotes = result.deliverySources.map(s => s.quote)
+    expect(quotes.some(q => q.endsWith('pass'))).toBe(true)
+    expect(quotes.some(q => q.endsWith('fail'))).toBe(true)
+  }
+})
 
 test('确认后独立读取并行，等最新 SHA 后匹配测试，旧版不查', async ({ page }, info) => {
   const api = page.request

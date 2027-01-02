@@ -99,6 +99,15 @@ test('按仓库、MR 和提交限定 V3，实际调用不旁查其他版本、�
       expect(path).toMatch(/^\/api\/v4\/projects\/21(?:$|\/repository\/tree\?per_page=1$|\/repository\/files\/Spec.md\?ref=|\/merge_requests\/128(?:$|\/notes\/31$))/)
       if (path.includes('/repository/files/')) expect(path).toContain(merge.sha)
     }
+    for (const question of ['CI/CD 结果如何？', 'I/O 失败怎么处理？', '本仓库的 CI/CD 失败怎么处理？', 'TCP/IP 协议有何要求？', 'CI/CD.']) {
+      const answer = await post(api,root+'/questions/selected',{question,scope})
+      expect(answer.selection.merges).toEqual([merge])
+      expect(answer.question).toBe(question)
+      expect(answer.answer).not.toContain('99 次')
+    }
+    for (const question of ['team/frontend 的结果', '改查 V4', '改查 CI/CD', '切换到 TCP/IP', 'CI/CD!128', '仓库：CI/CD', 'CI/CD 以及 team/pay']) {
+      expect((await api.post(root+'/questions/selected',{data:{question,scope}})).status()).toBe(400)
+    }
     const first = await post(api, root + '/questions', { question: '限定范围验收，已经上线了吗？', scope })
     expect(first.answer).toContain('部署状态未知')
     expect(first.scope).toContain('!128')
@@ -195,32 +204,74 @@ test('独立页面失权时清除未发仓库和问题，不静默扩围', async
   } finally { await api.delete(state) }
 })
 
-test('明确优先后只补查所选仓库、MR 与提交相符的部署，追问保留范围', async ({ request: api }) => {
+test('明确优先后只补查所选仓库、MR 与提交相符的部署，追问保留范围', async ({ playwright }) => {
   test.setTimeout(100000)
-  const { root } = await setup(api)
-  await post(api, '/api/gitlab/token', { token: 'pat-9826' })
-  await post(api, root + '/repositories', { repositoryIds: [32, 31, 21] })
-  await post(api, root + '/sync', {})
-  const draft = await post(api, root + '/tasks/drafts', {
-    issueRepositoryId: 32, issue: 12, environment: 'production', configuration: 'blue',
-    mergeRequests: [{ repositoryId: 31, mr: 12 }, { repositoryId: 21, mr: 12 }],
-  })
-  await post(api, root + '/tasks/' + draft.id + '/start', { version: 1 })
-  const options = await (await api.get(root + '/materials')).json()
-  const merge = options.find(m => m.repositoryId === 31 && m.mr === 12)
-  expect(merge).toBeTruthy()
-  const question = '上线了吗？'
-  const ask = (mode, conversationId) => post(api, root + '/questions', { question, conversationId, scope: { mode, references: [merge] } })
-  const strict = await ask('strict')
-  expect(strict.answer).toContain('部署状态未知')
-  expect(strict.deliverySources).toEqual([])
-  const next = await ask('prefer', strict.id)
-  expect(next.scope).toContain('补查来源')
-  expect(next.answer).toContain('已上线')
-  expect(next.deliverySources.some(s => s.quote === '部署 #73')).toBe(true)
-  expect(next.selection.merges).toEqual([merge])
-  expect(next.previousId).toBe(strict.id)
-  const follow = await post(api, root + '/questions', { question, conversationId: next.id })
-  expect(follow.previousId).toBe(next.id)
-  expect(follow.selection.merges).toEqual([merge])
+  const { startApp, stop } = await import('./runtime-app.mjs')
+  const app = startApp(26623, 18174, { DELIVERY_SYNC_PERIOD_MS: '3600000' })
+  const api = await playwright.request.newContext({ baseURL: 'http://127.0.0.1:26623' })
+  try {
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(), { timeout: 25000 }).toBe(200)
+    const { root } = await setup(api)
+    await post(api, '/api/gitlab/token', { token: 'pat-9826' })
+    await post(api, root + '/repositories', { repositoryIds: [32, 31, 21] })
+    await post(api, root + '/sync', {})
+    const draft = await post(api, root + '/tasks/drafts', {
+      issueRepositoryId: 32, issue: 12, environment: 'production', configuration: 'blue',
+      mergeRequests: [{ repositoryId: 31, mr: 12 }, { repositoryId: 21, mr: 12 }],
+    })
+    await post(api, root + '/tasks/' + draft.id + '/start', { version: 1 })
+    const options = await (await api.get(root + '/materials')).json()
+    const merge = options.find(m => m.repositoryId === 31 && m.mr === 12)
+    expect(merge).toBeTruthy()
+    const question = '上线了吗？'
+    const ask = (mode, conversationId) => post(api, root + '/questions', { question, conversationId, scope: { mode, references: [merge] } })
+    const strict = await ask('strict')
+    expect(strict.answer).toContain('部署状态未知')
+    expect(strict.deliverySources).toEqual([])
+    // Advance the repository generation after the selected source was checked, before commit.
+    const gate = 'http://127.0.0.1:18173/hold-repository?key=9826/31/merge'
+    await api.put(gate)
+    const stale = api.post(root + '/questions', { data: {
+      question, conversationId: strict.id, scope: { mode: 'prefer', references: [merge] },
+    } })
+    try {
+      await expect.poll(async () => (await (await api.get(gate)).json()).reading).toBe(true)
+      await post(api, root + '/sync', {})
+    } finally {
+      await api.delete(gate)
+    }
+    expect((await stale).status()).toBe(404)
+    const history = await api.get(root + '/conversations?history=true')
+    expect((await history.json()).map(item => item.id)).toEqual([strict.id])
+    const next = await ask('prefer', strict.id)
+    expect(next.scope).toContain('补查来源')
+    expect(next.answer).toContain('已上线')
+    expect(next.deliverySources.some(s => s.quote === '部署 #73')).toBe(true)
+    expect(next.selection.merges).toEqual([merge])
+    expect(next.previousId).toBe(strict.id)
+    const follow = await post(api, root + '/questions', { question, conversationId: next.id })
+    expect(follow.previousId).toBe(next.id)
+    expect(follow.selection.merges).toEqual([merge])
+  } finally {
+    await stop(app)
+    await api.dispose()
+  }
+})
+
+test('选材提交与普通问答校验相同来源和会话，拒绝时不新增轮次',async({request:api,baseURL})=>{
+  const {root,pages}=await setup(api)
+  const calls=async()=> (await api.get('http://127.0.0.1:18082/selection-count')).json()
+  const before=await calls()
+  const data={question:'限定范围验收，正式环境支付失败后最多重试几次？',scope:{mode:'strict',references:pages}}
+  const ask=headers=>api.post(root+'/questions/selected',{data,headers})
+  for(const headers of [{Origin:'https://other.invalid'},{Origin:'null'},{'Sec-Fetch-Site':'cross-site'}]) {
+    expect((await ask(headers)).status()).toBe(403)
+  }
+  expect((await ask({'X-Session-Generation':'expired'})).status()).toBe(409)
+  expect(await (await api.get(root+'/conversations?history=true')).json()).toEqual([])
+  expect(await calls()).toBe(before)
+  const ok=await ask({Origin:new URL(baseURL).origin})
+  expect(ok.status()).toBe(200)
+  expect(ok.headers()['cache-control']).toContain('no-store')
+  expect((await ok.json()).answer).toContain('3 次')
 })

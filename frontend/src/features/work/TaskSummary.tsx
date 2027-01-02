@@ -1,3 +1,5 @@
+import { Remember } from '@/app/Recent'
+import { FollowButton } from '@/app/Follows'
 import { Report } from './Report'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -30,6 +32,7 @@ function useFacts({ generation, project, task, revision, cursor }: Query) {
     ? '/projects/' + encodeURIComponent(project) + '/tasks/' + encodeURIComponent(task) + '/summary'
     : '/overview' + (params.size ? '?' + params : '')
   return useQuery({
+    meta: task ? undefined : { live: 'overview', params: { project, cursor } },
     queryKey: [generation, project ?? 'me', 'workbench', task ?? 'overview', revision, cursor],
     queryFn: async ({ signal }): Promise<Facts> => {
       const response = await fetch('/api/workbench' + path, {
@@ -87,6 +90,7 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
   const { evidence } = result.data.sections
   return (
     <>
+      <Remember generation={generation} kind="task" project={task.projectId} id={task.taskId} />
       <p className="mt-3 font-medium">{projectName} · 交付任务 {task.taskId.slice(0, 8)}</p>
       <p className="mt-1 text-sm text-muted">截至 {time(result.data.asOf)} · 仅预览，不记录正式阅读</p>
       <div className="my-5 rounded-xl bg-sidebar p-4">
@@ -112,6 +116,7 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
       <h2 className="mt-6 mb-2">下一步</h2>
       <p>{current.nextAction}</p>
       {current.state !== 'DRAFT' && <Report projectId={current.projectId} taskId={current.taskId} generation={generation} />}
+      <div className="mt-4"><FollowButton generation={generation} project={task.projectId} kind="task" id={task.taskId} /></div>
       <Button className="mt-5" variant="outline" onClick={() => result.refetch()}>
         <RefreshCw size={15} />刷新摘要
       </Button>
@@ -122,7 +127,7 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
 function TaskRow({ personal, ...preview }: Preview & { personal: boolean }) {
   const { go } = useWorkspace()
   const { task, projectName } = preview
-  const [open, setOpen] = useState(false)
+  const [reading, setReading] = useState<string>()
   return (
     <div className="entry flex flex-wrap">
       <div className="min-w-0 flex-1 basis-48">
@@ -136,11 +141,12 @@ function TaskRow({ personal, ...preview }: Preview & { personal: boolean }) {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {personal && <Button variant="link" onClick={() => go(task.projectId)}>进入项目</Button>}
-        <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog open={!!reading} onOpenChange={open => setReading(open ? preview.revision : undefined)}>
           <DialogTrigger asChild><Button variant="outline">查看摘要</Button></DialogTrigger>
           <DialogContent className="inset-y-0 right-0 max-h-dvh w-full p-5 sm:w-[480px] sm:p-7">
             <DialogTitle className="pr-10 text-xl">任务摘要</DialogTitle>
-            <TaskDetails {...preview} setOpen={setOpen} />
+            {reading && reading !== preview.revision && <p role="status">交付列表有新动态，请核对当前版本。</p>}
+            <TaskDetails {...preview} revision={reading ?? preview.revision} setOpen={open => { if (!open) setReading(undefined) }} />
           </DialogContent>
         </Dialog>
       </div>
