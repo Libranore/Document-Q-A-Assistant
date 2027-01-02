@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { request, type Identity } from '@/transport/api'
+import { RequestError, request, type Identity } from '@/transport/api'
 import { Button } from '@/ui/button'
 
 const endpoint = '/api/workbench/answer-detail'
@@ -20,6 +20,10 @@ function usePreference(identity: Identity) {
   })
 }
 
+function unavailable(error: Error | null) {
+  return error instanceof RequestError && [404, 405, 501].includes(error.status)
+}
+
 export function DefaultDetail({ identity }: { identity: Identity }) {
   const client = useQueryClient()
   const preference = usePreference(identity)
@@ -34,6 +38,7 @@ export function DefaultDetail({ identity }: { identity: Identity }) {
       client.setQueryData(key, value)
     },
   })
+  if (unavailable(preference.error)) return null
   if (preference.isError) return <p>无法读取回答偏好。<Button variant="link" onClick={() => preference.refetch()}>重试</Button></p>
   if (!preference.data) return <p>正在读取回答偏好…</p>
   return <section className="space-y-1">
@@ -53,6 +58,7 @@ type Props = {
 }
 export function DetailSelect({ identity, initial, value, change, disabled }: Props) {
   const preference = usePreference(identity)
+  if (unavailable(preference.error)) return null
   const current = !preference.isError && preference.data?.detail
   return <label className="block">本题回答详略
     <select className={style} name="detail" disabled={disabled}

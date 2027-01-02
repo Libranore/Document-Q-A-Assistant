@@ -1,0 +1,15 @@
+{
+  "source": "B23 历史修订 #7，在 1f42aec 的本地 JAR 上复现。",
+  "impact": "仓库变化会覆盖未保存的草稿字段。",
+  "cause": "编辑器的 React key 包含整个仓库列表，轮询刷新后组件重新挂载。",
+  "gap": "只验证已保存的选择和仓库授权，遗漏无关仓库变化时的本地输入。",
+  "risk": "高，仓库变化会覆盖未保存的草稿字段。",
+  "prevention": "按任务切换编辑器，清理已失权的临时选择，保存前禁止开始。",
+  "regression": "按项目说明启动本地替身并打包后执行 npx playwright test tests/10-workbench.spec.mjs -g \"轮询新仓库\"。",
+  "test": {
+    "file": "tests/10-workbench.spec.mjs",
+    "anchor": "轮询新仓库不清空草稿，临时 MR 撤权后移除，另一标签锁定后停止编辑"
+  },
+  "evidence": "1f42aec 上轮询后需求编号从 42 回退到 12。本轮修复后同用例通过。",
+  "pending": "未进行盲审。"
+}
