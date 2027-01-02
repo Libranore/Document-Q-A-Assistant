@@ -5,7 +5,7 @@ import { Organization } from './Organization'
 import { HistoryPicker, Privacy, personalSummary, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, BookOpen, Plus } from 'lucide-react'
 import { type Identity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
@@ -137,6 +137,10 @@ export function PersonalHistory({ identity, assistant, initial }: { identity: Id
     controller.current?.abort()
     stopping.current?.abort()
   }, [])
+  const client = useQueryClient()
+  const refreshLibrary = () => client.invalidateQueries({
+    queryKey: [identity.generation, 'me', 'manuals'], exact: true,
+  })
   const manuals = usePersonal<Manual[]>(identity, 'manuals', !assistant || !!assistant.host)
   const entries = usePersonal<Entry[]>(identity, 'conversations', true, () => true)
   const history = usePersonal<Turn[]>(identity, 'conversations/' + (id ?? ''), !!id,
@@ -242,6 +246,7 @@ export function PersonalHistory({ identity, assistant, initial }: { identity: Id
         Object.entries(snapshot).some(([key, number]) =>
           current.data.find(m => m.id === key)?.latestAvailableVersion?.number !== number)) {
         fail('请重新核对手册和版本。')
+        if (!current.isError) await refreshLibrary()
         return
       }
       const override = input && input === queued?.input ? input.detail : detail
@@ -266,7 +271,7 @@ export function PersonalHistory({ identity, assistant, initial }: { identity: Id
         fail(queued && input === queued.input
           ? '手册或会话状态已变化，排队问题未发送。'
           : '手册或会话状态已变化，请核对版本和会话后再发送。')
-        await Promise.all([manuals.refetch(), id && history.refetch()])
+        await Promise.all([manuals.refetch(), refreshLibrary(), id && history.refetch()])
       } else fail('回答未完成，请从历史核实结果后再试。')
     } finally {
       if (!abort.signal.aborted) {
