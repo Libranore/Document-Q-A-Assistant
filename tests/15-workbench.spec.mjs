@@ -50,18 +50,29 @@ test('个人简报只确认已展示的变化，预取、跨窗口和迟到的�
 })
 
 test('已核实失败的待办保留 P0，本地简报不降级也不返回受限测试结论',async({request:api})=>{
-  await register(api);
+  const {account}=await register(api);
   const {id}=await post(api,'/api/projects',{name:'本地职责'});
   const root='/api/projects/'+id,repo='delivery/duty-'+randomUUID().replaceAll('-','');
   await post(api,root+'/repository',{repository:repo});
   await post(api,root+'/connection',{token:'full-'+repo});
   expect((await api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage:'failed'}})).ok()).toBe(true);
-  await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  const task=await post(api,root+'/tasks',{issue:17,mr:8,environment:'production'});
+  await post(api,'/api/workbench/todos/'+id+'/'+task.id,{assignee:account,term:task.responsibilityVersion,version:0});
   const duties=await (await api.get('/api/workbench/todos')).json();
   expect(duties.items.find(item=>item.role==='confirm').priority).toBe('P0');
   const brief=await read(api);
   expect(brief.counts.open).toBe(1);
   expect(brief.highlights.open[0].reason).toContain('证据状态未知');
+  expect(brief.highlights.open[0].reason).toContain('确认 ·');
+  expect(brief.highlights.open[0].reason).toContain('补证 ·');
+  expect(brief.highlights.open[0].reason).toContain('核对测试和运行版本');
+  const failure=task.snapshots.at(-1).items.flatMap(i=>i.evidence).find(e=>e.url.includes('/81/'));
+  await api.post('http://127.0.0.1:18173/delivery-stage',{params:{repo,stage:'explained',corrects:failure.digest}});
+  expect((await api.get(root+'/tasks/'+task.id)).ok()).toBeTruthy();
+  const remaining=await read(api);
+  expect(remaining.counts.open).toBe(1);
+  expect(remaining.highlights.open[0].reason).toContain('确认 ·');
+  expect(remaining.highlights.open[0].reason).not.toContain('补证 ·');
   expect(JSON.stringify(brief.highlights)).not.toMatch(/P[0-3]|测试失败|证据冲突/);
 })
 
@@ -166,9 +177,9 @@ import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {startApp,stop} from './runtime-app.mjs';
 
-test('自然日边界、分页与同刻变化，最后一页以前不发查看回执',async({request},info)=>{
+test('自然日边界、分页与同刻变化，每页只确认已展示的变化',async({request},info)=>{
   test.setTimeout(90000);
-  const port=18265,base='http://127.0.0.1:'+port;
+  const port=26514,base='http://127.0.0.1:'+port;
   const jar=resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar');
   const url='jdbc:h2:file:'+info.outputPath('timeline')+';MODE=PostgreSQL;WRITE_DELAY=0';
   const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:info.outputDir,encoding:'utf8',windowsHide:true});
@@ -205,7 +216,7 @@ test('自然日边界、分页与同刻变化，最后一页以前不发查看�
     const query=async params=>(await request.get(base+path,{params})).json();
     const today=await query({});
     expect(today.counts).toMatchObject({open:1,changes:11});
-    expect(today.receipt).toBeNull();
+
     expect(today.items).toHaveLength(10);
     const week=await query({window:'week'});
     expect(week.counts).toMatchObject({open:1,changes:13});
@@ -213,8 +224,15 @@ test('自然日边界、分页与同刻变化，最后一页以前不发查看�
     const end=await query({cursor:today.nextCursor});
     expect(new Set([...today.items,...end.items].map(item=>item.key)).size).toBe(11);
     await post(request,base+path+'/seen',end.receipt);
+    expect((await query({})).items).toEqual(today.items);
+    await post(request,base+path+'/seen',today.receipt);
     expect((await query({})).items).toEqual([]);
     expect((await query({window:'week'})).previous).toBeNull();
+    await post(request,base+path+'/seen',week.receipt);
+    const last=await query({window:'week',cursor:week.nextCursor});
+    expect(last.items).toHaveLength(3);
+    await post(request,base+path+'/seen',last.receipt);
+    expect((await query({window:'week'})).items).toEqual([]);
     await stop(app);
     // Simulate an event timestamped before the read but only committed after the acknowledgement.
     const late="insert into delivery_task_event select task,15,'转交',actor,assignee,'"+at(0)+"' from delivery_task_event where seq=1";
@@ -227,3 +245,97 @@ test('自然日边界、分页与同刻变化，最后一页以前不发查看�
     expect((await query({})).items).toEqual([]);
   } finally {if(app) await stop(app)}
 })
+
+test('撤权重邀后即使项目集合完全一致也不能确认旧简报',async({page,request})=>{
+  const api=page.request;
+  await register(api);
+  const {id}=await post(api,'/api/projects',{name:'重新加入'});
+  const root='/api/projects/'+id;
+  const {account}=await register(request);
+  const join=async()=>{
+    await post(api,root+'/members',{account});
+    await post(request,root+'/accept');
+  };
+  await join();
+  const projectBefore=await read(request,{project:id});
+  const before=await read(request);
+  expect(before.joined).toEqual({[id]:'重新加入'});
+  expect((await api.delete(root+'/members/'+account)).ok()).toBe(true);
+  await join();
+  expect((await request.post(path+'/seen',{data:before.receipt})).status()).toBe(409);
+  expect((await request.post(path+'/seen',{data:projectBefore.receipt})).status()).toBe(409);
+  expect((await read(request,{project:id})).previous).toBeNull();
+  const after=await read(request);
+  expect(after.previous).toBeNull();
+  expect(after.joined).toEqual(before.joined);
+  expect(after.accessRevision).not.toBe(before.accessRevision);
+  await post(request,path+'/seen',after.receipt);
+  expect((await read(request)).previous).toBe(after.asOf);
+});
+
+test('个人简报收集变化时短暂可见的项目不得进入统计和回执',async({request},info)=>{
+  test.setTimeout(120000);
+  const port=18265,base='http://127.0.0.1:'+port;
+  const jar=resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar');
+  const url='jdbc:h2:file:'+info.outputPath('transient')+';MODE=PostgreSQL;WRITE_DELAY=0';
+  const run=(cmd,...args)=>execFileSync(cmd,args,{cwd:info.outputDir,encoding:'utf8',windowsHide:true});
+  const h2=run('jar','tf',jar).split(/\r?\n/).find(f=>/^BOOT-INF\/lib\/h2-.*\.jar$/.test(f));
+  run('jar','xf',jar,h2);
+  let app;
+  async function boot(){
+    app=startApp(port,18174,{DELIVERY_JDBC_URL:url,DELIVERY_DB_USER:'',DELIVERY_DB_PASSWORD:''});
+    await expect.poll(async()=> (await request.get(base+'/projects.html').catch(()=>null))?.status(),
+      {timeout:30000}).toBe(200);
+  }
+  const user={account:'window-'+randomUUID(),password:'test-member'};
+  try {
+    await boot();
+    await post(request,base+'/api/accounts',user);
+    const {id}=await post(request,base+'/api/projects',{name:'短时可见'});
+    const root=base+'/api/projects/'+id;
+    await post(request,root+'/repository',{repository:'team/pay'});
+    await post(request,root+'/connection',{token:'task-'+randomUUID()});
+    await post(request,root+'/tasks',{issue:51,mr:1,environment:'production'});
+    await stop(app);
+    // In this isolated H2 fixture the membership exists only during the event query.
+    const sql="alter table delivery_member rename to fixture_members;"+
+      "create view delivery_member as select * from fixture_members where exists("+
+      "select 1 from information_schema.sessions where session_id=session_id()"+
+      " and lower(executing_statement) like '%join delivery_task_event%')";
+    expect(run('java','-cp',h2,'org.h2.tools.Shell','-url',url,'-user','','-password','','-sql',sql)).not.toContain('Error:');
+    await boot();
+    await post(request,base+'/api/account-session',user);
+    const response=await request.get(base+path);
+    expect(response.status(),await response.text()).toBe(409);
+    expect(await response.text()).not.toContain('短时可见');
+  } finally {if(app) await stop(app)}
+});
+
+test('双栏逐页确认变化，查看第一页不吞未展示的下一页',async({page},info)=>{
+  const api=page.request;
+  const {id,task,owner}=await fixture(api);
+  for(let version=0;version<11;version++) {
+    await post(api,'/api/workbench/todos/'+id+'/'+task.id,{
+      assignee:owner.account,term:task.responsibilityVersion,version,due:'2030-02-'+String(version+1).padStart(2,'0')
+    });
+  }
+  const displayed=()=>page.waitForResponse(r=>r.url().endsWith(path+'/seen') && r.request().method()==='POST',{timeout:10000});
+  const first=displayed();
+  await page.goto('/workbench/');
+  expect((await first).status()).toBe(200);
+  const rows=page.getByRole('list',{name:'本次变化'}).getByRole('listitem');
+  await expect(rows).toHaveCount(10);
+  const remaining=await read(api);
+  expect(remaining.items).toHaveLength(2);
+  const heading=page.getByRole('heading',{name:'上次查看后变化'});
+  await heading.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath('brief-first.png')});
+  const last=displayed();
+  await page.getByRole('button',{name:'继续查看变化'}).click();
+  expect((await last).status()).toBe(200);
+  await expect(rows).toHaveCount(2);
+  await expect(heading).toBeFocused();
+  await expect(rows.first()).toBeInViewport();
+  expect((await read(api)).items).toEqual([]);
+  await page.screenshot({path:info.outputPath('brief-last.png')});
+});

@@ -4,7 +4,7 @@ import { spawn, execFileSync } from 'node:child_process'
 
 // Run the official CLI against the test's copy of the config and fresh storage.
 // Do not attach to a pre-existing daemon or expose a socket beyond loopback.
-export function elastic(info) {
+export function elastic(info, httpPort = 19331, transportPort = 19335) {
   const home = resolve(process.env.KEYWORD_ES_HOME)
   const conf = info.outputPath('config')
   cpSync(resolve(home, 'config'), conf, { recursive: true })
@@ -16,7 +16,7 @@ export function elastic(info) {
       '-Des.path.home=' + home, '-Des.path.conf=' + conf, '-Des.distribution.type=' + (windows ? 'zip' : 'tar'),
       '-cp', resolve(home, 'lib/*') + delimiter + resolve(home, 'lib/cli-launcher/*'),
       'org.elasticsearch.launcher.CliToolLauncher', '-Enetwork.host=127.0.0.1',
-      '-Ediscovery.type=single-node', '-Ehttp.port=19331', '-Etransport.port=19335',
+      '-Ediscovery.type=single-node', '-Ehttp.port=' + httpPort, '-Etransport.port=' + transportPort,
       '-Expack.security.enabled=false', '-Expack.security.autoconfiguration.enabled=false',
       '-Expack.ml.enabled=false', '-Eingest.geoip.downloader.enabled=false',
       '-Epath.data=' + info.outputPath('data'), '-Epath.logs=' + info.outputPath('logs'),

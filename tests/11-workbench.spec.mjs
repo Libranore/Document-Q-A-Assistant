@@ -1,6 +1,12 @@
 import { test, expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
+import { startApp, stop } from './runtime-app.mjs'
+
 const git = 'http://127.0.0.1:18173'
 const login = api => post(api, '/api/accounts', { account: 'report-' + randomUUID(), password: 'report-test' })
 async function post(api, url, data = {}) {
@@ -124,4 +130,97 @@ test('单仓完整报告仅明确阅读精确版本后生效，旧入口共用�
   expect(await legacy()).toMatchObject({ read: true, completed: false, history: task.history })
   await panel.getByRole('button', { name: '返回摘要' }).click()
   await expect(trigger).toBeFocused()
+})
+
+test('同一抽屉两轮访问复核不新增快照、阅读、历史或模型请求，辅助仓撤权后不可阅读', async ({ browser }, info) => {
+  test.setTimeout(120000)
+  const port = 24509
+  const baseURL = 'http://127.0.0.1:' + port
+  const page = await browser.newPage({ baseURL })
+  const api = page.request
+  const jar = resolve(process.env.MANUAL_TEST_JAR || 'target/manual-workspace-0.1.0.jar')
+  const file = info.outputPath('report')
+  const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: info.outputDir, encoding: 'utf8', windowsHide: true })
+  const h2 = run('jar', 'tf', jar).split(/\r?\n/).find(name => /^BOOT-INF\/lib\/h2-.*\.jar$/.test(name))
+  run('jar', 'xf', jar, h2)
+  const db = 'jdbc:h2:file:' + file.replaceAll('\\', '/') + ';MODE=PostgreSQL;AUTO_SERVER=TRUE'
+  const password = randomUUID()
+  let calls = 0
+  const model = createServer(async (req, res) => {
+    calls++
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const response = await fetch('http://127.0.0.1:18082/v1/chat/completions', {
+      method: 'POST', body, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-only' },
+    })
+    res.writeHead(response.status, { 'Content-Type': response.headers.get('content-type') || 'application/json' })
+    res.end(Buffer.from(await response.arrayBuffer()))
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  const endpoint = 'http://127.0.0.1:' + model.address().port + '/v1/chat/completions'
+  const app = startApp(port, 18174, {
+    JAVA_TOOL_OPTIONS: (process.env.JAVA_TOOL_OPTIONS ?? '') + ' -Dh2.bindAddress=127.0.0.1',
+    DELIVERY_JDBC_URL: db, DELIVERY_DB_USER: 'synthetic', DELIVERY_DB_PASSWORD: password,
+    WORKBENCH_ENABLED: 'true', DELIVERY_SYNC_PERIOD_MS: '3600000',
+    MANUAL_MODEL_URL: endpoint,
+    MANUAL_MODEL_GRANTS: [endpoint, 'test-model', 'projects', 'question,manual,code,log', 0].join('|'),
+  })
+  const revoke = state(976, 21, 'revoke')
+  try {
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+      { timeout: 35000 }).toBe(200)
+    const { url } = await multi(api, 976)
+    const task = url.split('/').at(-1)
+    expect(task).toMatch(/^[a-f0-9-]{36}$/)
+    function stored() {
+      const rows = run('java', '-cp', h2, 'org.h2.tools.Shell', '-url', db, '-user', 'synthetic', '-password', password,
+        '-sql', `select count(*) as snapshots from delivery_task_snapshot where task='${task}';
+          select viewed_revision, viewed_by, viewed_at, completed from delivery_task where id='${task}';
+          select seq, action, actor, assignee, occurred from delivery_task_event where task='${task}' order by seq`)
+      expect(rows).not.toContain('Error:')
+      expect(rows).toMatch(/SNAPSHOTS\s+[1-9]/i)
+      expect(rows).toMatch(/null\s*\| null\s*\| null\s*\| FALSE/i)
+      return { rows: rows.replace(/\(\d+ (?:rows?|rows? affected), \d+ ms\)/g, ''), calls }
+    }
+    await page.goto('/workbench/')
+    await page.getByRole('button', { name: '查看摘要' }).click()
+    const opened = page.waitForResponse(r => r.url().endsWith(url + '/report'))
+    await page.getByRole('button', { name: '查看完整报告' }).click()
+    const baseline = await (await opened).json()
+    expect(baseline).toMatchObject({ read: false, canRead: true })
+    const panel = page.getByRole('dialog', { name: '完整报告' })
+    await expect(panel).toContainText('team/pay')
+    const before = stored()
+    expect(before.calls).toBeGreaterThan(0)
+    // New evidence should be considered only when explicitly refreshing the report.
+    const { versions, revision, items } = baseline.snapshots.at(-1)
+    await post(api, git + '/integration?user=976', [{
+      environment: 'production', configuration: 'blue', scenario: items[1].scenario, result: 'pass', versions,
+    }])
+    for (let i = 0; i < 2; i++) {
+      const response = await page.waitForResponse(r => r.url().endsWith(url + '/report/access'))
+      expect(response.status()).toBe(200)
+      expect(stored()).toEqual(before)
+      await expect(panel).toContainText('team/pay')
+    }
+    console.log({ checks: 2, snapshots: baseline.snapshots.length, history: baseline.history.length,
+      read: baseline.read, modelCallsAtOpen: before.calls, modelCallsAfterChecks: calls })
+    await api.post(revoke)
+    await expect(page.locator('body')).not.toContainText('team/pay', { timeout: 15000 })
+    const partial = await post(api, url + '/report')
+    expect(partial).toMatchObject({ read: false, canRead: false })
+    expect(JSON.stringify(partial)).not.toContain('team/pay')
+    const data = { versions, revision, responsibilityVersion: baseline.responsibilityVersion }
+    expect((await api.post(url + '/read', { data })).status()).toBe(409)
+    expect(stored()).toEqual(before)
+  } finally {
+    try {
+      await api.delete(revoke)
+      await post(api, git + '/integration?user=976', [])
+    } finally {
+      model.close()
+      await Promise.all([page.close(), stop(app)])
+    }
+  }
 })

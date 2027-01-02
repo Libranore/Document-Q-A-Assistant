@@ -16,11 +16,12 @@ export type Manual = {
 export type Document = { id: string; filename: string; folder: string | null; version: number; sharedPersonal: boolean; knowledge?: boolean }
 export type Published = Pick<Version, 'number' | 'filename'>
 
-export function libraryApi(generation: string, recheck: () => void) {
+export function libraryApi(generation: string, recheck: () => void, membership?: string) {
   async function request<T>(path: string, options: RequestInit): Promise<T> {
     const response = await fetch('/api/' + path, {
       ...options, redirect: 'error', cache: 'no-store',
-      headers: { ...options.headers, 'X-Session-Generation': generation },
+      headers: { ...options.headers, 'X-Session-Generation': generation,
+        ...(membership && { 'X-Membership-Revision': membership }) },
     })
     if (!response.ok) {
       if ([401, 403, 404, 409].includes(response.status)) recheck()

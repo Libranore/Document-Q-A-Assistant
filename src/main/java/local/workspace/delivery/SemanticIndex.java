@@ -45,6 +45,8 @@ final class SemanticIndex {
         if(model!=null) log.info("语义索引空间 {}，允许读取 {}",space,active);
     }
 
+    String space() {return space;}
+    String target(String slot) {return slot.equals("v1")?space:space+"-v2";}
     boolean enabled() {return active;}
     String config() {return active?CONFIG+"+semantic/"+space:CONFIG;}
 
@@ -61,6 +63,7 @@ final class SemanticIndex {
                 where b.event_id=k.event_id and k.obsolete
                 """);
             if(model==null) return;
+            String space=target(IndexRollout.active(data));
             var pending=data.db.query("""
                 select k.event_id,v.body from keyword_outbox k
                 join delivery_document d on d.id=k.document and d.project=k.project
@@ -69,24 +72,26 @@ final class SemanticIndex {
                     (select 1 from semantic_build b where b.space_id=? and b.event_id=k.event_id)
                 order by k.occurred_at limit 4
                 """,(r,i)->new Pending(r.getString(1),r.getString(2)),space);
-            for(var item:pending) publish(item);
+            for(var item:pending) publish(space,item.event,item.body,false);
         } catch(DataAccessException unavailable) {
             log.warn("语义索引未完成，稍后重试");
         }
     }
 
-    private void publish(Pending item) {
+    void publish(String space,String event,String body,boolean rebuild) {
         var rows=new ArrayList<Row>();
-        var chunks=SemanticChunks.split(item.body,size);
-        for(var chunk:chunks) model.vector(chunk.text(item.body))
+        var chunks=SemanticChunks.split(body,size);
+        for(var chunk:chunks) model.vector(chunk.text(body))
             .ifPresent(vector->rows.add(new Row(chunk.start(),chunk.end(),vector)));
-        String digest=digest(item.body);
+        String digest=digest(body);
         data.tx.executeWithoutResult(status->{
             var locked=data.db.queryForList("""
                 select event_id from keyword_outbox where event_id=? and not obsolete for update
-                """,String.class,item.event);
-            if(locked.isEmpty() || mapper.begin(space,item.event,digest,!chunks.isEmpty())==0) return;
-            for(var row:rows) mapper.insert(space,item.event,row.start,row.end,row.vector);
+                """,String.class,event);
+            if(locked.isEmpty()) return;
+            if(rebuild) data.db.update("delete from semantic_build where space_id=? and event_id=?",space,event);
+            if(mapper.begin(space,event,digest,!chunks.isEmpty())==0) return;
+            for(var row:rows) mapper.insert(space,event,row.start,row.end,row.vector);
         });
     }
 
@@ -94,9 +99,10 @@ final class SemanticIndex {
     private record Match(int start,int end,double score) {}
     private static final Result UNAVAILABLE=new Result(List.of(),"语义索引未就绪，已保留原检索。");
 
-    Result locate(String question,DecisionInquiry.Plan plan,List<Document> docs,CandidateSearch.Scope scope) {
+    Result locate(String slot,String question,DecisionInquiry.Plan plan,List<Document> docs,CandidateSearch.Scope scope) {
         var empty=new Result(List.of(),"");
         if(!active || QuickLookup.quick(question) || QuickLookup.analysis(question)) return empty;
+        String space=target(slot);
         var query=model.vector(question);
         if(query.isEmpty()) return empty;
         String env=plan.scope().isBlank()?environment(question):plan.scope();

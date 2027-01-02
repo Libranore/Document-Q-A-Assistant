@@ -90,6 +90,33 @@ test('严格选材定位旧版段落和偏移，撤销时收回已打开的原�
   await expect(page.locator('body')).not.toContainText('支付失败后重试 3 次。', { timeout: 14000 })
 })
 
+test('新增失败证据使当前摘要与正文同时标明冲突，原报告保留历史结论', async ({ page }, info) => {
+  const api = page.request
+  const root = await project(api)
+  const repo = 'delivery/answers-' + randomUUID()
+  await post(api, root + '/repository', { repository: repo })
+  await post(api, root + '/connection', { token: 'full-' + repo })
+  const set = stage => api.post('http://127.0.0.1:18173/delivery-stage', { params: { repo, stage } })
+  expect((await set('passed')).ok()).toBe(true)
+  const task = await post(api, root + '/tasks', { issue: 17, mr: 8, environment: 'production' })
+  const snapshot = task.snapshots.at(-1)
+  expect(snapshot.items[0].test).toBe('通过')
+  expect((await set('failed')).ok()).toBe(true)
+  const question = '是否已经部署到生产环境？'
+  const chat = await post(api, root + '/questions', { question, scope: { mr: 8 } })
+  expect(chat.reports[0].checks[0]).toMatchObject({ test: '结果矛盾', todo: expect.stringContaining('复测') })
+  expect(chat.answer).toContain('新增测试与报告结果矛盾')
+  expect(chat.answer).toContain('历史报告 V' + snapshot.revision + ' · ' + snapshot.at + ' · 通过')
+  const result = await open(page, root, question)
+  await expect(result).toContainText('冲突 · 测试结果矛盾')
+  await expect(result).not.toContainText('测试通过')
+  await result.getByText(/展开交付证据/).click()
+  await expect(result.getByRole('table')).toContainText('结果矛盾')
+  await result.screenshot({ path: info.outputPath('release-conflict.png') })
+  const old = await post(api, root + '/questions/tools/delivery', { task: task.id, revision: snapshot.revision })
+  expect(old.items[0].test).toBe('通过')
+})
+
 test('上线回答分列实际部署、失败测试与原因，保留报告版本和原始代码', async ({ page }, info) => {
   const api = page.request
   const root = await project(api)
