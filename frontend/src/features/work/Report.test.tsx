@@ -50,8 +50,12 @@ function openWorkbench(command: (url: string, options: RequestInit) => Response,
     if (!options.method && url === '/api/workbench/follows') return Response.json([])
     if (!options.method && url.startsWith('/api/workbench/notifications?'))
       return Response.json({ items: [], unread: 0, nextCursor: null })
-    if (url === root + '/summary') onSummary?.()
-    if (url === '/api/workbench/overview' || url === root + '/summary') return Response.json(facts)
+    if (url === root + '/summary') {
+      onSummary?.()
+      return Response.json({ ...facts, accessRevision: 'summary-1' })
+    }
+    if (url === root + '/summary/access') return Response.json({ accessRevision: 'summary-1' })
+    if (url === '/api/workbench/overview') return Response.json(facts)
     if (!options.method && (url.startsWith('/api/workbench/activity?') || url.startsWith('/api/workbench/todos?')))
       return Response.json({ items: [] })
     return command(url, options)

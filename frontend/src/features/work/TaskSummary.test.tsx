@@ -14,10 +14,11 @@ const overview = {
   asOf: '2026-12-21T06:00:00Z', factsRevision: 'r1',
   sections: { tasks: { coverage: 'complete', items: [task] }, evidence: { coverage: 'unknown', items: [] } },
 }
+const localSummary = { ...overview, accessRevision: 'access-1' }
 const summary = {
-  ...overview, factsRevision: 'r2', sections: {
+  ...localSummary, factsRevision: 'r2', sections: {
     ...overview.sections, evidence: {
-      coverage: 'partial', items: [{ repository: 'team/pay', mr: 42, sha: 'abc1234', at: task.at }],
+      coverage: 'partial', items: [{ repository: 'team/pay', mr: 42, sha: 'abc1234', at: task.at, accessKey: 'pay' }],
     },
   },
 }
@@ -34,7 +35,9 @@ function openWorkbench(
       return new Response(null, { status: 409 })
     if (url === '/api/projects') return Response.json([project])
     if (url.startsWith('/api/workbench/overview')) return readOverview(new URL(url, location.origin))
-    if (url === '/api/workbench/projects/' + project.id + '/tasks/' + task.taskId + '/summary') return readSummary()
+    const path = '/api/workbench/projects/' + project.id + '/tasks/' + task.taskId + '/summary'
+    if (url === path) return readSummary()
+    if (url === path + '/access') return Response.json({ accessRevision: localSummary.accessRevision })
     return new Response(null, { status: 404 })
   })
   const user = userEvent.setup()
@@ -64,6 +67,25 @@ test('从个人概览进入项目后，键盘展开部分可见的摘要并返�
   await waitFor(() => expect(trigger).toHaveFocus())
 })
 
+test('缺少访问版本或来源凭据时不展示摘要，重新取得完整数据后可读', async () => {
+  const { evidence } = summary.sections
+  const unverified = { ...evidence, items: [{ ...evidence.items[0], accessKey: '' }] }
+  const responses = [
+    { ...summary, accessRevision: null },
+    { ...summary, sections: { ...summary.sections, evidence: unverified } },
+    summary,
+  ]
+  const user = openWorkbench(async () => Response.json(responses.shift()))
+  await user.click(await screen.findByRole('button', { name: '查看摘要' }))
+  const drawer = within(await screen.findByRole('dialog', { name: '任务摘要' }))
+  for (let i = 0; i < 2; i++) {
+    expect(await drawer.findByRole('alert')).toHaveTextContent('无法读取任务摘要')
+    expect(drawer.queryByText(/team\/pay/)).not.toBeInTheDocument()
+    await user.click(drawer.getByRole('button', { name: '重试' }))
+  }
+  expect(await drawer.findByText(/team\/pay/)).toBeVisible()
+})
+
 test('摘要刷新先隐藏上次的依据，权限变更后不会恢复，重试仍可读本地状态', async () => {
   let respond!: (response: Response) => void
   const pending = new Promise<Response>(resolve => { respond = resolve })
@@ -80,7 +102,7 @@ test('摘要刷新先隐藏上次的依据，权限变更后不会恢复，重�
   respond(new Response(null, { status: 409 }))
   expect(await drawer.findByRole('alert')).toHaveTextContent('权限')
   expect(drawer.queryByText(/team\/pay/)).not.toBeInTheDocument()
-  read = async () => Response.json(overview)
+  read = async () => Response.json(localSummary)
   await user.click(drawer.getByRole('button', { name: '重试' }))
   expect(await drawer.findByText('等待核对')).toBeVisible()
   expect(drawer.getByText('未知')).toBeVisible()
@@ -118,7 +140,7 @@ test('可从个人列表直接预览指定项目任务，关闭后迟到的旧�
   const first = within(await screen.findByRole('dialog', { name: '任务摘要' }))
   await first.findByText('正在读取摘要…')
   await user.keyboard('{Escape}')
-  read = async () => Response.json(overview)
+  read = async () => Response.json(localSummary)
   await user.click(trigger)
   const second = within(await screen.findByRole('dialog', { name: '任务摘要' }))
   await second.findByText('未知')

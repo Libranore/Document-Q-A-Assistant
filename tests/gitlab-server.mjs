@@ -187,7 +187,7 @@ createServer(async(req,res)=>{
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if (userId === 9929 && updates.has('9929/timeout') && url.pathname.endsWith('/repository/tree')) return send({}, 504)
   if(match && !allowed(projectPath)) return send({},403);
-  if((userId === 4101 || (userId >= 25001 && userId <= 25011) || [9908,928,56001,4301,4302,4303,4304,4305,4306,4307,919,921,922,923,924,925,926,9836,9837,9838,9839,9842,9843,9844,9823,9824,9825,9826,971,972,975,976,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if((userId === 4101 || (userId >= 25001 && userId <= 25011) || [9901,9902,9911,9912,9913,9914,9915,9916,9908,928,56001,4301,4302,4303,4304,4305,4306,4307,919,921,922,923,924,925,926,9836,9837,9838,9839,9842,9843,9844,9823,9824,9825,9826,971,972,975,976,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
     if(userId===9908 || userId===928) {

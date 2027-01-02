@@ -192,14 +192,18 @@ class RepositorySync {
             UUID.randomUUID().toString(),id,account);
     }
     void unavailable(String id,String account,Access access) {
-        markUnavailable(id,account,access,false);
+        unavailable(id,account,access.id(),access.generation,access.primary);
     }
-    private void markUnavailable(String id,String account,Access access,boolean failed) {
+    // A denied source retires the observed generation. A late sync cannot restore it.
+    void unavailable(String id,String account,long repository,String generation,boolean primary) {
+        markUnavailable(id,account,repository,generation,primary,false);
+    }
+    private void markUnavailable(String id,String account,long repository,String generation,boolean primary,boolean failed) {
         data.tx.executeWithoutResult(tx->{
             if(data.db.update("""
-                update delivery_repository_sync set healthy=false,sync_failed=(sync_failed or ?)
+                update delivery_repository_sync set healthy=false,sync_failed=(sync_failed or ?),generation=?
                 where project=? and account=? and instance=? and repository_id=? and generation=?
-                """,failed,id,account,git.host,access.id(),access.generation)==1 && access.primary)
+                """,failed,failed?generation:UUID.randomUUID().toString(),id,account,git.host,repository,generation)==1 && primary)
                 data.db.update("update delivery_connection set healthy=false where project=? and account=?",id,account);
         });
     }
@@ -440,7 +444,7 @@ class RepositorySync {
                 return true;
             }));
         } catch(RuntimeException e) {
-            if(batch==null || batch.current()) markUnavailable(id,account,access,true);
+            if(batch==null || batch.current()) markUnavailable(id,account,access.id(),access.generation,access.primary,true);
             if(propagateToolErrors && e instanceof ResponseStatusException failure && failure.getStatusCode().is5xxServerError()) throw failure;
             return false;
         }

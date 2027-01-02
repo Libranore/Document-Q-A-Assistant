@@ -2,7 +2,7 @@ import { Remember } from '@/app/Recent'
 import { FollowButton } from '@/app/Follows'
 import { Report } from './Report'
 import { useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ClipboardList, RefreshCw } from 'lucide-react'
 import { type Space, useWorkspace } from '@/app/session'
 import { RequestError } from '@/transport/api'
@@ -24,6 +24,9 @@ type Facts = {
 
 type Query = { generation: string; project?: string; task?: string; revision?: string; cursor?: string }
 
+// Identical permissions and sources can recur across reads, even when access changed in flight.
+let summaryRead = 0
+
 function useFacts({ generation, project, task, revision, cursor }: Query) {
   const params = new URLSearchParams()
   if (project) params.set('project', project)
@@ -34,14 +37,17 @@ function useFacts({ generation, project, task, revision, cursor }: Query) {
   return useQuery({
     meta: task ? undefined : { live: 'overview', params: { project, cursor } },
     queryKey: [generation, project ?? 'me', 'workbench', task ?? 'overview', revision, cursor],
-    queryFn: async ({ signal }): Promise<Facts> => {
+    queryFn: async ({ signal }): Promise<Facts & { readId?: number }> => {
       const response = await fetch('/api/workbench' + path, {
         signal, headers: { 'X-Session-Generation': generation }, cache: 'no-store', redirect: 'error',
       })
       if (!response.ok) throw new RequestError(response.status)
       const facts: Facts = await response.json()
       if (!facts.sections?.tasks || !facts.sections.evidence) throw new Error('无法核实任务摘要')
-      return facts
+      if (!task) return facts
+      if (!facts.accessRevision || facts.sections.evidence.items.some(item => !item.accessKey))
+        throw new Error('无法核实摘要访问权限')
+      return { ...facts, readId: ++summaryRead }
     },
   })
 }
@@ -53,11 +59,13 @@ function time(at: string | null) {
 type Preview = { task: Task; generation: string; revision: string; projectName: string }
 
 export function TaskDetails({ task, generation, revision, projectName, setOpen }: Omit<Preview, 'task'> & { task: Pick<Task, 'projectId' | 'taskId'>; setOpen: (open: boolean) => void }) {
+  const client = useQueryClient()
   const result = useFacts({ generation, project: task.projectId, task: task.taskId, revision })
-  const access = result.data?.accessRevision
-  const sources = [...new Set(result.data?.sections.evidence.items.map(item => item.accessKey))].join(',')
+  const summary = result.isSuccess && result.isFetchedAfterMount && !result.isFetching ? result.data : undefined
+  const access = summary?.accessRevision
+  const sources = [...new Set(summary?.sections.evidence.items.map(item => item.accessKey))].join(',')
   const check = useQuery({
-    queryKey: [generation, task.projectId, 'summary-access', task.taskId, access, sources],
+    queryKey: [generation, task.projectId, 'summary-access', task.taskId, summary?.readId, access, sources],
     enabled: !!access,
     refetchInterval: 2000,
     queryFn: async ({ signal }) => {
@@ -66,19 +74,28 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
       const headers = new Headers({ 'X-Session-Generation': generation })
       if (sources) headers.set('X-Preview-Sources', sources)
       const response = await fetch(path, {
-        signal, headers, cache: 'no-store', redirect: 'error',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]), headers, cache: 'no-store', redirect: 'error',
       })
       if (!response.ok) throw new RequestError(response.status)
       return (await response.json()).accessRevision === access
     },
   })
-  const invalid = check.isError || check.data === false
-  useEffect(() => { if (invalid) setOpen(false) }, [invalid, setOpen])
+  const denied = result.error instanceof RequestError && [401, 403, 404].includes(result.error.status)
+  const invalid = denied || check.isError || check.data === false
+  useEffect(() => {
+    if (!invalid) return
+    setOpen(false)
+    // Reset the enclosing project list before revealing the overview behind this drawer.
+    // Shell hides the old space and verifies the session and membership again.
+    void client.resetQueries({
+      queryKey: [generation], predicate: query => query.queryKey[2] === 'projects',
+    })
+  }, [invalid, client, generation, setOpen])
   if (invalid) return null
-  const current = result.data?.sections.tasks.items.find(item =>
+  const current = summary?.sections.tasks.items.find(item =>
     item.taskId === task.taskId && item.projectId === task.projectId)
-  if (result.isPending || result.isFetching) return <p role="status">正在读取摘要…</p>
-  if (result.isError || !current) {
+  if (result.isFetching || (!result.isError && check.data !== true)) return <p role="status">正在读取摘要…</p>
+  if (!summary || !current) {
     const changed = result.error instanceof RequestError && [401, 403, 404, 409].includes(result.error.status)
     return (
       <div role="alert" className="mt-5">
@@ -87,12 +104,12 @@ export function TaskDetails({ task, generation, revision, projectName, setOpen }
       </div>
     )
   }
-  const { evidence } = result.data.sections
+  const { evidence } = summary.sections
   return (
     <>
       <Remember generation={generation} kind="task" project={task.projectId} id={task.taskId} />
       <p className="mt-3 font-medium">{projectName} · 交付任务 {task.taskId.slice(0, 8)}</p>
-      <p className="mt-1 text-sm text-muted">截至 {time(result.data.asOf)} · 仅预览，不记录正式阅读</p>
+      <p className="mt-1 text-sm text-muted">截至 {time(summary.asOf)} · 仅预览，不记录正式阅读</p>
       <div className="my-5 rounded-xl bg-sidebar p-4">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="rounded bg-tint px-2 py-0.5 text-link">{states[current.state]}</span>
@@ -162,6 +179,7 @@ export function TaskSummary({ identity, current, joined }: Space) {
     heading.current?.focus()
     setCursor(next)
   }
+  const stalePage = cursor && result.error instanceof RequestError && [400, 409].includes(result.error.status)
   const tasks = result.data?.sections.tasks
   const nextCursor = result.isSuccess ? tasks?.nextCursor : null
   const names = new Map(joined.map(p => [p.id, p.name]))
@@ -172,6 +190,7 @@ export function TaskSummary({ identity, current, joined }: Space) {
         {result.isSuccess && <span className="ml-auto text-sm text-muted">截至 {time(result.data.asOf)}</span>}
       </div>
       {result.isPending ? <p role="status" className="empty">正在读取交付任务…</p> :
+        stalePage ? <p className="empty" role="status">任务范围已变化，请返回首页重新查看。</p> :
         result.isError ? <div className="empty">无法读取交付任务。<Button variant="link" onClick={() => result.refetch()}>重试</Button></div> :
         tasks && <>
           {tasks.coverage !== 'complete' && <p className="text-muted">任务范围{coverage[tasks.coverage]}</p>}
