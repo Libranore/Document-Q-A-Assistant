@@ -49,7 +49,7 @@ const libraryRoutes = [
   { path: '(?:/api/conversations/' + objectId + '|' + conversation + ')/organization', methods: ['POST'] },
   { path: '/api/conversations/' + objectId + '|' + conversation, methods: ['DELETE'] },
   { path: '/api/conversations(?:/' + objectId + ')?|' + personal + version + '/source/[0-9]+', methods: ['GET'] },
-  { path: library + '/(?:materials|repositories|conversations(?:[?]history=true)?)', methods: ['GET'] },
+  { path: library + '/(?:materials|repositories|conversations(?:[?]history=true(?:&offset=[1-9][0-9]{0,8})?)?)', methods: ['GET'] },
   { path: conversation + '(?:/events|/evidence/[a-f0-9]{64}(?:[?]expand=true)?)?', methods: ['GET'] },
   { path: library + '/questions/prepare', methods: ['POST'] },
   { path: '/api/questions|' + library + '/questions(?:/selected)?[?]background=true|' + conversation + '/(?:resume|stop|retry)', methods: ['POST'] },

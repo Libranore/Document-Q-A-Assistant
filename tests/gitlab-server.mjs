@@ -233,6 +233,15 @@ createServer(async(req,res)=>{
     }
     if(!path && updates.has(userId+'/metadata-offline-'+id)) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
+    // Pause only the first MR read. A concurrent synchronization must still be able to read it.
+    const gate=key+'/merge';
+    if(path.startsWith('/merge_requests/12') && heldRepositories.has(gate) && !readingRepositories.has(gate)) {
+      readingRepositories.add(gate);
+      try {
+        while(heldRepositories.has(gate) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));
+      } finally { readingRepositories.delete(gate); }
+      if(res.destroyed) return;
+    }
     if(path==='/repository/tree' && heldRepositories.has(key)) {
       readingRepositories.add(key);
       while(heldRepositories.has(key) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));

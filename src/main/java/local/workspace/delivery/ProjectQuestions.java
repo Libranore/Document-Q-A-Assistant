@@ -119,6 +119,23 @@ class ProjectQuestions {
     private static final Pattern NUMBER=Pattern.compile("(?i)(?:MR|需求|票据|合并请求)?\\s*([#!])([1-9][0-9]{0,8})(?![0-9])");
     private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:markdown|md)(?![A-Za-z0-9_])");
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
+    private static final Pattern TERM=Pattern.compile("(?i)CI/CD|I/O|TCP/IP|HTTP/HTTPS|SSL/TLS|A/B|B/S|C/S|AC/DC|UI/UX");
+    private static final Pattern SOURCE_BEFORE=Pattern.compile("(?:改查|换成|我问的是|我指的是|切换到|仓库)\\s*[:：]?\\s*$");
+    private static final Pattern SOURCE_AFTER=Pattern.compile("^\\s*(?:[!#]\\d+|仓库)");
+
+    // Match selectors at this occurrence only. A technical term can coexist with a real project path.
+    private static boolean ordinaryTerm(String text,java.util.regex.Matcher match) {
+        String term=match.group().replaceFirst("[.]+$","");
+        return TERM.matcher(term).matches()
+            && !SOURCE_BEFORE.matcher(text).region(0,match.start()).find()
+            && !SOURCE_AFTER.matcher(text).region(match.start()+term.length(),text.length()).find();
+    }
+    private static String namedRepository(String question) {
+        var text=QuickLookup.withoutPaths(question);
+        var match=REPOSITORY.matcher(text);
+        while(match.find()) if(!ordinaryTerm(text,match)) return match.group();
+        return null;
+    }
     @GetMapping("/materials")
     List<ProjectEvidence.Merge> materials(@PathVariable String id,HttpServletRequest request) {
         return evidence.materials(id,Accounts.current(request));
@@ -151,7 +168,7 @@ class ProjectQuestions {
             throw new ResponseStatusException(BAD_REQUEST,"请明确选择优先模式后再补查");
         if(base.mode()!=null) {
             checkSelection(last,base);
-            if(base.strict() && REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
+            if(base.strict() && namedRepository(input.question)!=null)
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {
                 var version=VERSION.matcher(QuickLookup.withoutPaths(input.question));
@@ -186,7 +203,7 @@ class ProjectQuestions {
             // Never match a displayed version by filename or fall back to a different project.
             if(base.repositoryId()!=null && base.repositoryId()!=0 || base.mr()!=null || base.issue()!=null
                     || base.path()!=null || branch!=null && !branch.isBlank()
-                    || NUMBER.matcher(input.question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
+                    || NUMBER.matcher(input.question).find() || namedRepository(input.question)!=null)
                 throw new ResponseStatusException(BAD_REQUEST);
             var scope=new ProjectEvidence.Scope("",null,null,business,0L,null,pages);
             evidence.questionSources(id,account,at,scope);
@@ -225,8 +242,7 @@ class ProjectQuestions {
             path=file.group();
             query=query.replace(path,"").strip();
         }
-        var named=REPOSITORY.matcher(QuickLookup.withoutPaths(query));
-        String name=named.find()?named.group():null;
+        String name=namedRepository(query);
         var scope=new ProjectEvidence.Scope(branch,mr,issue,business,selected,path);
         var choices=new ArrayList<Candidate>();
         boolean partial=false;
@@ -400,14 +416,22 @@ class ProjectQuestions {
     // The old endpoint lists only unfinished runs. A history title must not expose
     // a repository the current viewer can no longer read, even before opening the chat.
     @GetMapping(value="/conversations",params="history=true")
-    List<HistoryEntry> history(@PathVariable String id,HttpServletRequest request) {
+    List<HistoryEntry> history(@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(id,account);
+        String[] offsets=request.getParameterValues("offset");
+        if(offsets!=null && (offsets.length!=1 || !offsets[0].matches("[1-9][0-9]{0,8}")))
+            throw new ResponseStatusException(BAD_REQUEST);
+        int offset=offsets==null?0:Integer.parseInt(offsets[0]);
         if (!Boolean.TRUE.equals(data.db.queryForObject(
             "select exists(select 1 from delivery_chat where project=? and account=?)",Boolean.class,id,account)))
             return List.of();
         var readable=readableRepositories(id,account);
-        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+        // A renamed thread can include restricted turns on another page. Authorize the full chain first.
+        var rows=authorizedHistory(id,account,readable,taskSources(id,account));
+        int end=Math.min(offset+20,rows.size());
+        if(end<rows.size()) response.setHeader("X-History-Next",Integer.toString(end));
+        return rows.subList(Math.min(offset,end),end).stream()
             .map(item -> item.organization().revision()==0 ? new HistoryEntry(item.id(),item.question(),null) : item)
             .toList();
     }
@@ -562,7 +586,7 @@ class ProjectQuestions {
     // Check GitLab's project path before stripping API paths and URL hosts.
     private static final Pattern GITLAB_LINK=Pattern.compile("(?i)(https?://[^/\\s?#]+)/([a-z0-9_.%/-]+)");
     private static boolean mentionsRepository(String question) {
-        return GITLAB_LINK.matcher(question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find();
+        return GITLAB_LINK.matcher(question).find() || namedRepository(question)!=null;
     }
     private boolean visibleNames(String question,Map<Long,String> readable) {
         var links=GITLAB_LINK.matcher(question);
@@ -583,8 +607,9 @@ class ProjectQuestions {
                 return false;
             }
         }
-        var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
-        while(names.find()) if(!readable.containsValue(names.group())) return false;
+        var text=FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" ");
+        var names=REPOSITORY.matcher(text);
+        while(names.find()) if(!ordinaryTerm(text,names) && !readable.containsValue(names.group())) return false;
         return true;
     }
 
