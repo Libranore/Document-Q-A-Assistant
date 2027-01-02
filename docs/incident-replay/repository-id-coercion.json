@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b23 第五组，基线 163503f。",
+  "impact": "提交仓库编号 31.5 被截断为 31，可能修改非目标仓库。",
+  "cause": "仓库列表直接反序列化为 Long，允许浮点数向整数转换。",
+  "gap": "原用例未覆盖非整数、溢出或混合格式。",
+  "risk": "高，提交仓库编号 31.5 被截断为 31，可能修改非目标仓库。",
+  "prevention": "两个关联入口、解除及后台同步只接收正整数或规范十进制整数字符串。拒绝后核对关联和任务未变化。",
+  "regression": "mvn package 后执行 npx playwright test tests/07-workbench.spec.mjs",
+  "test": {
+    "file": "tests/07-workbench.spec.mjs",
+    "anchor": "关联、解除不将非整数仓库编号截断为其他仓库"
+  },
+  "evidence": "基线关联 31.5 返回 200，修订后返回 400，合法字符串 31 仍可关联。",
+  "pending": "保留本地合成用例，线上出现频率未知。"
+}

@@ -4,7 +4,7 @@ import { Button } from '@/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import type { Identity } from '@/transport/api'
 import type { Entry, Turn } from './api'
-import { Organization } from './Organization'
+import { Organization, type HistoryPaging } from './Organization'
 
 const channel = 'private-history-removed'
 export function useRemoval(onRemove: (ids: string[]) => void) {
@@ -18,6 +18,7 @@ export function useRemoval(onRemove: (ids: string[]) => void) {
 }
 
 export function HistoryPicker(props: {
+  paging?: HistoryPaging
   identity: Identity; project?: string; entries: Entry[]; disabled: boolean; open: (id: string) => void
 }) {
   return <details className="my-2 text-sm">

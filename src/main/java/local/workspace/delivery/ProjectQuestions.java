@@ -119,9 +119,45 @@ class ProjectQuestions {
     private static final Pattern NUMBER=Pattern.compile("(?i)(?:MR|需求|票据|合并请求)?\\s*([#!])([1-9][0-9]{0,8})(?![0-9])");
     private static final Pattern FILE=Pattern.compile("(?i)[\\p{L}0-9_./-]+\\.(?:markdown|md)(?![A-Za-z0-9_])");
     private static final Pattern REPOSITORY=Pattern.compile("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+");
+    private static final Pattern TERM=Pattern.compile("(?i)CI/CD|I/O|TCP/IP|HTTP/HTTPS|SSL/TLS|A/B|B/S|C/S|AC/DC|UI/UX");
+    private static final Pattern SOURCE_BEFORE=Pattern.compile("(?:改查|换成|我问的是|我指的是|切换到|仓库)\\s*[:：]?\\s*$");
+    private static final Pattern SOURCE_AFTER=Pattern.compile("^\\s*(?:[!#]\\d+|仓库)");
+
+    // Match selectors at this occurrence only. A technical term can coexist with a real project path.
+    private static boolean ordinaryTerm(String text,java.util.regex.Matcher match) {
+        String term=match.group().replaceFirst("[.]+$","");
+        return TERM.matcher(term).matches()
+            && !SOURCE_BEFORE.matcher(text).region(0,match.start()).find()
+            && !SOURCE_AFTER.matcher(text).region(match.start()+term.length(),text.length()).find();
+    }
+    private static String namedRepository(String question) {
+        var text=QuickLookup.withoutPaths(question);
+        var match=REPOSITORY.matcher(text);
+        while(match.find()) if(!ordinaryTerm(text,match)) return match.group();
+        return null;
+    }
     @GetMapping("/materials")
     List<ProjectEvidence.Merge> materials(@PathVariable String id,HttpServletRequest request) {
         return evidence.materials(id,Accounts.current(request));
+    }
+
+    private static void checkSelection(ProjectEvidence.Scope last,ProjectEvidence.Scope base) {
+        if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
+                last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
+                last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
+            throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
+        if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
+                (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
+            throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
+    }
+
+    void checkHandoff(String id,String account,String key,ProjectEvidence.Scope scope) {
+        if(key==null) return;
+        var last=recommendationContext(id,key,account);
+        checkSelection(last.scope(),scope);
+        if(last.cutoff()!=null || !Set.of("complete","stopped").contains(runs.progress(key).status())
+                || readableTurns(id,account).stream().noneMatch(row->row.id().equals(key)))
+            throw new ResponseStatusException(CONFLICT);
     }
 
     record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices,boolean partial) {}
@@ -131,14 +167,8 @@ class ProjectQuestions {
         if(last!=null && last.mode()!=null && base.mode()==null)
             throw new ResponseStatusException(BAD_REQUEST,"请明确选择优先模式后再补查");
         if(base.mode()!=null) {
-            if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
-                    last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
-                    last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
-                throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
-            if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
-                    (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
-                throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
-            if(base.strict() && REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
+            checkSelection(last,base);
+            if(base.strict() && namedRepository(input.question)!=null)
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {
                 var version=VERSION.matcher(QuickLookup.withoutPaths(input.question));
@@ -173,7 +203,7 @@ class ProjectQuestions {
             // Never match a displayed version by filename or fall back to a different project.
             if(base.repositoryId()!=null && base.repositoryId()!=0 || base.mr()!=null || base.issue()!=null
                     || base.path()!=null || branch!=null && !branch.isBlank()
-                    || NUMBER.matcher(input.question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
+                    || NUMBER.matcher(input.question).find() || namedRepository(input.question)!=null)
                 throw new ResponseStatusException(BAD_REQUEST);
             var scope=new ProjectEvidence.Scope("",null,null,business,0L,null,pages);
             evidence.questionSources(id,account,at,scope);
@@ -212,8 +242,7 @@ class ProjectQuestions {
             path=file.group();
             query=query.replace(path,"").strip();
         }
-        var named=REPOSITORY.matcher(QuickLookup.withoutPaths(query));
-        String name=named.find()?named.group():null;
+        String name=namedRepository(query);
         var scope=new ProjectEvidence.Scope(branch,mr,issue,business,selected,path);
         var choices=new ArrayList<Candidate>();
         boolean partial=false;
@@ -246,9 +275,11 @@ class ProjectQuestions {
                 for(var repo:sources.repositories().entrySet()) {
                     var docs=scoped.stream().filter(d->d.ref().repository().equals(repo.getKey())).toList();
                     if(docs.isEmpty()) continue;
-                    var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false).hits();
+                    var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false,
+                        ()->{}).hits(); // Recheck the whole set after ranking all repositories.
                     if(!hits.isEmpty()) matches.put(repo.getKey(),history.answer(query,plan,hits,at).text());
                 }
+                evidence.recheckRanked(id,account,sources);
                 if(matches.values().stream().distinct().count()>1)
                     matches.keySet().forEach(repo->choices.add(new Candidate(sources.repositories().get(repo),repo)));
                 else if(!matches.isEmpty()) scope=scope.in(sources.repositories().get(matches.keySet().iterator().next()));
@@ -276,6 +307,17 @@ class ProjectQuestions {
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
              HttpServletRequest request,HttpServletResponse response) {
+        return ask(id,input,background,false,request,response);
+    }
+
+    // Preparing a deep question records a decision point, never a runnable job.
+    @PostMapping(value="/questions/prepare",consumes="application/json")
+    Chat prepare(@PathVariable String id,@RequestBody Question input,HttpServletRequest request,HttpServletResponse response) {
+        return ask(id,input,true,true,request,response);
+    }
+
+    private Chat ask(String id,Question input,boolean background,boolean prepare,
+                     HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(id,account);
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
@@ -285,7 +327,8 @@ class ProjectQuestions {
         if(depth.equals("auto") && input.question.matches("(?s).*(交付|测试|验收).*") &&
                 (input.scope!=null && input.scope.issue()!=null || input.question.matches("(?s).*#[0-9].*")) &&
                 (input.scope!=null && input.scope.mr()!=null || input.question.matches("(?s).*![0-9].*"))) depth="deep";
-        if(depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
+        if(prepare && !depth.equals("deep")) throw new ResponseStatusException(BAD_REQUEST);
+        if(!prepare && depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
             throw new ResponseStatusException(PRECONDITION_REQUIRED,"请先确认深度调查范围");
         var prior=input.conversationId==null?null:saved(id,input.conversationId,account);
         if(prior!=null && prior.result.scope()!=null && prior.result.scope().mode()!=null &&
@@ -298,7 +341,7 @@ class ProjectQuestions {
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
             null,List.of(),input.conversationId,resolution.choices,null,null,null,depth,List.of(),detail);
-        if(!depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
+        if(!prepare && !depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
             !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && releaseStatus(input.question) &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
@@ -320,7 +363,7 @@ class ProjectQuestions {
             });
             if(release!=null) return release;
         }
-        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth,detail);
+        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth,detail,prepare);
         if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,depth,List.of(),detail);
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
@@ -350,7 +393,8 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if (REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find() && !visibleNames(original.question,readableRepositories(id,account)))
+        if (mentionsRepository(original.question)
+                && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
             if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
@@ -359,23 +403,37 @@ class ProjectQuestions {
         return new Control(next,runs.progress(next));
     }
     @PostMapping("/conversations/{key}/resume")
-    Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
+    Chat resume(@PathVariable String id,@PathVariable String key,@RequestBody(required=false) JsonNode input,
+                HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
-        saved(id,key,account);
-        if(runs.progress(key).status().equals("paused")) runs.advance(id,key,account);
+        var original=saved(id,key,account);
+        String state=runs.progress(key).status();
+        if("invalid".equals(state)) throw new ResponseStatusException(CONFLICT,InquiryRuns.INVALID);
+        if("deep".equals(original.result.depth()) && Set.of("confirmation","paused").contains(state)) {
+            if(input==null || !input.path("confirmed").booleanValue()) throw new ResponseStatusException(PRECONDITION_REQUIRED);
+            runs.confirm(id,account,key,state,"quick".equals(input.path("depth").asText()),input.path("checkpoint").asText());
+        } else if("paused".equals(state)) runs.advance(id,key,account);
         return conversation(id,key,request,response);
     }
     // The old endpoint lists only unfinished runs. A history title must not expose
     // a repository the current viewer can no longer read, even before opening the chat.
     @GetMapping(value="/conversations",params="history=true")
-    List<HistoryEntry> history(@PathVariable String id,HttpServletRequest request) {
+    List<HistoryEntry> history(@PathVariable String id,HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(id,account);
+        String[] offsets=request.getParameterValues("offset");
+        if(offsets!=null && (offsets.length!=1 || !offsets[0].matches("[1-9][0-9]{0,8}")))
+            throw new ResponseStatusException(BAD_REQUEST);
+        int offset=offsets==null?0:Integer.parseInt(offsets[0]);
         if (!Boolean.TRUE.equals(data.db.queryForObject(
             "select exists(select 1 from delivery_chat where project=? and account=?)",Boolean.class,id,account)))
             return List.of();
         var readable=readableRepositories(id,account);
-        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+        // A renamed thread can include restricted turns on another page. Authorize the full chain first.
+        var rows=authorizedHistory(id,account,readable,taskSources(id,account));
+        int end=Math.min(offset+20,rows.size());
+        if(end<rows.size()) response.setHeader("X-History-Next",Integer.toString(end));
+        return rows.subList(Math.min(offset,end),end).stream()
             .map(item -> item.organization().revision()==0 ? new HistoryEntry(item.id(),item.question(),null) : item)
             .toList();
     }
@@ -408,6 +466,12 @@ class ProjectQuestions {
         });
     }
 
+    List<HistoryEntry> searchableHistory(String id,String account,Map<Long,String> readable) {
+        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+            .filter(entry -> entry.organization().root()!=null)
+            .toList();
+    }
+
     private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
         long arrivalOrder() { return payload.path("followUp").path("arrivalOrder").asLong(0); }
         Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
@@ -437,6 +501,10 @@ class ProjectQuestions {
         }
         projects.require(id,account);
         return sources;
+    }
+
+    List<HistoryEntry> readableTurns(String id,String account) {
+        return searchableHistory(id,account,readableRepositories(id,account));
     }
 
     private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,
@@ -517,9 +585,33 @@ class ProjectQuestions {
         return visible;
     }
 
-    private static boolean visibleNames(String question,Map<Long,String> readable) {
-        var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
-        while(names.find()) if(!readable.containsValue(names.group())) return false;
+    // Check GitLab's project path before stripping API paths and URL hosts.
+    private static final Pattern GITLAB_LINK=Pattern.compile("(?i)(https?://[^/\\s?#]+)/([a-z0-9_.%/-]+)");
+    private static boolean mentionsRepository(String question) {
+        return GITLAB_LINK.matcher(question).find() || namedRepository(question)!=null;
+    }
+    private boolean visibleNames(String question,Map<Long,String> readable) {
+        var links=GITLAB_LINK.matcher(question);
+        while(links.find()) {
+            try {
+                String origin=links.group(1);
+                String path=org.springframework.web.util.UriUtils.decode(links.group(2),java.nio.charset.StandardCharsets.UTF_8);
+                int marker=path.indexOf("/-/");
+                if(marker>=0) path=path.substring(0,marker);
+                else {
+                    // Leave ordinary API and documentation URLs alone.
+                    if(!origin.equalsIgnoreCase(sync.git.host) && !origin.matches("(?i)https?://gitlab[.:-].*")) continue;
+                    path=path.replaceFirst("/+$","").replaceFirst("\\.git$","");
+                    if(!path.contains("/")) continue;
+                }
+                if(!readable.containsValue(path)) return false;
+            } catch(IllegalArgumentException invalid) {
+                return false;
+            }
+        }
+        var text=FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" ");
+        var names=REPOSITORY.matcher(text);
+        while(names.find()) if(!ordinaryTerm(text,names) && !readable.containsValue(names.group())) return false;
         return true;
     }
 
@@ -541,7 +633,7 @@ class ProjectQuestions {
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+        if(!mentionsRepository(question) && !payload.has("deliveryTasks"))
             return published(id,payload)?question:"所选资料不可读";
         return title(id,question,payload,readableRepositories(id,account));
     }
@@ -619,6 +711,16 @@ class ProjectQuestions {
         var saved=view.saved;
         var original=saved.result.answer();
         var scope=saved.result.scope()==null?ProjectEvidence.Scope.ALL:saved.result.scope();
+        if(Set.of("confirmation","invalid").contains(view.run.status())) {
+            var readable=readableRepositories(id,account);
+            var question=title(id,saved.question,tree,readable);
+            boolean hidden=question.equals("所选资料不可读");
+            String range=scope.repositoryId()==null?"":Objects.equals(scope.repositoryId(),0L)?"本地资料 · ":
+                readable.get(scope.repositoryId())+" · ";
+            return new Chat(key,question,"",List.of(),hidden?"":range+scope.label(),view.run,List.of(),
+                saved.result.followUp().previousId(),List.of(),hidden?null:scope.repositoryId(),hidden?null:scope.pages(),
+                hidden || scope.mode()==null?null:scope,saved.result.depth(),List.of(),details.saved(key));
+        }
         if(DeepInvestigation.delivery(saved.result)) {
             var result=deep.display(id,account,scope,saved.result.findings());
             var question=title(id,saved.question,tree,readableRepositories(id,account));
@@ -647,16 +749,21 @@ class ProjectQuestions {
         else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
-            var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
-                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
+            var scoped=evidence.scoped(id,stillVisible,scope);
+            var ranked=search.rank(query,saved.result.plan(),scoped,
+                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true,
+                ()->evidence.recheckRanked(id,account,sources));
             if(!ranked.notice().isBlank()) notice=ranked.notice();
-            var hits=ranked.hits();
+            var hits=historyHits(ranked.hits(),original.citations(),scoped,scope);
             var checked=history.investigate(query,saved.result.plan(),hits,saved.cutoff,scope,saved.result.depth(),decisions);
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
                 text=checked.text();
                 if(remaining.size()!=original.citations().size()) text+="\n这部分资料目前无权查看。";
-                remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
+                remaining.removeIf(link->{
+                    var savedRef=original.citations().get(links.indexOf(link));
+                    return checked.citations().stream().noneMatch(ref->pinnedShared(savedRef)?ref.equals(savedRef):ref.sameVersion(savedRef));
+                });
             }
         }
         if(sources.partial() || original.partial()) text="本次未覆盖全部资料，仅依据可核实的来源回答。\n"+text;
@@ -691,6 +798,34 @@ class ProjectQuestions {
             range+=" · 查询截至 "+saved.cutoff.atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();
         return new Chat(key,unavailable?"所选资料不可读":detailTitle(id,account,saved.question,tree),text,located,unavailable?range:scope.label()+" · "+range,
             view.run,List.of(),follow==null?null:follow.previousId(),List.of(),unavailable?null:scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,saved.result.depth(),List.of(),details.saved(key));
+    }
+    private static boolean pinnedShared(Reference ref) {
+        return ref.kind()==SourceKind.SHARED && ref.start()!=null && ref.end()!=null;
+    }
+    private static List<EvidenceSearch.Hit> historyHits(List<EvidenceSearch.Hit> ranked,List<Reference> citations,
+                                                        List<Document> scoped,ProjectEvidence.Scope scope) {
+        // A new index can change both the best passage and its boundaries. Keep the version's
+        // position among other sources, but use only its authorized, originally cited passages.
+        var pinned=new LinkedHashMap<Reference,List<Document>>();
+        for(var ref:citations) {
+            if(!pinnedShared(ref)) continue;
+            var passages=pinned.computeIfAbsent(ref.range(null,null),key->new ArrayList<>());
+            if(scope.strict() && !scope.selected(ref)) continue;
+            scoped.stream().filter(doc->ref.sameVersion(doc.ref()) && doc.context().accepts(ref.start()))
+                .findFirst().ifPresent(doc->passages.add(slice(doc,ref)));
+        }
+        var hits=new ArrayList<EvidenceSearch.Hit>();
+        for(var hit:ranked) {
+            var passages=pinned.get(hit.document().ref().range(null,null));
+            if(passages==null) hits.add(hit);
+            else {
+                for(var doc:passages) hits.add(new EvidenceSearch.Hit(doc,hit.score(),List.of()));
+                passages.clear();
+            }
+        }
+        // The old index may be disabled or unavailable.
+        for(var passages:pinned.values()) for(var doc:passages) hits.add(new EvidenceSearch.Hit(doc,0,List.of()));
+        return hits;
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();

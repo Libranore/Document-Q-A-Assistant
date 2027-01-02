@@ -109,7 +109,7 @@ public final class ModelPolicy {
         long bytes=(system+raw).getBytes(StandardCharsets.UTF_8).length;
         if(bytes>context) throw deny("context");
         long reserve=(bytes+output+256)*rate;
-        if(reserve>spend) throw deny("spend");
+        if(reserve>spend || (!projects.isEmpty() && reserve>projectSpend)) throw deny("spend");
         return new Lease(raw,reserve,rate,kind,account,projects);
     }
     private void collect(JsonNode node,StringBuilder text) {

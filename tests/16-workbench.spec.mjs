@@ -16,7 +16,7 @@ async function fixture(api) {
   const task=await post(api,root+'/tasks',{issue:51,mr:1,environment:'production'});
   return {owner,id,root,task,url:root+'/tasks/'+task.id};
 }
-test('已加入范围、跨页和窗口隔离，查看只推进已展示空间，返回指标恢复焦点',async({page,request})=>{
+test('已加入范围、跨页和窗口隔离，查看只推进已展示空间，返回指标恢复焦点',async({page,request},info)=>{
   const api=page.request;
   const {root,id}=await fixture(api);
   const {id:other}=await post(api,'/api/projects',{name:'第二项目'});
@@ -58,19 +58,43 @@ test('已加入范围、跨页和窗口隔离，查看只推进已展示空间�
   await page.getByRole('button',{name:'进入项目',exact:true}).click();
   await expect(page.getByRole('heading',{name:'项目动态'})).toHaveCount(1);
   await expect(page.getByRole('heading',{name:'我的交付动态'})).toHaveCount(0);
-  await page.getByRole('button',{name:'近七天'}).click();
+  const seen=[];
+  page.on('request',req=>{
+    if(req.url().endsWith(path+'/seen')) seen.push(req);
+  });
+  async function display(button) {
+    const loaded=page.waitForResponse(r=>{
+      const url=new URL(r.url());
+      return url.pathname===path && !url.searchParams.has('access') && url.searchParams.get('project')===id && url.searchParams.get('window')==='week';
+    });
+    await button.click();
+    const {receipt}=await (await loaded).json();
+    expect(receipt?.token).toBeTruthy();
+    const matching=()=>seen.filter(req=>req.postDataJSON().token===receipt.token);
+    await expect.poll(()=>matching().length).toBe(1);
+    expect((await matching()[0].response()).status()).toBe(200);
+    return matching;
+  }
+  const summarySeen=await display(page.getByRole('button',{name:'近七天'}));
   const metric=page.getByRole('button',{name:'近期资料 11'});
   const main=page.locator('main');
   await main.evaluate(node=>{node.scrollTop=120});
   const position=await main.evaluate(node=>node.scrollTop);
   expect(position).toBeGreaterThan(0);
-  await metric.click();
-  await page.getByRole('button',{name:'下一批动态'}).click();
+  const firstSeen=await display(metric);
+  await page.screenshot({path:info.outputPath('document-detail.png')});
+  const nextSeen=await display(page.getByRole('button',{name:'下一批动态'}));
   await expect(page.getByRole('list',{name:'指标明细'}).getByRole('listitem')).toHaveCount(1);
   await page.getByRole('button',{name:'返回项目指标'}).click();
   await expect(metric).toBeFocused();
   expect(await main.evaluate(node=>node.scrollTop)).toBe(position);
   await expect(page.getByRole('button',{name:'近七天'})).toHaveAttribute('aria-pressed','true');
+  // Allow the returned summary to paint and any scheduled receipt to be sent.
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+  for(const matching of [summarySeen,firstSeen,nextSeen]) {
+    expect(await Promise.all(matching().map(async req=>(await req.response()).status()))).toEqual([200]);
+  }
+  await expect(page.getByText(/查看时间未保存/)).toHaveCount(0);
   await api.delete(root+'/members/'+guest.account);
   expect((await request.get(path,{params:scope})).status()).toBe(404);
 });
@@ -132,10 +156,20 @@ test('相同发布时间按稳定标识跨页，迟到的旧游标在版本改�
     const query=cursor=>request.get(base+'/api/workbench/activity',{params:{
       project:id,window:'week',section:'documents',cursor
     }});
+    const summary=async()=> (await request.get(base+'/api/workbench/activity',{params:{project:id,window:'week'}})).json();
+    const seen=receipt=>post(request,base+'/api/workbench/activity/seen',receipt);
+    const preview=await summary();
+    await seen(preview.receipt);
+    await summary();
     const first=await (await query()).json();
     const next=await (await query(first.nextCursor)).json();
     const items=[...first.items,...next.items];
     expect(items).toHaveLength(12);
+    expect(items.filter(row=>row.fresh).map(row=>row.key)).toEqual(items.slice(3).map(row=>row.key));
+    await seen(next.receipt);
+    expect((await (await query()).json()).items.filter(row=>row.fresh)).toHaveLength(7);
+    await seen(first.receipt);
+    expect((await (await query()).json()).items.filter(row=>row.fresh)).toHaveLength(0);
     expect(new Set(items.map(i=>i.at)).size).toBe(1);
     const keys=items.map(i=>i.key);
     expect(keys).toEqual([...new Set(keys)].sort());

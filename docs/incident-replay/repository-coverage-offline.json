@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b23 第五组，基线 163503f。",
+  "impact": "GitLab 不可用时未显示仓库且返回覆盖完整，用户无法区分未关联和无法核权。",
+  "cause": "收集可见仓库时丢弃了临时核权错误，再依据可见行计算覆盖。",
+  "gap": "此前离线检查仅验证不返回敏感信息。",
+  "risk": "高，GitLab 不可用时未显示仓库且返回覆盖完整，用户无法区分未关联和无法核权。",
+  "prevention": "单独记录核权服务失败，隐藏未核实的名称和时间，明确撤权时不透露隐藏数量。",
+  "regression": "mvn package 后执行 npx playwright test tests/07-workbench.spec.mjs",
+  "test": {
+    "file": "tests/07-workbench.spec.mjs",
+    "anchor": "项目概览管理真实仓库，修正改名、移除首仓、撤权清理和窄屏键盘操作"
+  },
+  "evidence": "基线离线时 partial 为 false，修订后为 true，恢复后仍可看到原同步失败状态。",
+  "pending": "保留本地合成用例，线上出现频率未知。"
+}

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import {startApp,stop} from './runtime-app.mjs'
 import { randomUUID } from 'node:crypto'
 
 async function post(api, path, data) {
@@ -138,4 +139,99 @@ test('个人会话保留范围与追问，更新归档后从历史回读首版�
   expect(await (await request.get(index)).json()).toEqual([])
   expect((await request.get(index + '/' + entry.id)).status()).toBe(404)
   expect((await request.get('/api/manuals/' + id + '/versions/1/source/0')).status()).toBe(404)
+})
+
+async function withHistoryServer(browser,run) {
+  const baseURL='http://127.0.0.1:18308'
+  const app=startApp(18308,18174,{DELIVERY_SYNC_PERIOD_MS:'3600000',WORKBENCH_ENABLED:'true',
+    DELIVERY_JDBC_URL:'jdbc:h2:mem:history;MODE=PostgreSQL;DB_CLOSE_DELAY=-1'})
+  const context=await browser.newContext({baseURL})
+  const page=await context.newPage()
+  try {
+    await expect.poll(async()=> (await page.request.get('/projects.html').catch(()=>null))?.status(),
+      {timeout:35000}).toBe(200)
+    await run(page)
+  } finally {
+    await context.close()
+    await stop(app)
+  }
+}
+
+test('首次同步失败后项目问答只核权，两轮轮询不再拉取 MR 清单',async({browser})=>{
+  test.setTimeout(60000)
+  await withHistoryServer(browser,async page=>{
+    const api=page.request
+    await register(api)
+    const {id}=await post(api,'/api/projects',{name:'同步失败'})
+    const root='/api/projects/'+id
+    await post(api,'/api/gitlab/token',{token:'pat-9908'})
+    await post(api,root+'/repositories',{repositoryIds:[31]})
+    const counts=async()=> (await api.get('http://127.0.0.1:18173/history-calls?user=9908')).json()
+    // Legacy association performs the initial attempt before any GET or scheduled sync.
+    const initial=await counts()
+    expect.soft(initial.lists).toBeGreaterThan(0)
+    await page.goto('/workbench/p/'+id)
+    const poll=()=>page.waitForResponse(r=>r.url().endsWith(root+'/repositories'))
+    const pending=poll()
+    await page.getByRole('link',{name:'项目问答'}).click()
+    const first=await pending
+    expect(await first.json()).toMatchObject({partial:true})
+    const before=await counts()
+    for(let i=0;i<2;i++) expect(await (await poll()).json()).toMatchObject({partial:true})
+    const after=await counts()
+    console.log({initial,before,after})
+    expect(after.access-before.access).toBeGreaterThanOrEqual(2)
+    expect(after.lists).toBe(before.lists)
+  })
+})
+
+test('双标签只读取当前页，同号 MR 撤权后翻页不能复现旧标题',async({browser})=>{
+  test.setTimeout(420000)
+  await withHistoryServer(browser,async page=>{
+    const total=process.env.HISTORY_LOAD_TEST==='true'?1000:22
+    const api=page.request
+    await register(api)
+    const {id}=await post(api,'/api/projects',{name:'历史双标签'})
+    const root='/api/projects/'+id
+    const path=root+'/conversations?history=true'
+    const git='http://127.0.0.1:18173'
+    const counts=async()=> (await api.get(git+'/history-calls?user=928')).json()
+    await post(api,root+'/documents',{filename:'本地支付.md',text:'正式环境支付失败后最多重试 6 次。'})
+    for(let n=1;n<=total-2;n++)
+      await post(api,root+'/questions',{question:n+' 正式环境支付失败后最多重试几次？',scope:{repositoryId:0}})
+    await post(api,'/api/gitlab/token',{token:'pat-928'})
+    await post(api,root+'/repositories',{repositoryIds:[31,21]})
+    await post(api,root+'/sync',{})
+    const ask=(name,repositoryId)=>post(api,root+'/questions',{
+      question:name+' !12 正式环境支付失败后最多重试几次？',scope:{repositoryId}})
+    const pay=await ask('team/pay',21)
+    const front=await ask('team/frontend',31)
+    expect(pay.answer).toContain('21 次')
+    expect(front.answer).toContain('31 次')
+    const tabs=[page,await page.context().newPage()]
+    const before=await counts()
+    await Promise.all(tabs.map(async(tab,i)=>{
+      await tab.goto('/workbench/p/'+id)
+      const response=tab.waitForResponse(r=>r.url().endsWith(path))
+      const start=Date.now()
+      await tab.getByRole('link',{name:'项目问答'}).click()
+      const entries=await (await response).json()
+      console.log({total,tab:i,rows:entries.length,ms:Date.now()-start})
+      expect(entries).toHaveLength(20)
+      await tab.getByRole('button',{name:pay.question,exact:true}).click()
+      await expect(tab.getByRole('article',{name:'当前会话'})).toContainText('21 次')
+    }))
+    console.log({before,after:await counts()})
+    const revoke=git+'/source-state?user=928&repo=21&mode=revoke'
+    await api.post(revoke)
+    try {
+      for(const tab of tabs) {
+        await tab.getByRole('button',{name:'较早会话'}).click()
+        await tab.getByRole('button',{name:'较新会话'}).click()
+        await expect(tab.getByRole('button',{name:front.question,exact:true})).toBeVisible()
+        await expect(tab.getByRole('main')).not.toContainText(/team\/pay|21 次/,{timeout:16000})
+      }
+      expect((await api.get(pay.citations[0].href)).ok()).toBeFalsy()
+    } finally { await api.delete(revoke) }
+  })
 })

@@ -26,6 +26,14 @@ test('按项目和版本查证，同名文档不能串入，追问保持范围�
   await post(request, a + '/documents/' + doc.id + '/versions', file(9))
   await post(request, b + '/documents', file(7))
   const scope = { repositoryId: 0, pages: [{ document: doc.id, version: 1 }] }
+  for (const text of ['CI/CD 结果如何？', 'I/O 失败怎么处理？', '本仓库的 CI/CD 失败怎么处理？', 'TCP/IP 协议有何要求？', 'CI/CD.']) {
+    const result = await post(request, a + '/questions', { question: text, scope })
+    expect(result.question).toBe(text)
+    expect(result.answer).not.toContain('9 次')
+  }
+  for (const text of ['team/frontend 的结果', '改查 CI/CD', '切换到 TCP/IP']) {
+    expect((await request.post(a + '/questions', { data: { question: text, scope } })).status()).toBe(400)
+  }
   const first = await post(request, a + '/questions', { question, scope })
   expect(first.answer).toContain('3 次')
   expect(first.answer).not.toContain('9 次')
@@ -203,4 +211,63 @@ test('追问只增加小业务仍保留历史截止日期和分支，允许显�
   expect(changed.scope).toContain('main')
   expect(changed.scope).toContain('2024-01-20')
   expect(changed.scope).not.toContain('release')
+})
+
+test('分页按提问时刻排序，历史截止日期不能把当前会话推到末页', async ({ page: browser }, info) => {
+  const request = browser.request
+  test.setTimeout(90000)
+  await register(request)
+  const root = await create(request, '跨页记录')
+  const ids = []
+  for (let i = 0; i < 21; i++) {
+    const row = await post(request, root + '/questions', { question: i ? question : '首条问题' + question, asOf: i === 20 ? '2024-01-10' : '2024-01-20' })
+    ids.unshift(row.id)
+  }
+  const path = root + '/conversations?history=true'
+  const page = await request.get(path)
+  expect((await page.json()).map(e => e.id)).toEqual(ids.slice(0, 20))
+  expect(page.headers()['x-history-next']).toBe('20')
+  expect((await (await request.get(path + '&offset=20')).json()).map(e => e.id)).toEqual(ids.slice(20))
+  expect((await request.get(root + '/conversations/' + ids[20])).status()).toBe(200)
+  for (const invalid of ['-1', '20&offset=40', '']) {
+    expect((await request.get(path + '&offset=' + invalid)).status()).toBe(400)
+  }
+  await browser.goto('/workbench/p/' + root.split('/').at(-1) + '?view=history')
+  const history = browser.getByRole('region', { name: '项目问答历史' })
+  await button(history, '较早会话').click()
+  const oldest = button(history, '首条问题' + question)
+  await expect(oldest).toBeVisible()
+  await browser.screenshot({ path: info.outputPath('older.png') })
+  await button(history, '较新会话').click()
+  await expect(button(history, '较早会话')).toBeVisible()
+  await expect(oldest).toHaveCount(0)
+  await history.getByLabel('搜索会话标题').fill('首条问题')
+  await expect(oldest).toBeVisible()
+  await oldest.click()
+  await browser.screenshot({ path: info.outputPath('search.png') })
+})
+
+test('先提问的部署核对较晚结束，不挤掉后来提问的文档会话', async ({ request: api }) => {
+  test.setTimeout(60000)
+  await register(api)
+  const root = await create(api, '异步排序')
+  const repo = 'delivery/order-' + randomUUID()
+  const token = 'full-' + repo
+  await post(api, root + '/repository', { repository: repo })
+  await post(api, root + '/connection', { token })
+  await post(api, root + '/tasks', { issue: 17, mr: 8, environment: 'production' })
+  const barrier = 'http://127.0.0.1:18173/hold-task-tool?token=' + token
+  await api.put(barrier)
+  const pending = api.post(root + '/questions', { data: { question: '上线了吗？' } })
+  let later
+  try {
+    await expect.poll(async () => (await (await api.get(barrier)).json()).reading).toBeTruthy()
+    later = await post(api, root + '/questions?background=true', { question, scope: { repositoryId: 0 } })
+  } finally {
+    await api.delete(barrier)
+  }
+  const earlier = await (await pending).json()
+  expect(earlier.deliverySources.length).toBeGreaterThan(0)
+  const entries = await (await api.get(root + '/conversations?history=true')).json()
+  expect(entries.map(item => item.id)).toEqual([later.id, earlier.id])
 })

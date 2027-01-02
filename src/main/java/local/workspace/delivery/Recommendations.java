@@ -68,7 +68,8 @@ class Recommendations {
         for(var merge:scope.merges()) query+=" !"+merge.mr();
         if(query.isBlank()) query=scope.label();
         var plan=new DecisionInquiry.Plan("",EvidenceSearch.environment(query),"decision");
-        var ranked=search.rank(query,plan,docs,new CandidateSearch.Scope(project,account,at.toString(),sources.online(),scope),false);
+        var ranked=search.rank(query,plan,docs,new CandidateSearch.Scope(project,account,at.toString(),sources.online(),scope),false,
+            ()->evidence.recheckRanked(project,account,sources));
         var choices=new LinkedHashMap<Object,Suggestion>();
         for(var doc:selected) add(choices,doc.ref(),"直接相关",input.page!=null && input.scope==null && previous==null
             ?"当前页面的指定版本":"已选资料，已核对指定版本");

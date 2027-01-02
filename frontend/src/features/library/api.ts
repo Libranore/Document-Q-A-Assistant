@@ -1,4 +1,4 @@
-import { RequestError } from '@/transport/api'
+import { identity as checkIdentity, projects, type Project, RequestError } from '@/transport/api'
 
 export type Version = {
   number: number
@@ -16,17 +16,43 @@ export type Manual = {
 export type Document = { id: string; filename: string; folder: string | null; version: number; sharedPersonal: boolean; knowledge?: boolean }
 export type Published = Pick<Version, 'number' | 'filename'>
 
-export function libraryApi(generation: string, recheck: () => void) {
+type LibraryScope = { account: string; joined: Project[] }
+
+export function libraryApi(generation: string, recheck: () => void, scope?: string | LibraryScope) {
   async function request<T>(path: string, options: RequestInit): Promise<T> {
+    const library = typeof scope === 'object' ? scope : undefined
+    const id = /^projects\/([^/]+)\//.exec(path)?.[1]
+    const membership = typeof scope === 'string' ? scope : library?.joined.find(p => p.id === id)?.membershipRevision
+    if (library && id && !membership) throw new RequestError(409)
     const response = await fetch('/api/' + path, {
       ...options, redirect: 'error', cache: 'no-store',
-      headers: { ...options.headers, 'X-Session-Generation': generation },
+      headers: { ...options.headers, 'X-Session-Generation': generation,
+        ...(membership && { 'X-Membership-Revision': membership }) },
     })
     if (!response.ok) {
       if ([401, 403, 404, 409].includes(response.status)) recheck()
       throw new RequestError(response.status)
     }
-    return response.json()
+    const result = await response.json()
+    if (!library) return result
+    // A successful reply can arrive after removal or re-login, before the next poll.
+    const timeout = AbortSignal.timeout(4000)
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+    try {
+      if (id) {
+        const current = await projects(generation, signal)
+        if (!current.some(p => p.id === id && p.accepted && p.membershipRevision === membership))
+          throw new RequestError(409)
+      } else {
+        const current = await checkIdentity(signal)
+        if (current?.generation !== generation || current.account !== library.account)
+          throw new RequestError(409)
+      }
+    } catch (error) {
+      if (!options.signal?.aborted) recheck()
+      throw error
+    }
+    return result
   }
 
   function read<T>(path: string, signal: AbortSignal) {

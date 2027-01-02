@@ -4,6 +4,7 @@ let selectedCalls = 0
 const retryDelivery=new Set();
 const historyOutages = new Set();
 const heldQuestions = new Map();
+const trackedQuestions = new Map();
 let releaseVersionAnswer;
 createServer(async (request, response) => {
   if (request.url === '/selection-count') return response.end(String(selectedCalls))
@@ -20,6 +21,12 @@ createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
   if (body.includes('限定范围验收')) selectedCalls++
+  if (request.url === '/manual-call-count') {
+    if (request.method === 'PUT') trackedQuestions.set(payload.question, 0);
+    const calls = trackedQuestions.get(payload.question);
+    if (request.method === 'DELETE') trackedQuestions.delete(payload.question);
+    return response.end(JSON.stringify({calls}));
+  }
   if (request.url === '/hold-history') {
     if(request.method==='PUT') heldQuestions.set(payload.question,[]);
     else {
@@ -34,6 +41,7 @@ createServer(async (request, response) => {
     return response.end();
   }
   const input = JSON.parse(payload.messages.find(m => m.role === 'user').content);
+  if (trackedQuestions.has(input.question)) trackedQuestions.set(input.question, trackedQuestions.get(input.question) + 1);
   if(input.task==='delivery-impact') {
     const affected=Object.fromEntries(Object.keys(input.previous).map(s=>[s,'affected']));
     return response.end(JSON.stringify({choices:[{message:{content:JSON.stringify(affected)}}]}));

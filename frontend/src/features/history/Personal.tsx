@@ -1,10 +1,11 @@
+import { Remember, useResume } from '@/app/Recent'
 import { DetailSelect, detailLabel } from './Detail'
 import { Feedback } from './Feedback'
 import { Organization } from './Organization'
 import { HistoryPicker, Privacy, personalSummary, useRemoval } from './Privacy'
 import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, BookOpen, Plus } from 'lucide-react'
 import { type Identity, RequestError } from '@/transport/api'
 import { Button } from '@/ui/button'
@@ -97,9 +98,10 @@ function sameSubmission(turn: Turn, input: Submission) {
   return expected.length === versions.size && expected.every(([id, version]) => versions.get(id) === version)
 }
 
-export type Draft = { text: string; detail?: string; choice?: Choice; queued?: Queued }
+export type Draft = { afterTurn?: string; versions?: Choice['versions']; busy?: boolean; text: string; detail?: string; choice?: Choice; queued?: Queued }
 type Assistant = {
   draft?: Draft
+  resumeDraft?: () => void
   save?: (value: Draft) => void
   host: HTMLElement | null
   conversation?: string
@@ -107,8 +109,8 @@ type Assistant = {
   remember: (id?: string) => void
 }
 
-export function PersonalHistory({ identity, assistant }: { identity: Identity; assistant?: Assistant }) {
-  const [id, select] = useState(assistant?.conversation)
+export function PersonalHistory({ identity, assistant, initial }: { identity: Identity; assistant?: Assistant; initial?: string }) {
+  const [id, select] = useState(assistant?.conversation ?? initial)
   const [text, type] = useState(assistant?.draft?.text ?? '')
   const [detail, setDetail] = useState(assistant?.draft?.detail ?? '')
   const [choice, setChoice] = useState<Choice | undefined>(() => {
@@ -127,13 +129,18 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   const controller = useRef<AbortController | null>(null)
   const stopping = useRef<AbortController | null>(null)
   const [savingStop, setSavingStop] = useState(false)
+  const resume = useResume()
+  const [favorites, filterFavorites] = useState(!assistant && !!resume?.filtered)
   const [queued, queue] = useState<Queued | undefined>(assistant?.draft?.queued)
-  useLayoutEffect(() => { assistant?.save?.({ text, detail, choice, queued }) }, [assistant, text, detail, choice, queued])
   const [disconnected, setDisconnected] = useState(false)
   useEffect(() => () => {
     controller.current?.abort()
     stopping.current?.abort()
   }, [])
+  const client = useQueryClient()
+  const refreshLibrary = () => client.invalidateQueries({
+    queryKey: [identity.generation, 'me', 'manuals'], exact: true,
+  })
   const manuals = usePersonal<Manual[]>(identity, 'manuals', !assistant || !!assistant.host)
   const entries = usePersonal<Entry[]>(identity, 'conversations', true, () => true)
   const history = usePersonal<Turn[]>(identity, 'conversations/' + (id ?? ''), !!id,
@@ -150,6 +157,9 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
   const ready = chosen === 'all' ? available.length > 0
     : chosen.length > 0 && chosen.every(key => available.some(m => m.id === key))
   const versions = choice?.versions ?? Object.fromEntries(scope?.scope.map(m => [m.id, m.version ?? 1]) ?? [])
+  useLayoutEffect(() => {
+    assistant?.save?.({ text, detail, choice, queued, versions, busy, afterTurn: last?.id })
+  }, [assistant, text, detail, choice, queued, versions, busy, last?.id])
   function differs(list: Manual[]) {
     const current = list.filter(m => m.latestAvailableVersion)
     return (chosen === 'all' && current.length !== Object.keys(versions).length) ||
@@ -236,6 +246,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
         Object.entries(snapshot).some(([key, number]) =>
           current.data.find(m => m.id === key)?.latestAvailableVersion?.number !== number)) {
         fail('请重新核对手册和版本。')
+        if (!current.isError) await refreshLibrary()
         return
       }
       const override = input && input === queued?.input ? input.detail : detail
@@ -256,8 +267,12 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
     } catch (e) {
       if (abort.signal.aborted) return
       if (conversationId) setDisconnected(true)
-      else fail(e instanceof RequestError && e.status === 409
-        ? '手册或会话状态已变化，请刷新后核对。' : '回答未完成，请从历史核实结果后再试。')
+      else if (e instanceof RequestError && e.status === 409) {
+        fail(queued && input === queued.input
+          ? '手册或会话状态已变化，排队问题未发送。'
+          : '手册或会话状态已变化，请核对版本和会话后再发送。')
+        await Promise.all([manuals.refetch(), refreshLibrary(), id && history.refetch()])
+      } else fail('回答未完成，请从历史核实结果后再试。')
     } finally {
       if (!abort.signal.aborted) {
         if (conversationId) {
@@ -328,12 +343,14 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
         <Button variant="outline" className="w-full" disabled={!!pending || !!queued || savingStop} onClick={() => open()}><Plus size={16} />新对话</Button>
         <h2 className="mt-5 mb-2 font-medium">历史问答</h2>
         {entries.isError ? <p role="alert">无法获取会话</p>
-          : <Organization identity={identity} entries={entries.data ?? []} selected={id}
+          : <Organization favorites={favorites} filterFavorites={filterFavorites} identity={identity} entries={entries.data ?? []} selected={id}
             disabled={!!pending || !!queued || savingStop} open={open} />}
         {!entries.isError && !entries.data?.length && !entries.isPending && <p className="text-sm text-muted">暂无历史问答</p>}
       </section>}
       <div className={assistant ? 'min-w-0 p-4' : 'min-w-0 rounded-xl border p-4 sm:p-6'}>
         {assistant && <Button variant="outline" size="sm" disabled={busy || !!queued || !!text} onClick={() => open()}>新对话</Button>}
+        {assistant?.resumeDraft && <Button variant="link" size="sm" disabled={busy || !!queued}
+          onClick={assistant.resumeDraft}>切回原草稿</Button>}
         {assistant && <HistoryPicker identity={identity} entries={entries.isError ? [] : entries.data ?? []}
           disabled={busy || !!queued || savingStop || !!text} open={open} />}
         {focused && <Privacy key={focused} id={focused} identity={identity}
@@ -353,6 +370,7 @@ export function PersonalHistory({ identity, assistant }: { identity: Identity; a
           </div>
         )}
         <section aria-label={assistant ? '助手会话' : '当前会话'} aria-live="polite" className="max-h-[46dvh] overflow-y-auto">
+          {id && turns.length > 0 && <Remember generation={identity.generation} kind="conversation" id={id} filtered={favorites} />}
           {id && history.isPending && <p role="status">正在读取会话…</p>}
           {id && history.isError && <p role="alert">无法读取此会话。</p>}
           {turns.filter(turn => turn.id !== pending?.id).map(turn => <Answer key={turn.id} turn={turn} identity={identity} conversation={id} />)}

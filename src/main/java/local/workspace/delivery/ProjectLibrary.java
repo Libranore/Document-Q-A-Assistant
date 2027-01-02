@@ -3,6 +3,7 @@ package local.workspace.delivery;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 import local.workspace.Manuals;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DuplicateKeyException;
@@ -28,24 +29,30 @@ class ProjectLibrary {
     private final KeywordEvents keywords;
 
     private final BriefCache briefs;
-    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords,BriefCache briefs) {
+    private final NotificationEvents notices;
+    ProjectLibrary(DeliveryDatabase data,PrivateProjects projects,Manuals personal,KeywordEvents keywords,BriefCache briefs,NotificationEvents notices) {
+        this.notices=notices;
         this.briefs=briefs;
         this.keywords=keywords;
         this.data=data; this.projects=projects; this.personal=personal;
     }
-    private void member(String id,HttpServletRequest request) { projects.require(id,Accounts.current(request)); }
     @GetMapping("/folders")
     List<String> folders(@PathVariable String id,HttpServletRequest request) {
-        member(id,request);
-        return data.db.queryForList("select name from delivery_folder where project=? order by name",String.class,id);
+        var access=access(id,request);
+        var rows=data.db.queryForList("select d.name from delivery_folder d where d.project=? "
+            +SAME_MEMBERSHIP+" order by d.name",String.class,id,access.account(),access.revision());
+        recheck(id,request,access);
+        return rows;
     }
     @PostMapping("/folders")
     Folder createFolder(@PathVariable String id,@RequestBody Folder input,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         if(input.name==null || input.name.isBlank() || input.name.length()>120) throw new ResponseStatusException(BAD_REQUEST);
-        try { data.db.update("insert into delivery_folder values(?,?)",id,input.name.strip()); }
-        catch(DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
-        return new Folder(input.name.strip());
+        return write(id,request,access,()->{
+            try { data.db.update("insert into delivery_folder values(?,?)",id,input.name.strip()); }
+            catch(DuplicateKeyException e) { throw new ResponseStatusException(CONFLICT); }
+            return new Folder(input.name.strip());
+        });
     }
     private String folder(String id,String folder) {
         if(folder==null || folder.isBlank()) return null;
@@ -53,42 +60,79 @@ class ProjectLibrary {
             throw new ResponseStatusException(NOT_FOUND);
         return folder;
     }
+    private record Access(String account,Object login,String revision) {}
+    private Access access(String id,HttpServletRequest request) {
+        String account=Accounts.current(request);
+        var session=request.getSession(false);
+        if(session==null) throw new ResponseStatusException(UNAUTHORIZED);
+        Object login=session.getAttribute("generation");
+        String revision=projects.require(id,account).membershipRevision();
+        String seen=request.getHeader("X-Membership-Revision");
+        if(seen!=null && !seen.equals(revision)) throw new ResponseStatusException(CONFLICT);
+        return new Access(account,login,revision);
+    }
+    private void recheck(String id,HttpServletRequest request,Access expected) {
+        if(!expected.equals(access(id,request))) throw new ResponseStatusException(CONFLICT);
+    }
+    // Serialize with PrivateProjects.remove. A new invitation cannot authorize a pending write.
+    private <T> T write(String id,HttpServletRequest request,Access expected,Supplier<T> action) {
+        return data.tx.execute(tx->{
+            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
+            recheck(id,request,expected);
+            T result=action.get();
+            recheck(id,request,expected);
+            return result;
+        });
+    }
+    // A newly accepted invitation must not authorize a read begun under the old membership.
+    private static final String SAME_MEMBERSHIP="""
+        and exists (select 1 from delivery_member m
+            left join delivery_membership_revision r on r.project=m.project and r.account=m.account
+            where m.project=d.project and m.account=? and m.accepted=true and coalesce(r.revision,'initial')=?)
+        """;
     @GetMapping("/documents")
     List<Entry> list(@PathVariable String id,HttpServletRequest request) {
-        member(id,request);
-        return data.db.query("""
+        var access=access(id,request);
+        var rows=data.db.query("""
             select d.id,v.filename,d.folder,v.number,d.personal_id,
                    exists(select 1 from knowledge_publication k where k.document=d.id) from delivery_document d
             join delivery_document_version v on v.document=d.id where d.project=?
               and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and not w.withdrawn)
+            """+SAME_MEMBERSHIP+"""
             order by d.folder,v.filename,d.id
-            """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null,r.getBoolean(6)),id);
+            """,(r,i)->new Entry(r.getString(1),r.getString(2),r.getString(3),r.getInt(4),r.getString(5)!=null,r.getBoolean(6)),id,access.account(),access.revision());
+        recheck(id,request,access);
+        return rows;
     }
     // A shared manual can have gaps. Never infer other versions from its highest number.
     @GetMapping("/documents/{doc}/versions")
     List<Published> versions(@PathVariable String id,@PathVariable String doc,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         var rows=data.db.query("""
             select v.number,v.filename from delivery_document_version v
             join delivery_document d on d.id=v.document where d.project=? and d.id=? and not v.withdrawn
+            """+SAME_MEMBERSHIP+"""
             order by v.number desc
-            """,(r,i)->new Published(r.getInt(1),r.getString(2)),id,doc);
+            """,(r,i)->new Published(r.getInt(1),r.getString(2)),id,doc,access.account(),access.revision());
+        recheck(id,request,access);
         if(rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
         return rows;
     }
     @PutMapping("/documents/{doc}/folder")
     Map<String,String> move(@PathVariable String id,@PathVariable String doc,@RequestBody Folder dest,HttpServletRequest request) {
-        member(id,request);
-        if(data.db.update("update delivery_document set folder=? where project=? and id=? and exists (select 1 from delivery_document_version v where v.document=delivery_document.id and not v.withdrawn)",folder(id,dest.name),id,doc)==0)
-            throw new ResponseStatusException(NOT_FOUND);
-        return Map.of("id",doc);
+        var access=access(id,request);
+        return write(id,request,access,()->{
+            if(data.db.update("update delivery_document set folder=? where project=? and id=? and exists (select 1 from delivery_document_version v where v.document=delivery_document.id and not v.withdrawn)",folder(id,dest.name),id,doc)==0)
+                throw new ResponseStatusException(NOT_FOUND);
+            return Map.of("id",doc);
+        });
     }
     @PostMapping({"/documents","/documents/{doc}/versions"})
     Entry upload(@PathVariable String id,@PathVariable(required=false) String doc,@RequestBody Upload input,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         if(input.filename==null || input.filename.length()>255 || !input.filename.toLowerCase(Locale.ROOT).matches(".+\\.(md|markdown)")
             || input.text==null || input.text.isBlank() || input.text.length()>5*1024*1024) throw new ResponseStatusException(BAD_REQUEST);
-        return data.tx.execute(tx->{
+        return write(id,request,access,()->{
             String key=doc;
             if(key==null) {
                 key=UUID.randomUUID().toString();
@@ -130,21 +174,20 @@ class ProjectLibrary {
         data.db.update("insert into delivery_document_version(document,number,filename,body,published) values(?,?,?,?,?)",key,number,filename,body,
             java.sql.Timestamp.from(published));
         keywords.changed(project,key,number);
+        notices.watched(project,"document",key,String.valueOf(number),null);
         briefs.changed(project);
         return data.db.queryForObject("select folder,personal_id,exists(select 1 from knowledge_publication k where k.document=delivery_document.id) from delivery_document where project=? and id=?",
             (r,i)->new Entry(key,filename,r.getString(1),number,r.getString(2)!=null,r.getBoolean(3)),project,key);
     }
     @PostMapping("/shares")
     Entry share(@PathVariable String id,@RequestBody Share input,HttpServletRequest request) {
-        member(id,request);
+        var access=access(id,request);
         if(input.manual==null) throw new ResponseStatusException(BAD_REQUEST);
         var manual=personal.get(input.manual);
         var version=manual.versions().stream().filter(v->v.number()==input.version).findFirst()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         var body=personal.versionText(input.manual,input.version).text();
-        return data.tx.execute(tx->{
-            data.db.queryForObject("select id from delivery_project where id=? for update",String.class,id);
-            member(id,request);
+        return write(id,request,access,()->{
             var keys=data.db.queryForList("select id from delivery_document where personal_id=? and project=?",String.class,input.manual.toString(),id);
             String key=keys.isEmpty()?UUID.randomUUID().toString():keys.get(0);
             if(keys.isEmpty()) data.db.update("insert into delivery_document values(?,?,?,?,?)",key,id,folder(id,input.folder),version.filename(),input.manual.toString());
@@ -197,9 +240,8 @@ class ProjectLibrary {
     @ResponseStatus(NO_CONTENT)
     void withdraw(@PathVariable String id,@PathVariable String doc,@PathVariable int number,
                   @RequestHeader("X-Confirm-Version") int expected,HttpServletRequest request) {
-        data.tx.executeWithoutResult(tx->{
-            data.db.queryForList("select id from delivery_project where id=? for update",String.class,id);
-            member(id,request);
+        var access=access(id,request);
+        write(id,request,access,()->{
             var own=data.db.queryForList("""
                 select d.id from delivery_document d where d.project=? and d.id=?
                 and exists (select 1 from project_manual m where cast(m.id as varchar(36))=d.personal_id and m.owner=?)
@@ -208,6 +250,7 @@ class ProjectLibrary {
             if(own.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
             if(number!=expected) throw new ResponseStatusException(CONFLICT);
             withdrawVersion(id,doc,number);
+            return null;
         });
     }
 
@@ -234,11 +277,19 @@ class ProjectLibrary {
     }
 
     List<Document> readable(String project,Instant at,Reference pinned) {
+        return readable(project,at,pinned,null);
+    }
+    private List<Document> readable(String project,Instant at,Reference pinned,Access access) {
         String query="""
             select d.id,v.filename,v.number,v.body,v.published from delivery_document d
             join delivery_document_version v on v.document=d.id where d.project=? and not v.withdrawn and v.published<=?
             """;
         var args=new ArrayList<Object>(List.of(project,java.sql.Timestamp.from(at)));
+        if(access!=null) {
+            query+=SAME_MEMBERSHIP;
+            args.add(access.account());
+            args.add(access.revision());
+        }
         if(pinned!=null) {query+=" and d.id=? and v.number=?";args.add(pinned.blob());args.add(pinned.sourceNumber());}
         else {query+=" and v.number=(select max(w.number) from delivery_document_version w where w.document=d.id and not w.withdrawn and w.published<=?)";args.add(java.sql.Timestamp.from(at));}
         return data.db.query(query,(r,i)->{
@@ -263,8 +314,10 @@ class ProjectLibrary {
     }
     @GetMapping("/documents/{doc}/versions/{number}")
     Document version(@PathVariable String id,@PathVariable String doc,@PathVariable int number,HttpServletRequest request) {
-        member(id,request);
-        return readable(id,Instant.now(),Reference.manual(SourceKind.SHARED,doc,number,"",null)).stream().findFirst()
+        var access=access(id,request);
+        var rows=readable(id,Instant.now(),Reference.manual(SourceKind.SHARED,doc,number,"",null),access);
+        recheck(id,request,access);
+        return rows.stream().findFirst()
             .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
 }

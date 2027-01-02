@@ -104,7 +104,7 @@ test('项目概览管理真实仓库，修正改名、移除首仓、撤权清�
   const offline='http://127.0.0.1:18173/offline?token=pat-963';
   await api.post(offline);
   try {
-    expect((await read(api,url)).repositories).toEqual([]);
+    expect(await read(api,url)).toMatchObject({repositories:[],partial:true});
   } finally {
     await api.delete(offline);
   }
@@ -159,5 +159,21 @@ test('慢核权期间解绑不提交解除，复核第二仓时第一仓解除�
     async()=>expect((await api.delete('/api/gitlab')).ok()).toBe(true));
   expect(detached.status()).toBe(409);
   await post(api,'/api/gitlab/token',{token:'pat-962'});
+  expect((await read(api,url)).repositories.map(r=>r.id)).toEqual(['31']);
+});
+
+test('关联、解除不将非整数仓库编号截断为其他仓库',async({request:api})=>{
+  const {url,root}=await setup(api,941);
+  const view=await read(api,url+'/choices');
+  for(const path of [url+'/associate',root+'/repositories']) {
+    expect((await api.post(path,{data:command(view,31.5)})).status()).toBe(400);
+  }
+  expect((await read(api,url)).repositories).toEqual([]);
+  await post(api,url+'/associate',command(view,'31'));
+  expect((await api.post(url+'/background',{data:command(view,31.5)})).status()).toBe(400);
+  expect((await read(api,url)).batches).toEqual([]);
+  for(const id of [31.5,'31.5',3.1,'3.1e1',true,null,-1,0,'9223372036854775808']) {
+    expect((await api.post(url+'/detach',{data:command(view,id)})).status()).toBe(400);
+  }
   expect((await read(api,url)).repositories.map(r=>r.id)).toEqual(['31']);
 });

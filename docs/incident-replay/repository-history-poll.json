@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b23 第五组，基线 163503f。",
+  "impact": "首次同步失败时项目问答每次轮询都抓取 MR 清单。",
+  "cause": "仓库列表 GET 对没有成功时点的仓库执行了主动同步。",
+  "gap": "缺少隔离周期同步后的请求计数，未区分核权与重抓清单。",
+  "risk": "高，首次同步失败时项目问答每次轮询都抓取 MR 清单。",
+  "prevention": "旧客户端关联提交后首同步，工作台保留显式同步，列表只核权。在两轮实际轮询中核对分类请求数。",
+  "regression": "mvn package 后执行 npx playwright test tests/08-workbench.spec.mjs",
+  "test": {
+    "file": "tests/08-workbench.spec.mjs",
+    "anchor": "首次同步失败后项目问答只核权，两轮轮询不再拉取 MR 清单"
+  },
+  "evidence": "基线 MR 清单调用从 1 增至 3，修订后保持 1，权限读取从 4 增至 6。",
+  "pending": "保留本地合成用例，线上出现频率未知。"
+}

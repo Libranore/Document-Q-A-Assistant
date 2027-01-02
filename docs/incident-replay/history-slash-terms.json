@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b23 第四组，基线 9f148a9。",
+  "impact": "在固定资料或严格选材下询问 CI/CD 等普通术语会被当作切换仓库。",
+  "cause": "前后端以斜杠路径匹配仓库，未区分常见技术术语和明确来源选择。",
+  "gap": "原测试包含真实仓库冲突，缺少技术术语与明确切换指令的成对对照。",
+  "risk": "误拒合法问题，过度放宽也可能绕过用户选定的来源范围。",
+  "prevention": "逐个匹配核对术语和前后指令，同时测试真实路径、显式改查和严格选材。",
+  "evidence": "旧 JAR 在普通固定资料和严格选材下都对 CI/CD 返回 400。修订后本地专项接受普通术语并拦截明确改查。",
+  "regression": "mvn package 后执行 npx playwright test tests/19-context-workbench.spec.mjs tests/23-scope-workbench.spec.mjs",
+  "test": {
+    "file": "tests/19-context-workbench.spec.mjs",
+    "anchor": "按项目和版本查证，同名文档不能串入，追问保持范围，日期和越权版本先核对"
+  },
+  "pending": "仅覆盖本地隔离样本，未做生产规模压测。"
+}

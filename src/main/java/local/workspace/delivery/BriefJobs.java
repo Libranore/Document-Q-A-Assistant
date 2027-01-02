@@ -48,8 +48,12 @@ class BriefJobs {
             return facts.factsRevision().equals(factsRevision) && facts.accessRevision().equals(accessRevision);
         }
     }
+    sealed interface Snapshot permits Status, BillingNotice {}
+    record BillingNotice(boolean previousBillingUncertain) implements Snapshot {}
     record Status(String jobId,long generation,String project,Topic topic,Window window,String factsRevision,String accessRevision,String state,
-                  String result,Instant analyzedAt) {}
+                  String result,Instant analyzedAt,boolean billingUncertain,boolean previousBillingUncertain) implements Snapshot {
+        boolean canRetry() {return !billingUncertain && !previousBillingUncertain && Set.of("failed","cancelled").contains(state);}
+    }
     private static final Set<String> REPLACE=Set.of("failed","stale","cancelled","uncertain","dead");
     private static String id() {return UUID.randomUUID().toString();}
 
@@ -104,6 +108,11 @@ class BriefJobs {
                     var reuse=traces.begin("brief",id(),existing.jobId).owner(account);
                     reuse.stage("brief-cache-hit");
                     reuse.finish("complete",false,List.of());
+                }
+                // Neither a timer nor a page reopen can authorize another potentially billable call.
+                if((scheduled || scope.visible) && (existing.billingUncertain || existing.previousBillingUncertain)) {
+                    if(!scheduled && existing.state.equals("stale")) throw new ResponseStatusException(CONFLICT);
+                    return existing;
                 }
                 if(!REPLACE.contains(existing.state) || ((scheduled || scope.visible) && !existing.state.equals("stale")))
                     return existing;
@@ -163,19 +172,36 @@ class BriefJobs {
                 """,Long.class,claim.account(),claim.window().name(),claim.space(),claim.topic().name());
             boolean valid=current(claim)!=null;
             boolean success=valid && state.equals("complete");
+            // Publication needs current facts. A lost outbound response still matters after replacement.
+            String recorded=valid || state.equals("uncertain") ? state : "stale";
             long now=System.currentTimeMillis();
             int changed=data.db.update("""
                 update brief_job set state=?,result_text=?,analyzed_at=?,retry_at=?,lease_until=0,execution_id=null
                 where job_id=? and execution_id=? and state in ('claimed','running') and lease_until>? and not cancelled
-                """,valid?state:"stale",success?text:null,success?now:null,retryAt,claim.id(),claim.execution(),now);
+                """,recorded,success?text:null,success?now:null,retryAt,claim.id(),claim.execution(),now);
             return valid && changed==1;
         }));
+    }
+
+    // Serialize a center command with business-page refreshes of the same target.
+    Status command(String account,String job,boolean retry) {
+        return data.tx.execute(tx->{
+            var target=data.db.queryForList("select job_id from brief_target where account=? and job_id=? for update",
+                String.class,account,job);
+            if(target.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            var current=get(account,job);
+            if("stale".equals(current.state)) throw new ResponseStatusException(NOT_FOUND);
+            if(!retry) return cancel(account,job);
+            if(!current.canRetry()) throw new ResponseStatusException(CONFLICT);
+            return refresh(account,new Scope(current.window,current.factsRevision,current.accessRevision,current.project,false,current.topic));
+        });
     }
 
     Status cancel(String account,String job) {
         return data.tx.execute(tx->{
             int changed=data.db.update("""
-                update brief_job set cancelled=true,state='cancelled',execution_id=null,lease_until=0
+                update brief_job set cancelled=true,execution_id=null,lease_until=0,
+                    state=case when state='running' then 'uncertain' else 'cancelled' end
                 where account=? and job_id=? and state in ('pending','ready','claimed','running','waiting')
                 """,account,job);
             var status=get(account,job);
@@ -186,12 +212,22 @@ class BriefJobs {
 
     private static String project(String space) {return "personal".equals(space)?null:space;}
 
-    Status latest(String account,String project,Window window) {
+    Optional<Snapshot> latest(String account,String project,Window window,Topic topic) {
         if("personal".equals(project)) throw new ResponseStatusException(BAD_REQUEST);
-        var job=data.db.queryForList("select job_id from brief_target where account=? and space_id=? and period=? and topic='summary'",
-            String.class,account,project==null?"personal":project,window.name()).stream()
-            .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
-        return get(account,job);
+        var job=data.db.queryForList("""
+            select job_id from brief_target where account=? and space_id=? and period=? and topic=? and job_id is not null
+            """,String.class,account,project==null?"personal":project,window.name(),topic.name()).stream().findFirst();
+        if(job.isEmpty()) {
+            if(project!=null) overview.facts(account,window,project);
+            return Optional.empty();
+        }
+        var status=get(account,job.get());
+        if(status.window!=window || status.topic!=topic || !Objects.equals(project,status.project))
+            throw new ResponseStatusException(NOT_FOUND);
+        if(!status.state.equals("stale")) return Optional.of(status);
+        // No obsolete job identifiers, access revisions or analysis may survive a scope change.
+        if(status.billingUncertain || status.previousBillingUncertain) return Optional.of(new BillingNotice(true));
+        return Optional.empty();
     }
 
     Status get(String account,String job) {
@@ -204,7 +240,10 @@ class BriefJobs {
         var row=data.db.query("""
             select j.period,j.topic,j.generation,j.facts_revision,j.access_revision,j.space_id,j.state,j.policy_revision,
                 j.expires_at,j.cancelled,j.requested_at,j.analyzed_at,o.attempts send_attempts,
-                t.job_id current_job,t.generation target_generation
+                t.job_id current_job,t.generation target_generation,
+                exists(select 1 from brief_job older where older.account=j.account and older.period=j.period
+                    and older.space_id=j.space_id and older.topic=j.topic and older.generation<j.generation
+                    and older.state in ('running','uncertain')) previous_uncertain
             from brief_job j join brief_outbox o on o.job_id=j.job_id
             join brief_target t on t.account=j.account and t.period=j.period and t.space_id=j.space_id and t.topic=j.topic
             where j.job_id=? and j.account=?
@@ -223,11 +262,13 @@ class BriefJobs {
                 if(state.equals("claimed")) state="running";
                 boolean success=state.equals("complete");
                 return new Status(job,r.getLong("generation"),scope.project,scope.topic,window,scope.factsRevision,scope.accessRevision,
-                    state,null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null);
+                    state,null,success?Instant.ofEpochMilli(r.getLong("analyzed_at")):null,
+                    "uncertain".equals(r.getString("state")) || ("stale".equals(state) && "running".equals(r.getString("state"))),
+                    r.getBoolean("previous_uncertain"));
             },job,account);
         var status=row.stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         if(!"complete".equals(status.state)) return status;
         return new Status(job,status.generation,status.project,status.topic,status.window,status.factsRevision,status.accessRevision,
-            status.state,cache.read(account,status,policyRevision),status.analyzedAt);
+            status.state,cache.read(account,status,policyRevision),status.analyzedAt,status.billingUncertain,status.previousBillingUncertain);
     }
 }

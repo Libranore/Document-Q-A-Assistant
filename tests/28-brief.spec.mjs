@@ -59,6 +59,8 @@ test('只读概览不派发，离线并发申请只建一个作业，按本人�
     await register(api, login())
     const data = await scope(api)
     await scope(api, 'week')
+    const current = root + '/current?window=today'
+    expect((await api.get(current)).status()).toBe(204)
     const refresh = () => api.post(root + '/refresh', { data })
     const results = await Promise.all(Array.from({ length: 5 }, refresh))
     for (const res of results) expect(res.status()).toBe(202)
@@ -70,6 +72,11 @@ test('只读概览不派发，离线并发申请只建一个作业，按本人�
     expect(await status.json()).toMatchObject({ ...data, state: 'delayed', result: null })
     await register(other, login())
     expect((await other.get(path)).status()).toBe(404)
+    expect((await other.get(current)).status()).toBe(204)
+    expect((await api.get(root + '/current?window=week')).status()).toBe(204)
+    expect(await (await api.get(current)).json()).toEqual(await status.json())
+    expect((await api.post('/api/projects', { data: { name: '范围已变化' } })).status()).toBe(200)
+    expect((await api.get(current)).status()).toBe(204)
     expect((await api.get(activity)).status()).toBe(200)
   } finally {
     await stop(app)
@@ -228,9 +235,10 @@ test('恢复边界：仅本人可取消，已取消的消息不能再次执行',
   const db = database(info)
   const api = await playwright.request.newContext({ baseURL })
   const other = await playwright.request.newContext({ baseURL })
-  const app = db.start()
+  const user = login()
+  let app = db.start()
   try {
-    await register(api, login())
+    await register(api, user)
     await register(other, login())
     const data = await scope(api)
     const refresh = async () => (await api.post(root + '/refresh', { data })).json()
@@ -239,7 +247,17 @@ test('恢复边界：仅本人可取消，已取消的消息不能再次执行',
     expect((await other.post(path + '/cancel')).status()).toBe(404)
     expect((await api.post(path + '/cancel')).status()).toBe(200)
     expect(await (await api.get(path)).json()).toMatchObject({ state: 'cancelled', result: null })
-    expect((await refresh()).jobId).not.toBe(jobId)
+    const replacement = await refresh()
+    expect(replacement.jobId).not.toBe(jobId)
+    const current = root + '/current?window=today'
+    expect((await (await api.get(current)).json()).jobId).toBe(replacement.jobId)
+    await stop(app)
+    db.sql("update brief_job set state='complete',result_text='旧解读',analyzed_at=1,expires_at=2 where not cancelled")
+    app = db.start()
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+      { timeout: 35000 }).toBe(200)
+    expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+    expect((await api.get(current)).status()).toBe(204)
   } finally {
     await stop(app)
     await api.dispose()
@@ -432,6 +450,9 @@ public class Capacity {
         }
     }
     public static void main(String[] args) {
+        var impossible=policy("empty",3,100,1);
+        denied(impossible,"question","new-project","spend");
+        denied(impossible,"brief","new-project","spend");
         var first=policy("a",3,100,500);
         take(first,"question","p").close();
         denied(first,"question","p","quota-wait");
@@ -527,4 +548,215 @@ test('真实消费断点：事务已提交丢失偏移，重投确认后进程�
     await api.dispose()
   }
   expect(db.sql("select count(*) from brief_job where state='complete' and attempts=1")).toMatch(/\n1\r?\n/)
+})
+
+test('模型已接收时取消并重启，保留结果不明和费用提示且不重发',async({playwright,browser},info)=>{
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME,'需要本地 RocketMQ')
+  test.setTimeout(180000)
+  const db=database(info), user=login(), api=await playwright.request.newContext({baseURL})
+  const redis=startRedis(redisPort)
+  let calls=0, finish
+  const held=new Promise(resolve=>{finish=resolve})
+  const provider=createServer(async(req,res)=>{
+    for await (const chunk of req) void chunk
+    calls++
+    await held
+    res.end(JSON.stringify({choices:[{message:{content:calls===1?'迟到的结果':'新解读结果'}}]}))
+  })
+  provider.listen(0,'127.0.0.1')
+  await once(provider,'listening')
+  const url='http://127.0.0.1:'+provider.address().port+'/brief'
+  const settings={MANUAL_MODEL_URL:url,MANUAL_MODEL_GRANTS:url+'|test-model|personal|brief|1',
+    BRIEF_GROUP:'BriefTestConsumer',BRIEF_TOPIC:'BriefTest',BRIEF_NAMESRV:namesrv,MANUAL_MODEL_TIMEOUT:'35000'}
+  let app,queue
+  try {
+    queue=broker(info)
+    await expect.poll(()=>readFileSync(info.outputPath('broker.log'),'utf8'),{timeout:30000}).toContain('RocketMQ ready')
+    app=db.start(settings)
+    await register(api,user)
+    const {id:project}=await (await api.post('/api/projects',{data:{name:'简报范围'}})).json()
+    const {jobId}=await (await api.post(root+'/refresh',{data:await scope(api)})).json()
+    const path=root+'/'+jobId
+    await expect.poll(()=>calls,{timeout:50000}).toBe(1)
+    expect((await api.post(path+'/cancel')).status()).toBe(200)
+    await stop(app)
+    finish()
+    app=db.start(settings)
+    await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:35000}).toBe(200)
+    expect((await api.post('/api/account-session',{data:user})).status()).toBe(200)
+    queue.stdin.write('D')
+    await expect.poll(()=>readFileSync(info.outputPath('broker.log'),'utf8'),{timeout:18000}).toContain('Duplicate acknowledged')
+    const status=await (await api.get(path)).json()
+    expect(status).toMatchObject({jobId,state:'cancelled',billingUncertain:true,result:null})
+    const restored=await api.get(root+'/current?window=today')
+    expect(restored.status()).toBe(200)
+    expect(await restored.json()).toEqual(status)
+    expect((await api.get(root+'/current?window=today&topic=changes')).status()).toBe(204)
+    expect((await api.get(root+'/current?window=today&topic=summary&project='+project)).status()).toBe(204)
+    const jobs=await (await api.get('/api/workbench/jobs')).json()
+    expect(JSON.stringify(jobs)).toContain('可能已计费')
+    expect((await api.post('/api/workbench/jobs/'+jobId+'/retry',{data:{}})).status()).toBe(409)
+    const page=await browser.newPage({storageState:await api.storageState()})
+    const writes=[]
+    page.on('request',req=>{
+      if(req.url().includes(root) && req.method()!=='GET') writes.push(req.url())
+    })
+    try {
+      await page.goto(baseURL+'/workbench/')
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      await page.screenshot({path:info.outputPath('cancelled-charge.png')})
+      await page.reload()
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      await expect(page.getByText(/本次解读已取消/)).toBeVisible()
+      await expect(page.getByRole('button',{name:'刷新解读'})).toBeEnabled()
+      expect(writes).toEqual([])
+      await page.route('**/briefs/refresh', route=>route.fulfill({status:503}))
+      const refresh=page.getByRole('button',{name:'刷新解读'})
+      await refresh.click()
+      const check=page.getByRole('button',{name:'重新核对',exact:true})
+      await expect(check).toBeVisible()
+      await page.screenshot({path:info.outputPath('refresh-error.png')})
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      await expect(refresh).toBeDisabled()
+      await check.click()
+      await expect(refresh).toBeEnabled()
+      await expect(page.getByText(/可能已计费/)).toBeVisible()
+      expect(writes).toHaveLength(1)
+    } finally {await page.close()}
+    expect(calls).toBe(1)
+
+    // A new local responsibility changes the facts, with no change of membership or model policy.
+    await stop(app)
+    db.sql(`insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account)
+      values('${randomUUID()}','${project}','sample',1,1,'test','${user.account}','${user.account}')`)
+    app=db.start(settings)
+    await expect.poll(async()=> (await api.get('/projects.html').catch(()=>null))?.status(),{timeout:35000}).toBe(200)
+    expect((await api.post('/api/account-session',{data:user})).status()).toBe(200)
+    const changed=await scope(api)
+    expect(changed.factsRevision).not.toBe(status.factsRevision)
+    expect(changed.accessRevision).toBe(status.accessRevision)
+    const current=root+'/current?window=today'
+    const warning=await api.get(current)
+    expect(warning.status()).toBe(200)
+    expect(await warning.json()).toEqual({previousBillingUncertain:true})
+    expect((await api.post(root+'/refresh',{data:{...changed,visible:true}})).status()).toBe(409)
+    expect((await api.get(root+'/current?window=week')).status()).toBe(204)
+    const other=await playwright.request.newContext({baseURL})
+    try {
+      await register(other,login())
+      expect((await other.get(current)).status()).toBe(204)
+      expect((await other.get(path)).status()).toBe(404)
+    } finally {await other.dispose()}
+    expect((await api.post('/api/projects',{data:{name:'范围也改变'}})).status()).toBe(200)
+    expect(await (await api.get(current)).json()).toEqual({previousBillingUncertain:true})
+    const fresh=await browser.newPage({storageState:await api.storageState()})
+    try {
+      await fresh.goto(baseURL+'/workbench/')
+      await expect(fresh.getByText(/此前.*可能已计费/)).toBeVisible()
+      expect(calls).toBe(1)
+      await fresh.getByRole('button',{name:'刷新解读'}).click()
+      await expect(fresh.getByText('新解读结果')).toBeVisible({timeout:30000})
+      const replacement=await (await api.get(current)).json()
+      expect(replacement).toMatchObject({state:'complete',result:'新解读结果',billingUncertain:false,
+        previousBillingUncertain:true})
+      expect(replacement.jobId).not.toBe(jobId)
+      await fresh.reload()
+      await expect(fresh.getByText('新解读结果')).toBeVisible()
+      await expect(fresh.getByText(/此前.*可能已计费/)).toBeVisible()
+      await expect(fresh.getByText('迟到的结果')).toHaveCount(0)
+      await fresh.screenshot({path:info.outputPath('replacement.png')})
+      expect(calls).toBe(2)
+    } finally {await fresh.close()}
+  } finally {
+    finish()
+    if(app) await stop(app)
+    if(queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+  }
+})
+
+test('外发中改变事实再断线，旧代次保留费用提示且不覆盖新结果，未外发的领取不误报', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要本地 RocketMQ')
+  test.setTimeout(180000)
+  const db = database(info), user = login(), api = await playwright.request.newContext({ baseURL })
+  const redis = startRedis(redisPort)
+  let calls = 0, release
+  const held = new Promise(resolve => { release = resolve })
+  const provider = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk
+    if (++calls === 1) {
+      await held
+      res.destroy()
+    } else res.end(JSON.stringify({ choices: [{ message: { content: '新代次结果' } }] }))
+  })
+  provider.listen(0, '127.0.0.1')
+  await once(provider, 'listening')
+  const url = 'http://127.0.0.1:' + provider.address().port + '/brief'
+  const settings = { MANUAL_MODEL_URL: url, MANUAL_MODEL_GRANTS: url + '|test-model|personal|brief|1',
+    BRIEF_GROUP: 'BriefTestConsumer', BRIEF_TOPIC: 'BriefTest', MANUAL_MODEL_TIMEOUT: '35000' }
+  const refresh = async data => (await api.post(root + '/refresh', { data })).json()
+  const current = root + '/current?window=today'
+  let app = db.start(settings), queue
+  async function resume() {
+    app = db.start({ ...settings, BRIEF_NAMESRV: namesrv })
+    await expect.poll(async () => (await api.get('/projects.html').catch(() => null))?.status(),
+      { timeout: 35000 }).toBe(200)
+    expect((await api.post('/api/account-session', { data: user })).status()).toBe(200)
+  }
+  try {
+    await register(api, user)
+    const { id } = await (await api.post('/api/projects', { data: { name: '职责变更' } })).json()
+    const task = randomUUID()
+    await refresh(await scope(api, 'week'))
+    await stop(app)
+    // Isolate a claimed but unsent job, separate from the outbound job in the daily window.
+    db.sql(`insert into delivery_task(id,project,repository,ticket,mr,environment,creator,owner_account)
+      values('${task}','${id}','sample',1,1,'test','${user.account}','${user.account}');
+      update brief_outbox set sent_at=1;
+      update brief_job set state='claimed',execution_id='claimed-only',lease_until=${Date.now()+200000}`)
+    queue = broker(info)
+    await expect.poll(() => readFileSync(info.outputPath('broker.log'), 'utf8'), { timeout: 30000 }).toContain('RocketMQ ready')
+    await resume()
+    expect((await api.get(root + '/current?window=week')).status()).toBe(204)
+    const original = await scope(api)
+    const old = await refresh(original)
+    await expect.poll(() => calls, { timeout: 40000 }).toBe(1)
+    expect((await api.post('/api/workbench/todos/' + id + '/' + task, {
+      data: { version: 0, term: 0, assignee: user.account, due: '2020-01-01' },
+    })).status()).toBe(200)
+    const changed = await scope(api)
+    expect(changed.factsRevision).not.toBe(original.factsRevision)
+    expect(changed.accessRevision).toBe(original.accessRevision)
+    const pending = await api.get(current)
+    expect(pending.status()).toBe(200)
+    expect(await pending.json()).toEqual({ previousBillingUncertain: true })
+    const replacement = await refresh(changed)
+    expect(replacement.jobId).not.toBe(old.jobId)
+    expect(replacement.previousBillingUncertain).toBe(true)
+    release()
+    const result = async () => (await api.get(current)).json()
+    await expect.poll(async () => (await result()).state, { timeout: 25000 }).toBe('complete')
+    expect(await (await api.get(root + '/' + old.jobId)).json()).toMatchObject({
+      state: 'stale', result: null, billingUncertain: true,
+    })
+    const expected = { jobId: replacement.jobId, state: 'complete', result: '新代次结果',
+      previousBillingUncertain: true, billingUncertain: false }
+    expect(await result()).toMatchObject(expected)
+    await stop(app)
+    await resume()
+    expect(await result()).toMatchObject(expected)
+    expect(await refresh(changed)).toMatchObject(expected)
+    expect(calls).toBe(2)
+  } finally {
+    release()
+    await stop(app)
+    if (queue) await stop(queue)
+    await stop(redis)
+    provider.closeAllConnections()
+    provider.close()
+    await api.dispose()
+  }
 })
