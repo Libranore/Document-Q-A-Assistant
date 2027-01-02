@@ -332,3 +332,147 @@ for (const competing of [false, true]) test(competing
   await expect.poll(async () => (await (await api.get('/api/conversations/' + entry.id)).json())
     .map(turn => [turn.question, turn.status]), { timeout: 18000 }).toEqual([[first, 'COMPLETE'], [next, 'COMPLETE']])
 })
+
+for (const mode of ['EOF', '断流', '补到 1']) test('个人流 0、2、重复 2 后' + mode + '，只回读同一轮一次引用', async ({ page }) => {
+  const api = page.request
+  await register(api)
+  await upload(api)
+  const data = { question: '支付回调最多重试几次？' + randomUUID() }
+  const counter = 'http://127.0.0.1:18082/manual-call-count'
+  await api.put(counter, { data })
+  let sends = 0
+  const reads = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path === '/api/questions') sends++
+    if (path.startsWith('/api/conversations/') && request.method() === 'GET') reads.push(path)
+  })
+  // Keep the real persisted response. Only alter delivery to this browser.
+  await page.addInitScript(mode => {
+    const normal = window.fetch
+    window.fetch = async (...args) => {
+      const response = await normal(...args)
+      if (args[0] !== '/api/questions' || !response.ok) return response
+      const lines = (await response.text()).trim().split('\n')
+      const events = lines.map(line => JSON.parse(line))
+      window.deliveredTurn = events[0].turnId
+      window.sentSequence = []
+      return new Response(new ReadableStream({
+        start(controller) {
+          function send(index) {
+            window.sentSequence.push(events[index].sequence)
+            controller.enqueue(new TextEncoder().encode(lines[index] + '\n'))
+          }
+          send(0)
+          send(2)
+          send(2)
+          window.finishStream = () => {
+            if (mode === '断流') controller.error(new Error('流中断'))
+            else {
+              if (mode === '补到 1') send(1)
+              controller.close()
+            }
+          }
+        },
+      }))
+    }
+  }, mode)
+  try {
+    await page.goto('/workbench/')
+    await page.getByRole('link', { name: '个人问答' }).click()
+    await page.getByLabel(/支付回调.md/).check()
+    await page.getByLabel('你的问题').fill(data.question)
+    await page.getByRole('button', { name: '发送问题' }).click()
+    const current = page.getByRole('region', { name: '当前会话' })
+    await expect(current).toContainText('本轮范围')
+    await expect(current).toContainText('正在查找手册')
+    await expect(current).not.toContainText('最多重试 3 次')
+    expect(await page.evaluate(() => window.sentSequence)).toEqual([0, 2, 2])
+    await page.evaluate(() => window.finishStream())
+    const [entry] = await (await api.get('/api/conversations')).json()
+    const path = '/api/conversations/' + entry.id
+    await expect.poll(() => reads).toContain(path)
+    await expect(current.locator('article')).toHaveCount(1)
+    await expect(current.getByText('最多重试 3 次')).toHaveCount(1)
+    await expect(current).not.toContainText('正在查找手册')
+    const turns = await (await api.get(path)).json()
+    expect(turns).toMatchObject([{ id: await page.evaluate(() => window.deliveredTurn), status: 'COMPLETE' }])
+    expect(turns[0].events.map(e => e.sequence)).toEqual([0, 1, 2])
+    if (mode === '补到 1') expect(await page.evaluate(() => window.sentSequence)).toEqual([0, 2, 2, 1])
+    await current.getByRole('button', { name: /支付回调.md · V1/ }).click()
+    await expect(page.locator('mark')).toHaveText('最多重试 3 次')
+    expect(sends).toBe(1)
+    expect(await (await api.post(counter, { data })).json()).toEqual({ calls: 1 })
+  } finally {
+    await api.delete(counter, { data })
+  }
+})
+
+test('缺号期间停止，迟到的 1 和重复终态不得覆盖已停止的轮次', async ({ page }) => {
+  const api = page.request
+  await register(api)
+  await upload(api)
+  const data = { question: '支付回调重试次数、重试间隔？' + randomUUID() }
+  const counter = 'http://127.0.0.1:18082/manual-call-count'
+  await api.put(counter, { data })
+  await api.put(hold, { data })
+  let sends = 0
+  page.on('request', request => {
+    if (request.url().endsWith('/api/questions')) sends++
+  })
+  await page.addInitScript(() => {
+    const normal = window.fetch
+    window.fetch = async (...args) => {
+      const response = await normal(...args)
+      if (args[0] !== '/api/questions' || !response.ok) return response
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+      let text = ''
+      while (text.split('\n').length < 3) {
+        const result = await reader.read()
+        if (result.done) throw new Error('引用事件未到达')
+        text += result.value
+      }
+      const [scope, first] = text.split('\n')
+      // The model remains paused after the first stored quote. Simulate a buffered terminal event.
+      const end = JSON.stringify({ type: 'complete', sequence: 2, turnId: JSON.parse(scope).turnId, missing: ['迟到结果'] })
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode([scope, end, end, ''].join('\n')))
+          window.deliverAfterStop = () => {
+            controller.enqueue(new TextEncoder().encode([first, end, ''].join('\n')))
+            controller.close()
+          }
+        },
+      }))
+    }
+  })
+  try {
+    await page.goto('/workbench/')
+    await page.getByRole('link', { name: '个人问答' }).click()
+    await page.getByLabel(/支付回调.md/).check()
+    await page.getByLabel('你的问题').fill(data.question)
+    await page.getByRole('button', { name: '发送问题' }).click()
+    const current = page.getByRole('region', { name: '当前会话' })
+    await expect(current).toContainText('本轮范围')
+    await expect(current).not.toContainText('最多重试 3 次')
+    await page.getByRole('button', { name: '停止回答' }).click()
+    await expect(current).toContainText('已停止')
+    await page.evaluate(() => window.deliverAfterStop())
+    await api.delete(hold, { data })
+    await expect(current.getByText('最多重试 3 次')).toHaveCount(1)
+    await current.getByRole('button', { name: /支付回调.md · V1/ }).click()
+    await expect(page.locator('mark')).toHaveText('最多重试 3 次')
+    await page.keyboard.press('Escape')
+    await expect(current).toContainText('已停止')
+    await expect(current).not.toContainText('迟到结果')
+    const [entry] = await (await api.get('/api/conversations')).json()
+    const turns = await (await api.get('/api/conversations/' + entry.id)).json()
+    expect(turns).toMatchObject([{ status: 'STOPPED' }])
+    expect(turns[0].events.map(e => e.sequence)).toEqual([0, 1])
+    expect(sends).toBe(1)
+    expect(await (await api.post(counter, { data })).json()).toEqual({ calls: 1 })
+  } finally {
+    await api.delete(hold, { data })
+    await api.delete(counter, { data })
+  }
+})
