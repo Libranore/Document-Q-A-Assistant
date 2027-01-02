@@ -1,5 +1,6 @@
 package local.workspace.delivery;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.servlet.http.HttpServletRequest;
 import java.sql.Timestamp;
 import java.time.*;
@@ -34,7 +35,10 @@ class ProjectOverview {
     }
     enum Window { today, week }
     enum Section { open, risks, changes, documents }
-    record Entry(String key,String project,String title,Instant at,String reason) {}
+    record Entry(String key,String project,String title,Instant at,String reason,
+                 @JsonInclude(JsonInclude.Include.NON_NULL) Boolean fresh) {
+        Entry(String key,String project,String title,Instant at,String reason) {this(key,project,title,at,reason,null);}
+    }
     record Receipt(String token) {}
     record Display(String account,String space,Window window,Instant asOf,String accessRevision,List<Change> changes) {}
     record Change(String key,Instant at) {}
@@ -140,6 +144,10 @@ class ProjectOverview {
             }
         }
         collectEvents(project,account,since,now,groups);
+        // A membership can appear and disappear between the two access reads.
+        if(scope!=null && groups.values().stream().flatMap(List::stream)
+                .anyMatch(entry->!scope.joined.containsKey(entry.project)))
+            throw new ResponseStatusException(CONFLICT);
         var byTime=Comparator.comparing(Entry::at,Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(Entry::key);
         groups.forEach((group,rows)->{
             if(project!=null || group==Section.changes) rows.sort(byTime);
@@ -204,11 +212,17 @@ class ProjectOverview {
         }
     }
 
-    private List<Entry> unseen(List<Entry> changes,String account,Window window) {
-        var seen=new HashSet<>(data.db.queryForList("""
+    private Set<String> seenKeys(String account,String space,Window window) {
+        if(space.equals("personal")) return new HashSet<>(data.db.queryForList("""
             select event_key from workbench_brief_seen where account=? and period=?
             """,String.class,account,window.name()));
-        return changes.stream().filter(entry->!seen.contains(entry.key)).toList();
+        return new HashSet<>(data.db.queryForList("""
+            select event_key from workbench_project_seen where account=? and space_id=? and period=?
+            """,String.class,account,space,window.name()));
+    }
+
+    private List<Entry> mark(List<Entry> rows,Set<String> seen) {
+        return rows.stream().map(e->new Entry(e.key,e.project,e.title,e.at,e.reason,!seen.contains(e.key))).toList();
     }
 
     private Result paginate(HttpServletRequest request,String account,String space,Window window,Section section,
@@ -223,26 +237,47 @@ class ProjectOverview {
         String revision=revision(account,space,window,now,groups);
         // Personal summary pages show the actual changes since the last display.
         // Metric details still cover the entire calendar window.
-        boolean brief=space.equals("personal") && section==null;
-        var rows=brief?unseen(groups.get(Section.changes),account,window)
+        boolean personal=space.equals("personal");
+        boolean brief=personal && section==null;
+        var rows=brief?groups.get(Section.changes)
             :section==null?List.<Entry>of():groups.get(section);
         String accessRevision=scope.revision;
         String binding=sync.encode(Arrays.asList(request.getSession().getAttribute("generation"),revision,section,
-            accessRevision,brief?previous:null,brief?rows.stream().map(Entry::key).toList():null));
+            accessRevision));
         int start=0;
         if(cursor!=null) {
             if(!cursor.matches("[1-9][0-9]{0,7}[.][0-9a-f]{64}")) throw new ResponseStatusException(BAD_REQUEST);
             start=Integer.parseInt(cursor.split("[.]")[0]);
             if(start>=rows.size() || !cursor.equals(page(binding,start))) throw new ResponseStatusException(CONFLICT);
         }
-        int end=Math.min(start+SIZE,rows.size());
-        // Do not acknowledge a truncated preview or a detail page.
+        // Page offsets belong to the immutable fact order, never to the shrinking unread list.
+        var seen=personal && !brief?Set.<String>of():seenKeys(account,space,window);
+        int end=start;
+        List<Entry> displayed=new ArrayList<>(SIZE);
+        while(end<rows.size()) {
+            var row=rows.get(end);
+            if(!brief || !seen.contains(row.key)) {
+                if(displayed.size()==SIZE) break;
+                displayed.add(row);
+            }
+            end++;
+        }
+        boolean events=section==Section.changes || section==Section.documents;
+        if(!personal) {
+            for(var group:List.of(Section.changes,Section.documents))
+                highlights.put(group,mark(highlights.get(group),seen));
+            if(events) displayed=mark(displayed,seen);
+        }
         Receipt receipt=null;
-        if(section==null && end==rows.size()) {
-            var changes=rows.stream().map(row->new Change(row.key,row.at)).toList();
+        if(section==null || !personal && events) {
+            // The timeline and document preview can show the same published version.
+            var shown=!personal && section==null
+                ?java.util.stream.Stream.concat(highlights.get(Section.changes).stream(),highlights.get(Section.documents).stream())
+                :displayed.stream();
+            var changes=shown.map(row->new Change(row.key,row.at)).distinct().toList();
             receipt=issue(request,new Display(account,space,window,now,accessRevision,changes));
         }
-        return new Result(now,ZONE.getId(),previous,revision,counts,highlights,rows.subList(start,end),
+        return new Result(now,ZONE.getId(),previous,revision,counts,highlights,displayed,
             end<rows.size()?page(binding,end):null,receipt,brief?scope.joined:null,accessRevision);
     }
 
@@ -260,7 +295,8 @@ class ProjectOverview {
                 String due=item.due()==null?"未设期限":item.reason()+" · 截止 "+item.due();
                 var entry=new Entry(item.task(),item.project(),title,item.at()==null?null:Instant.parse(item.at()),
                     role+" · "+due+" · "+item.status());
-                tasks.putIfAbsent(item.task(),entry);
+                tasks.merge(item.task(),entry,(first,other)->new Entry(first.key,first.project,first.title,
+                    first.at,first.reason+"；"+other.reason));
             });
         groups.get(Section.open).addAll(tasks.values());
         groups.get(Section.risks).addAll(tasks.values());
@@ -292,9 +328,17 @@ class ProjectOverview {
 
     private void recordChanges(Display display) {
         String account=display.account,period=display.window.name();
-        if(!access(account).revision.equals(display.accessRevision)) throw new ResponseStatusException(CONFLICT);
         var cutoff=display.asOf.atZone(ZONE).toLocalDate().minusDays(display.window==Window.today?0:6)
             .atStartOfDay(ZONE).toInstant();
+        if(!display.space.equals("personal")) {
+            data.db.update("delete from workbench_project_seen where account=? and space_id=? and period=? and occurred<?",
+                account,display.space,period,Timestamp.from(cutoff));
+            for(var change:display.changes) data.db.update("""
+                insert into workbench_project_seen(account,space_id,period,event_key,occurred)
+                values(?,?,?,?,?) on conflict do nothing
+                """,account,display.space,period,change.key,Timestamp.from(change.at));
+            return;
+        }
         data.db.update("delete from workbench_brief_seen where account=? and period=? and occurred<?",
             account,period,Timestamp.from(cutoff));
         if(!display.changes.isEmpty()) data.db.batchUpdate("""
@@ -315,8 +359,10 @@ class ProjectOverview {
         synchronized(pending) {display=pending.remove(receipt.token);}
         if(display==null || !account.equals(display.account)) throw new ResponseStatusException(CONFLICT);
         data.tx.executeWithoutResult(tx->{
-            if(!display.space.equals("personal")) projects.require(display.space,account);
-            else recordChanges(display);
+            String project=display.space.equals("personal")?null:display.space;
+            if(project!=null) projects.lockTarget(request,project,account);
+            if(!access(account,project).revision.equals(display.accessRevision)) throw new ResponseStatusException(CONFLICT);
+            recordChanges(display);
             GitLabReadGuard.requireCurrent(request,sync.personal,account);
             var at=Timestamp.from(display.asOf);
             visits.create(account,display.space,display.window.name(),at);

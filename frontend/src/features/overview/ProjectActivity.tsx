@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type Ref, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, ArrowLeft, RefreshCw } from 'lucide-react'
 import { repositoryApi } from '@/features/repositories/api'
@@ -7,7 +7,7 @@ import { BriefAnalysis } from './BriefAnalysis'
 
 const labels = { open: '当前未结', risks: '需要关注', changes: '最近变化', documents: '近期资料' }
 type Section = keyof typeof labels
-type Entry = { key: string; title: string; at?: string; reason: string }
+type Entry = { key: string; title: string; at?: string; fresh?: boolean; reason: string }
 type Snapshot = {
   factsRevision: string
   accessRevision?: string
@@ -26,7 +26,7 @@ function Rows({ entries, label, previous }: { entries: Entry[]; label: string; p
     <li className="grid gap-1 border-b py-3 text-sm break-all" key={entry.key}>
       <span>{entry.title} · {entry.reason}</span>
       <small className="text-muted">
-        {previous && entry.at && Date.parse(entry.at) > Date.parse(previous) && <b className="mr-2 text-link">新增</b>}
+        {previous && (entry.fresh ?? (entry.at && Date.parse(entry.at) > Date.parse(previous))) && <b className="mr-2 text-link">新增</b>}
         {time(entry.at)}
       </small>
     </li>)}</ol>
@@ -71,7 +71,7 @@ function BriefSources({ generation, joined, refresh, selected, select }: {
   </div>
 }
 
-function PersonalBrief({ data, more }: { data: Snapshot; more: () => void }) {
+function PersonalBrief({ data, more, heading }: { data: Snapshot; more: () => void; heading: Ref<HTMLHeadingElement> }) {
   return <div className="mt-4 grid min-w-0 gap-5 rounded-2xl bg-tint p-4 lg:grid-cols-2">
     <div>
       <h3 className="font-semibold">当前未结</h3>
@@ -83,7 +83,7 @@ function PersonalBrief({ data, more }: { data: Snapshot; more: () => void }) {
         : '可在下方查看待办、进入已加入项目或继续工作。'}</p>
     </div>
     <div>
-      <h3 className="font-semibold">上次查看后变化</h3>
+      <h3 tabIndex={-1} ref={heading} className="font-semibold">上次查看后变化</h3>
       {data.items.length ? <Rows entries={data.items} label="本次变化" /> : <p className="py-3 text-sm text-muted">本窗口暂无新变化</p>}
       {data.nextCursor && <Button variant="outline" onClick={more}>继续查看变化</Button>}
     </div>
@@ -160,14 +160,17 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
   }, [permitted, summary.isSuccess, summary.data, access.data, access.isError, section])
   const data = permitted && summary.isSuccess && summary.data.counts && (project || Array.isArray(summary.data.items))
     ? summary.data : undefined
-  const receipt = !automatic && !section && !summary.isFetching && !data?.nextCursor ? data?.receipt : undefined
-  const acknowledged = useRef<string | undefined>(undefined)
+  // Returning from detail reuses the mounted summary and its single-use receipt.
+  const receipt = section
+    ? data && detail.isSuccess && !detail.isFetching ? detail.data.receipt : undefined
+    : (!automatic || briefCursor) && !summary.isFetching ? data?.receipt : undefined
+  const acknowledged = useRef(new WeakSet<NonNullable<Snapshot['receipt']>>())
   useEffect(() => {
-    if (!receipt || !panel.current || acknowledged.current === receipt.token) return
+    if (!receipt || !panel.current || acknowledged.current.has(receipt)) return
     const controller = new AbortController()
     const reportDisplay = () => {
-      if (document.visibilityState !== 'visible' || !panel.current || acknowledged.current === receipt.token) return
-      acknowledged.current = receipt.token
+      if (document.visibilityState !== 'visible' || !panel.current || acknowledged.current.has(receipt)) return
+      acknowledged.current.add(receipt)
       setFailed(false)
       void fetch(endpoint + '/seen', {
         method: 'POST', headers: { 'X-Session-Generation': generation, 'Content-Type': 'application/json' },
@@ -199,6 +202,15 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       restore.current = null
     }
   }, [section, cursor])
+  const focusNext = useRef(false)
+  useLayoutEffect(() => {
+    if (!briefCursor || section || summary.isError) focusNext.current = false
+    if (focusNext.current && data && heading.current) {
+      focusNext.current = false
+      // The pagination button unmounts while loading. Respect any focus moved by the user.
+      if (document.activeElement === document.body) heading.current.focus()
+    }
+  }, [briefCursor, section, summary.isError, data])
   const refreshPage = () => { setAutomatic(false); setFailed(false); setBriefCursor(undefined); setCursor(undefined); setSection(undefined); reload(n => n + 1) }
   const metrics = (Object.keys(labels) as Section[]).filter(k => project || k !== 'documents')
   return <section ref={panel} aria-label="工作动态" className="mt-5">
@@ -220,7 +232,7 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       {detail.isPending ? <p role="status">读取明细…</p> : detail.isError ? <p role="alert">范围已变化或不可用，请刷新动态。</p> :
         <>
           <p>共 {detail.data.counts[section]} 项</p>
-          <Rows entries={detail.data.items} label="指标明细" previous={data.previous} />
+          <Rows entries={detail.data.items} label="指标明细" previous={detail.data.previous ?? data.previous} />
           {cursor && <Button variant="link" onClick={() => setCursor(undefined)}>首批动态</Button>}
           {detail.data.nextCursor && <Button variant="outline" onClick={() => setCursor(detail.data.nextCursor)}>下一批动态</Button>}
         </>}
@@ -236,12 +248,15 @@ export function ProjectActivity({ generation, project, membership }: Scope & { m
       {data.accessRevision && data.factsRevision &&
         <BriefAnalysis automatic={automatic} key={[generation, period, data.accessRevision, data.factsRevision].join('/')} generation={generation}
           scope={{ project, window: period, accessRevision: data.accessRevision, factsRevision: data.factsRevision }} />}
-      {!project && <PersonalBrief data={data} more={() => setBriefCursor(data.nextCursor)} />}
+      {!project && <PersonalBrief data={data} heading={heading} more={() => {
+        focusNext.current = true
+        setBriefCursor(data.nextCursor)
+      }} />}
       {project && <p className="mt-3 text-sm text-muted">未结不受时间窗限制 · 优先处理待分配、待阅读和本人未结的交付，证据风险请按权限打开摘要核实。</p>}
       {project && <div className="grid gap-5 pt-4 xl:grid-cols-3">
         <div><h3>交付风险与待核对事项</h3><Rows entries={data.highlights.risks} label="需关注的交付" /></div>
         <div><h3>变更时间线</h3><Rows entries={data.highlights.changes} label="时间线" previous={data.previous} /></div>
-        <div><h3>近期共享资料</h3><Rows entries={data.highlights.documents} label="已共享版本" /></div>
+        <div><h3>近期共享资料</h3><Rows entries={data.highlights.documents} label="已共享版本" previous={data.previous} /></div>
       </div>}
     </>}
     {project && <SyncPosition generation={generation} project={project} refresh={refresh} />}
