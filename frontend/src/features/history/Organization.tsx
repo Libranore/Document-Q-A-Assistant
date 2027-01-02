@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { Pencil, Search, Star } from 'lucide-react'
 import { Button } from '@/ui/button'
@@ -7,8 +7,14 @@ import type { Identity } from '@/transport/api'
 import type { Entry } from './api'
 
 type Item = Entry & { organization?: { root: string; title?: string; favorite: boolean; revision: number } }
+export type HistoryPaging = {
+  offset: number; next: number; go: (offset: number) => void
+  load: (signal: AbortSignal) => Promise<Item[]>
+}
 type Props = {
+  paging?: HistoryPaging
   identity: Identity; project?: string; entries: Item[]; selected?: string
+  filterFavorites?: (enabled: boolean) => void; favorites?: boolean
   disabled: boolean; open: (id: string) => void; compact?: boolean
 }
 
@@ -19,14 +25,24 @@ export function Organization(props: Props) {
   return <HistoryList key={JSON.stringify([identity.account, identity.generation, project])} {...props} />
 }
 
-function HistoryList({ identity, project, entries, selected, open, disabled, compact }: Props) {
+function HistoryList({ identity, project, entries: page, paging, selected, open, disabled, compact, filterFavorites, favorites }: Props) {
   const [query, search] = useState('')
-  const [starred, filter] = useState(false)
+  const [local, filter] = useState(false)
+  const starred = favorites ?? local
   const keyword = query.trim().toLowerCase()
+  const acrossPages = !!paging && (starred || !!keyword)
+  const index = useQuery({
+    queryKey: [compact ? 'assistant-history' : 'project-history', identity.account, identity.generation, project,
+      '/conversations?history=true', 'filter', acrossPages],
+    enabled: acrossPages, retry: false, gcTime: 0, refetchInterval: acrossPages ? 5000 : false,
+    queryFn: ({ signal }) => paging!.load(signal),
+  })
+  const entries = acrossPages ? index.isError ? [] : index.data ?? [] : page
   const readable = entries.filter(item => typeof item.question === 'string' &&
     (!project || item.question !== '所选资料不可读'))
   const previous = useRef(new Map<string, boolean>())
   useLayoutEffect(() => {
+    if (acrossPages && index.isPending) return
     const current = new Map(readable.map(item => [item.id, !!item.organization]))
     for (const [id, organized] of previous.current) {
       if (!current.has(id) || organized && !current.get(id)) {
@@ -35,7 +51,7 @@ function HistoryList({ identity, project, entries, selected, open, disabled, com
       }
     }
     previous.current = current
-  }, [entries, project])
+  }, [entries, project, acrossPages, index.isPending])
   // History is newest first. Keep every turn accessible outside the filtered views.
   const seen = new Set<string>()
   const results = readable.filter(item => {
@@ -54,8 +70,10 @@ function HistoryList({ identity, project, entries, selected, open, disabled, com
     </label>
     <div className="flex items-center justify-between text-xs text-muted">
       <Button size="sm" variant="ghost" aria-pressed={starred} className="aria-pressed:bg-tint aria-pressed:text-link"
-        onClick={() => filter(!starred)}><Star size={14} fill={starred ? 'currentColor' : 'none'} />仅看收藏</Button>
-      <span role="status">{results.length} 个会话</span>
+        onClick={() => (filterFavorites ?? filter)(!starred)}><Star size={14} fill={starred ? 'currentColor' : 'none'} />仅看收藏</Button>
+      <span role="status">{acrossPages && index.isPending ? '正在核对全部会话…' :
+        acrossPages && index.isError ? '无法核对全部会话' :
+          <>{paging && !acrossPages && '本页 '}{results.length} 个会话</>}</span>
     </div>
     <div className={compact ? 'grid max-h-44 overflow-auto' : 'grid max-h-48 gap-1 overflow-auto lg:max-h-[60vh]'}>
       {results.map(item => <div key={item.id} className="flex min-w-0 items-center">
@@ -67,9 +85,15 @@ function HistoryList({ identity, project, entries, selected, open, disabled, com
         }}><span className="truncate">{label(item)}</span></Button>
         <Actions item={item} identity={identity} project={project} />
       </div>)}
-      {!results.length && (keyword || starred) && <p className="text-sm text-muted">没有匹配的会话</p>}
+      {!results.length && (!acrossPages || index.isSuccess) && (keyword || starred) && <p className="text-sm text-muted">没有匹配的会话</p>}
       {!keyword && !starred && !compact && readable.length < entries.length && <p className="text-sm text-muted">所选资料不可读</p>}
     </div>
+    {paging && !keyword && !starred && <div className="flex gap-2">
+      {paging.offset > 0 && <Button variant="ghost" disabled={disabled}
+        onClick={() => paging.go(Math.max(0, paging.offset - 20))}>较新会话</Button>}
+      {!!paging.next && <Button variant="ghost" disabled={disabled}
+        onClick={() => paging.go(paging.next)}>较早会话</Button>}
+    </div>}
   </div>
 }
 
@@ -123,7 +147,7 @@ function Actions({ identity, project, item }: Pick<Props, 'identity' | 'project'
       if (!controller.signal.aborted) await client.invalidateQueries({
         predicate: ({ queryKey: key }) => project ?
           (key[0] === 'assistant-history' || key[0] === 'project-history') && key[1] === identity.account &&
-            key[2] === identity.generation && key[3] === project && key[4] === '/conversations?history=true'
+            key[2] === identity.generation && key[3] === project && typeof key[4] === 'string' && key[4].startsWith('/conversations?history=true')
           : key[0] === identity.generation && key[1] === identity.account && key[2] === 'personal-history' && key[3] === 'conversations',
       })
       pending.current = null

@@ -3,9 +3,12 @@ import {deliveryCase} from './gitlab-delivery-case.mjs';
 import {teamCase} from './gitlab-team-case.mjs';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
+const todoStates = new Map()
 const deepReads = new Map()
 const toolReads = []
 const selectedReads = []
+const handoffReads = []
+const historyCalls=new Map();
 const failures=new Set(),revoked=new Set(),updates=new Set();
 const heldRepositories=new Set(),readingRepositories=new Set();
 const grants=new Map(), integrationNotes=new Map(), delayedNotes=new Map();
@@ -25,6 +28,12 @@ const readingFiles=new Set(), slowReads=new Set(), heldIssues=new Set(), reading
 createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   function send(value,status=200){res.writeHead(status,{'content-type':'application/json'}).end(JSON.stringify(value));}
+  if (url.pathname === '/todo-state') {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    todoStates.set(url.searchParams.get('key'), JSON.parse(body))
+    return send({})
+  }
   if(url.pathname==='/integration') {
     let body=''; for await(const chunk of req) body+=chunk;
     const rows=JSON.parse(body).map((result,index)=>({id:101+index,body:'交付测试\n'+JSON.stringify(result)}));
@@ -34,7 +43,7 @@ createServer(async(req,res)=>{
   }
   if (url.pathname === '/deep') {
     const key = url.searchParams.get('token')
-    if (req.method === 'PUT') deepReads.set(key, { held: true, reads: [] })
+    if (req.method === 'PUT') deepReads.set(key, { held: true, reads: [], fixture: url.searchParams.get('fixture') })
     if (req.method === 'DELETE') deepReads.get(key).held = false
     return send(deepReads.get(key))
   }
@@ -106,6 +115,8 @@ createServer(async(req,res)=>{
   if(url.pathname==='/selection-reads') return send(selectedReads.splice(0))
   if(url.pathname==='/question-tool-reads') return send(toolReads.splice(0))
   if(token==='pat-9824') toolReads.push({ method: req.method, path: url.pathname })
+  if(url.pathname==='/handoff-reads') return send(handoffReads.splice(0))
+  if(token==='pat-9842') handoffReads.push(url.pathname + url.search)
   if(token==='pat-9823') selectedReads.push(url.pathname + url.search)
   const pat=token?.match(/^pat-(\d+)(-write|-unknown|-mismatch|-fraction|-alt)?$/);
   // Existing project-scoped fixtures represent different read-only users.
@@ -128,6 +139,7 @@ createServer(async(req,res)=>{
   const visibleNotes=recovered.has(token)?[...notes,{id:35,created_at:date(12),body:'approved this merge request',system:true,author:{username:'mei'}}]:notes;
   if(url.pathname==='/delivery-stage' && req.method==='POST'){deliveryCase(url,'',send);return;}
   if(token==='oauth-secret-401' || hiddenMrs.has(token) && url.pathname.endsWith('/merge_requests/8')) return send({},403);
+  if(url.pathname==='/history-calls') return send(historyCalls.get(Number(url.searchParams.get('user'))) || {access:0,lists:0});
   if(!token && url.pathname!=='/source-state') return send({},403);
   if((url.pathname.endsWith('/issues/17') || url.pathname.endsWith('/merge_requests')) && heldIssues.has(token)
       && (token!=='pat-958' || url.searchParams.has('iids[]'))){
@@ -141,6 +153,13 @@ createServer(async(req,res)=>{
     const set={fail:failures,revoke:revoked,update:updates}[url.searchParams.get('mode')];
     if(req.method==='DELETE') set.delete(key); else set.add(key);
     return send({});
+  }
+  if (url.pathname === '/api/v4/todos' && userId === 4304) {
+    const id = Number(url.searchParams.get('project_id'))
+    const row = { id: 87, project: { id }, state: 'pending', target_type: 'MergeRequest',
+      target: { id: id * 100 + 1, project_id: id, iid: 12 },
+      action_name: id === 31 ? 'review_requested' : 'review_changes_requested' }
+    return send(todoStates.get(userId + '/' + id)?.done ? [] : [row, row])
   }
   const visibleProjects=new Map(repositories);
   if(updates.has(userId+'/rename')) {
@@ -168,15 +187,33 @@ createServer(async(req,res)=>{
   const projectPath=decodeURIComponent(url.pathname.split('/')[4] || '');
   if (userId === 9929 && updates.has('9929/timeout') && url.pathname.endsWith('/repository/tree')) return send({}, 504)
   if(match && !allowed(projectPath)) return send({},403);
-  if(((userId >= 25001 && userId <= 25009) || [921,922,923,924,9836,9823,9824,9825,9826,971,972,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
+  if((userId === 4101 || (userId >= 25001 && userId <= 25011) || [9908,928,56001,4301,4302,4303,4304,4305,4306,4307,919,921,922,923,924,925,9836,9837,9838,9839,9842,9843,9844,9823,9824,9825,9826,971,972,975,976,981,982,983,984].includes(userId) || (userId>=901 && userId<=909) || (userId>=930 && userId<=969)) && match) {
     const id=visibleProjects.get(projectPath),key=userId+'/'+id;
     const path=decodeURIComponent(url.pathname).slice(('/api/v4/projects/'+projectPath).length);
+    if(userId===9908 || userId===928) {
+      const counts=historyCalls.get(userId) || {access:0,lists:0};
+      historyCalls.set(userId,counts);
+      if(!path) counts.access++;
+      if(path==='/merge_requests') {
+        counts.lists++;
+        if(userId===9908) return send({},503);
+      }
+    }
     const run = deepReads.get(token)
     if (run && id === 21) {
       if (path === '/issues/52') {
         run.reads.push('issue')
         return send({ iid: 52, id: 57, project_id: 21, updated_at: date(1),
-          title: '支付', description: '- [ ] 联调失败后最多重试 5 次。' })
+          title: '支付', description: '- [ ] 联调失败后最多重试 5 次。' + ({
+            mismatch: '（MR：team/pay!53）',
+            dependency: '（MR：team/pay!52）（依赖：退款。）\n- [ ] 退款。（MR：team/pay!53）',
+            conflict: '（MR：team/pay!52）',
+          }[run.fixture] ?? '') })
+      }
+      if (run.fixture === 'conflict' && path === '/jobs/4/artifacts/delivery-tests.json') {
+        const row = { scenario: '联调失败后最多重试 5 次。', sha: code, environment: 'production' }
+        return send([...Array.from({ length: 12 }, (_, i) => ({ ...row, result: 'fail', observation: String(i) })),
+          { ...row, result: 'pass' }])
       }
       if (path === '/merge_requests/52') {
         run.reads.push('mr')
@@ -195,8 +232,27 @@ createServer(async(req,res)=>{
     const sha=id===31 || id===41?first:second;
     const iid={31:35,21:86,12:23}[id];
     const issue={iid:12,id:id*100,updated_at:date(1),title:'发布',description:'发布验收 '+id};
+    if (userId >= 4301 && userId <= 4307) {
+      if (path === '/merge_requests/12') return send({
+        project_id: id, target_project_id: id, iid: 12, sha, id: id * 100 + 1,
+        updated_at: date(1), state: 'opened', title: '支付变更 ' + id,
+        reviewers: [{ id: 4304 }], author: { id: id === 21 ? 4304 : 4301 }
+      })
+      Object.assign(issue, { project_id: id, title: '核对发布 ' + id, state: 'opened',
+        assignees: [{ id: [4302, 4306].includes(userId) ? 4301 : userId, username: 'reader4302' }], author: { id: 4302 },
+        ...todoStates.get(key) })
+    }
     if(!path && updates.has(userId+'/metadata-offline-'+id)) return send({},503);
     if(!path) return send({id,path_with_namespace:projectPath});
+    // Pause only the first MR read. A concurrent synchronization must still be able to read it.
+    const gate=key+'/merge';
+    if(path.startsWith('/merge_requests/12') && heldRepositories.has(gate) && !readingRepositories.has(gate)) {
+      readingRepositories.add(gate);
+      try {
+        while(heldRepositories.has(gate) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));
+      } finally { readingRepositories.delete(gate); }
+      if(res.destroyed) return;
+    }
     if(path==='/repository/tree' && heldRepositories.has(key)) {
       readingRepositories.add(key);
       while(heldRepositories.has(key) && !res.destroyed) await new Promise(resolve=>setTimeout(resolve,20));
@@ -204,7 +260,7 @@ createServer(async(req,res)=>{
       if(res.destroyed) return;
     }
     if(path==='/repository/tree') return send([{type:'tree',name:'payments'}]);
-    if(userId>=940 && ![9823,9825].includes(userId) || [907,908,931,935,936].includes(userId)) {
+    if(userId>=940 && ![9823,9825,9842,9843,9844].includes(userId) || [907,908,931,935,936].includes(userId)) {
       const single=(userId===931?'无需联调，':'')+'生产环境失败后最多重试 5 次。',joint='联调失败后最多重试 5 次。';
       if(id===32 && path.startsWith('/issues/12/notes')) {
         const rows=integrationNotes.get(userId)||[];
@@ -277,11 +333,12 @@ createServer(async(req,res)=>{
     if(path==='/merge_requests' && userId===959 && id===31)
       return send([{iid:12,sha:updates.has(key)?code:sha,has_conflicts:updates.has(key),
         detailed_merge_status:updates.has(key)?'conflict':'checking'}]);
-    const materialMr=[9823,9825].includes(userId)?128:12;
+    const materialMr=[9823,9825,9842,9843,9844].includes(userId)?128:12;
     if(path==='/merge_requests') return send([{iid:materialMr}]);
     const head=updates.has(key)?code:sha;
     if(path==='/merge_requests/'+iid) return send({iid,sha});
-    if(path==='/merge_requests/'+materialMr) return send({iid:materialMr,sha:head,source_branch:'release-'+id});
+    if(path==='/merge_requests/'+materialMr) return send({iid:materialMr,sha:head,
+      ...[9842,9843,9844].includes(userId)?{title:'支付重试'}:{},source_branch:'release-'+id});
     if(path.endsWith('/versions')) return send([{id:1,created_at:date(1),head_commit_sha:sha},
       ...head===code?[{id:2,created_at:date(4),head_commit_sha:head}]:[]]);
     if(path.includes('/versions/')) return send({diffs:[{new_path:'payments/main.js'},{new_path:'Spec.md'}]});
@@ -292,6 +349,8 @@ createServer(async(req,res)=>{
     }
     if(path.endsWith('/notes')) return send([notes[0]]);
     if(path.endsWith('/notes/31')) return send(notes[0]);
+    if(userId===925 && id===21 && path.endsWith('/approvals') && updates.has(userId+'/withdraw-pay'))
+      return send({approved:false,approved_by:[]});
     if(path.endsWith('/approvals')) return send({approved:true});
     if(path.endsWith('/repository/files/Spec.md')) return send({blob_id:url.searchParams.get('ref'),
       content:Buffer.from('正式环境支付失败后最多重试 '+id+' 次。').toString('base64')});

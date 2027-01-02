@@ -1,0 +1,15 @@
+{
+  "source": "ai-workbench-b23 第四组，基线 9f148a9。",
+  "impact": "项目历史一次返回全部会话，无法正常翻页，开发代理拒绝带偏移量的请求。",
+  "cause": "历史接口按提问时间排序后直接返回全量，前端和代理只支持首屏路径。",
+  "gap": "短历史用例没有越过首个 20 条边界。",
+  "risk": "历史增长时列表过长，简单截断还会使旧会话的搜索、收藏和草稿丢失。",
+  "prevention": "按当前权限核对整条会话后分页。覆盖历史截止日期、跨页搜索和旧草稿权限变化。",
+  "evidence": "旧 JAR 首屏返回 21 条，代理续页 404。修订后 HTTP 和浏览器专项按 20 加 1 翻页，能搜索末页。",
+  "regression": "mvn package 后执行 npx playwright test tests/19-context-workbench.spec.mjs tests/23-scope-workbench.spec.mjs",
+  "test": {
+    "file": "tests/19-context-workbench.spec.mjs",
+    "anchor": "分页按提问时刻排序，历史截止日期不能把当前会话推到末页"
+  },
+  "pending": "仅覆盖本地隔离样本，未做生产规模压测。"
+}

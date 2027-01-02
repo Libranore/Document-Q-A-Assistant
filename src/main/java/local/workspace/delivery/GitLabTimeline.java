@@ -7,7 +7,7 @@ import java.util.*;
 class GitLabTimeline {
     record Version(int mr,Instant at,String sha,String path,String blob,List<String> modules) {}
     record Review(int mr,Instant at,String sha,String action,String actor,String note,String rules) {}
-    record History(List<Version> versions,List<Review> reviews) {}
+    record History(List<Version> versions,List<Review> reviews,List<JsonNode> heads) {}
     private final GitLab git;
     GitLabTimeline(GitLab git) { this.git=git; }
     static String notice(String body) {
@@ -28,6 +28,7 @@ class GitLabTimeline {
         var reviews=new ArrayList<Review>();
         var merges=changedMr==null ? git.list(token,GitLab.project(repository)+"/merge_requests?scope=all&state=all")
             : List.of(git.get(token,GitLab.mr(repository,changedMr)));
+        var heads=new ArrayList<JsonNode>();
         for (var merge : merges) {
             int iid=merge.required("iid").asInt();
             String mr=GitLab.mr(repository,iid);
@@ -64,11 +65,12 @@ class GitLabTimeline {
             }
             // Check the head around the rule read. Current rules are evidence only from observation time.
             var head=git.get(token,mr);
+            if(head.path("iid").asInt()==iid) heads.add(head);
             JsonNode state=git.optional(token,mr+"/approval_state");
             var rule=ruleReview(iid,head.path("sha").asText(),state);
             if(rule!=null && rule.sha().equals(git.get(token,mr).path("sha").asText())) reviews.add(rule);
         }
-        return new History(versions,reviews);
+        return new History(versions,reviews,heads);
     }
     static Review ruleReview(int iid,String sha,JsonNode state) {
         var rules=state.path("rules");

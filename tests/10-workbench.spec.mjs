@@ -72,7 +72,8 @@ test('失权后只返回可编辑的需求及可读 MR，拒绝旧代次和非�
 
 test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝，复制保留原失败记录', async ({ page }, info) => {
   test.setTimeout(90000)
-  const { api, tasks, entry } = await setup(page, 966)
+  const user = 966
+  const { api, tasks, entry } = await setup(page, user)
   await page.setViewportSize({ width: 360, height: 740 })
   await page.goto(entry)
   const trigger = button(page, '交付草稿')
@@ -103,7 +104,17 @@ test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝�
   const start = version => api.post(url + '/start', { data: { version } })
   expect((await start(1)).status()).toBe(409)
   expect((await start('2')).status()).toBe(400)
-  const results = await Promise.all([start(2), start(2)])
+  // Hold the first report beyond H2's default two-second project lock wait.
+  const gate = git + '/hold-repository?key=' + user + '/31'
+  await api.put(gate)
+  const first = start(2)
+  let second
+  try {
+    await expect.poll(async () => (await (await api.get(gate)).json()).reading).toBe(true)
+    second = start(2)
+    await Promise.race([second, new Promise(resolve => setTimeout(resolve, 3100))])
+  } finally { await api.delete(gate) }
+  const results = await Promise.all([first, second])
   expect(results.map(r => r.status()).sort()).toEqual([200, 409])
   const locked = await results.find(r => r.ok()).json()
   expect(locked).toMatchObject({ read: false, status: 'IN_PROGRESS', mergeRequests: picks,
@@ -114,7 +125,7 @@ test('窄屏键盘创建同号 MR，旧版本和双标签重复开始被拒绝�
   await expect(button(panel, '添加 MR')).toHaveCount(0)
   await expect(panel).not.toContainText('已保存草稿。')
   await page.screenshot({ path: info.outputPath('locked.png') })
-  await post(api, git + '/integration?user=966', [{
+  await post(api, git + '/integration?user=' + user, [{
     scenario: locked.snapshots[0].items[1].scenario, environment: 'production', configuration: 'blue',
     result: 'fail', versions: [{ ...picks[0], sha: 'a'.repeat(40) }, { ...picks[1], sha: 'b'.repeat(40) }],
   }])
@@ -186,4 +197,41 @@ test('需求、仓库和 MR 的小数编号不能截断后写入草稿', async (
     expect(response.status()).toBe(400)
   }
   expect(await (await api.get(tasks)).json()).toEqual([])
+})
+
+test('轮询新仓库不清空草稿，临时 MR 撤权后移除，另一标签锁定后停止编辑', async ({ page }, info) => {
+  test.setTimeout(75000)
+  const { api, root, tasks, entry } = await setup(page, 975)
+  const draft = await post(api, tasks + '/drafts', { ...ticket, mergeRequests: [picks[0]] })
+  await page.goto(entry)
+  await button(page, '交付草稿').click()
+  const panel = page.getByRole('dialog')
+  await panel.getByRole('button', { name: new RegExp(draft.id.slice(0, 8)) }).click()
+  await panel.getByLabel('需求编号').fill('42')
+  await panel.getByLabel('配置').fill('green')
+  await panel.getByLabel('目标环境').fill('test')
+  await panel.getByLabel('MR 所属仓库').selectOption('21')
+  await panel.getByLabel('MR 编号').fill('12')
+  await button(panel, '添加 MR').click()
+  await panel.getByLabel('MR 编号').fill('13')
+  await post(api, root + '/repositories', { repositoryIds: [12] })
+  await expect(panel.getByLabel('需求仓库').locator('option[value="12"]')).toHaveCount(1, { timeout: 15000 })
+  await expect(panel.getByLabel('需求编号')).toHaveValue('42')
+  await expect(panel.getByLabel('配置')).toHaveValue('green')
+  await expect(panel.getByLabel('目标环境')).toHaveValue('test')
+  await expect(panel.getByLabel('MR 编号')).toHaveValue('13')
+  await expect(panel).toContainText('team/pay !12')
+  const revoke = git + '/source-state?user=975&repo=21&mode=revoke'
+  await api.post(revoke)
+  try {
+    await expect(panel).toContainText('临时选择', { timeout: 15000 })
+    await expect(panel).not.toContainText('team/pay')
+    await expect(panel.getByLabel('MR 编号')).toHaveValue('')
+    await expect(button(panel, '确认开始核对')).toBeDisabled()
+    await page.screenshot({ path: info.outputPath('revoked.png') })
+    await post(api, tasks + '/' + draft.id + '/start', { version: 1 })
+    await expect(panel).toContainText('清单已锁定', { timeout: 15000 })
+    await expect(panel.getByLabel('配置')).toHaveCount(0)
+    await expect(button(panel, '保存草稿')).toHaveCount(0)
+  } finally { await api.delete(revoke) }
 })

@@ -45,7 +45,7 @@ test('个人简报显示变化后才回执，迟到的旧窗口和未展示的�
     counts: { open: 0, risks: 0, changes: 2, documents: 0 },
     highlights: { open: [], risks: [], changes: [] },
     accessRevision: "allowed", items: [{ key: token, reason: '创建', title: token }],
-    receipt: more ? undefined : { token }, nextCursor: more ? 'more' : undefined,
+    receipt: { token }, nextCursor: more ? 'more' : undefined,
     asOf: '2026-12-24T16:00:00Z', zone: 'Asia/Shanghai',
   })
   vi.stubGlobal('fetch', async (url: string, opts: RequestInit) => {
@@ -60,11 +60,12 @@ test('个人简报显示变化后才回执，迟到的旧窗口和未展示的�
   render(<QueryClientProvider client={client}><ProjectActivity generation="login" /></QueryClientProvider>)
   expect(await screen.findByText(/第一项/)).toBeVisible()
   expect(screen.getByText('暂无未结交付')).toBeVisible()
+  await waitFor(() => expect(seen).toEqual(['第一项']))
   await act(async () => screen.getByRole('button', { name: '继续查看变化' }).click())
   await waitFor(() => expect(release).toBeDefined())
   await act(async () => screen.getByRole('button', { name: '近七天' }).click())
   await act(async () => release(data('上一窗口')))
-  await waitFor(() => expect(seen).toEqual(['七日范围']))
+  await waitFor(() => expect(seen).toEqual(['第一项', '七日范围']))
   expect(screen.queryByText(/上一窗口/)).toBeNull()
 })
 

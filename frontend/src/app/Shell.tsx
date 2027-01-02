@@ -1,3 +1,4 @@
+import { Resume } from './Resume'
 import { useEffect, useState, useMemo, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useMatch } from 'react-router'
@@ -10,6 +11,10 @@ import { type Space, useWorkspace } from './session'
 import { IdentityDialog, useBindingChanges } from './GitLabIdentity'
 import { FeedbackDiagnosis } from './FeedbackDiagnosis'
 import { UsageDialog } from './UsageDialog'
+import { useUpdates } from './useUpdates'
+import { useInbox } from './Notifications'
+import { JobCenter } from './JobCenter'
+import { GlobalSearch, type SearchReturn } from './GlobalSearch'
 import { Overview } from './Overview'
 import { Link } from 'react-router'
 import { History, useHistoryView } from '@/features/history/History'
@@ -93,10 +98,12 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
   )
 }
 
-function Workspace(space: Space & { onExit: () => void }) {
+function Workspace(space: Space & { onExit: () => void; search: SearchReturn }) {
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
   const library = useLibraryView()
   const history = useHistoryView()
+  const notice = useUpdates(space.identity.generation, space.current?.id)
+  const { bell, banner } = useInbox(space, !history && !library)
   const ThemeIcon = theme === '浅色' ? Sun : theme === '深色' ? Moon : Monitor
   const button = useRef<HTMLButtonElement>(null)
   const restore = useRef(false)
@@ -120,7 +127,7 @@ function Workspace(space: Space & { onExit: () => void }) {
     <AssistantFrame><div className="flex h-dvh">
       {!narrow && !view.collapsed && <aside className="side"><Navigation {...space} toggle={toggle} /></aside>}
       <div className="flex min-w-0 grow flex-col">
-        <header className="flex h-[61px] shrink-0 items-center gap-2.5 border-b px-3 text-[13px] sm:px-7">
+        <header className="flex h-[61px] shrink-0 items-center gap-0 min-[380px]:gap-1 border-b px-2 sm:gap-2.5 text-[13px] sm:px-7">
           {narrow ? (
             <Dialog open={view.mobile} onOpenChange={open => dispatch({ type: 'mobile', open })}>
               <DialogTrigger asChild>
@@ -135,7 +142,10 @@ function Workspace(space: Space & { onExit: () => void }) {
           <span className="truncate text-muted">{current?.name ?? '个人空间'}</span>
           <ChevronRight size={14} className="text-muted" />
           <span className="shrink-0">{history ? (current ? '项目问答' : '个人问答') : library ? (current ? '项目资料' : '个人资料') : (current ? '项目概览' : '工作概览')}</span>
-          <Button className="ml-auto" variant="ghost" size="icon" title={'切换主题 · ' + theme}
+          <GlobalSearch {...space} />
+          {bell}
+          <JobCenter identity={space.identity} joined={joined} />
+          <Button variant="ghost" size="icon" title={'切换主题 · ' + theme}
             aria-label="切换主题" aria-description={theme} onClick={cycleTheme}>
             <ThemeIcon size={18} />
           </Button>
@@ -143,8 +153,10 @@ function Workspace(space: Space & { onExit: () => void }) {
             <LogOut size={18} />
           </Button>
         </header>
-        {history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
-          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}
+        {notice && <p role="status" className="bg-tint px-4 py-1 text-xs text-link">{notice}</p>}
+        {banner}
+        <Resume {...space}>{history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
+          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}</Resume>
       </div>
     </div></AssistantFrame>
   )
@@ -163,6 +175,7 @@ function CheckedShell({ identity, onExit, onChange, memory }: ShellProps) {
   useBindingChanges(onChange)
   const location = useLocation()
   const id = useMatch('/p/:id')?.params.id
+  const search = useRef<SearchReturn>({})
   const firstVisit = useRef(true)
   const library = useLibraryView()
   const history = useHistoryView()
@@ -197,6 +210,6 @@ function CheckedShell({ identity, onExit, onChange, memory }: ShellProps) {
     <div role="alert">无法访问该项目。<Button onClick={() => go()}>返回个人空间</Button></div>
   )
   return <AssistantProvider key={location.key} identity={identity} joined={joined} current={current} memory={memory}>
-    <Workspace onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+    <Workspace search={search.current} onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
   </AssistantProvider>
 }
