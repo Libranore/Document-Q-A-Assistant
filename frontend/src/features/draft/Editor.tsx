@@ -34,6 +34,7 @@ export function Editor({ task, account, sources, busy, submit }: Props) {
   const [repo, setRepo] = useState(issueRepo)
   const [mr, setMr] = useState('')
   const [dirty, setDirty] = useState(false)
+  const [lostSelection, setLostSelection] = useState(false)
   const source = sources.find(s => s.id === repo)
   const duplicate = merges.some(m => m.repositoryId === repo && m.mr === Number(mr))
   const canAdd = source && positive(mr) && !duplicate
@@ -52,7 +53,29 @@ export function Editor({ task, account, sources, busy, submit }: Props) {
     setDirty(true)
   }
 
-  if (editable && !sources.some(s => s.id === issueRepo)) return (
+  // Reconcile unsaved selections before rendering the next permission snapshot.
+  const issueReadable = sources.some(s => s.id === issueRepo)
+  const readable = merges.filter(m => sources.some(s => s.id === m.repositoryId && s.path === m.repository))
+  if (editable && ((!issueReadable && issueRepo != null) || (!source && repo != null) || readable.length !== merges.length)) {
+    if (!issueReadable) {
+      setIssueRepo(sources[0]?.id)
+      setIssue('')
+      setEnvironment('')
+      setConfiguration('')
+    }
+    if (!source) {
+      setRepo(issueReadable ? issueRepo : sources[0]?.id)
+      setMr('')
+    }
+    setMerges(readable)
+    setDirty(true)
+    setLostSelection(true)
+  }
+  if (editable && issueRepo == null && sources.length) {
+    setIssueRepo(sources[0].id)
+    setRepo(sources[0].id)
+  }
+  if (editable && !issueReadable) return (
     <p role="alert">没有可用的需求仓库，请检查项目关联和个人 GitLab 授权。</p>
   )
 
@@ -62,6 +85,7 @@ export function Editor({ task, account, sources, busy, submit }: Props) {
         {!task ? '新建草稿' : draft ? '草稿 v' + task.draftVersion : <><LockKeyhole size={15} />清单已锁定</>}
         {task && <span className="font-normal text-muted">负责人 · {task.owner}</span>}
       </h3>
+      {lostSelection && <p role="alert">临时选择的仓库已变化，已移除不可读项，请核对后重新保存。</p>}
       {task?.repair && <p role="alert" className="text-destructive">原清单含不可读资料。仅保留以下可读项，请重新保存后再开始。</p>}
       {editable ? (
         <>

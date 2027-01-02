@@ -124,6 +124,25 @@ class ProjectQuestions {
         return evidence.materials(id,Accounts.current(request));
     }
 
+    private static void checkSelection(ProjectEvidence.Scope last,ProjectEvidence.Scope base) {
+        if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
+                last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
+                last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
+            throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
+        if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
+                (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
+            throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
+    }
+
+    void checkHandoff(String id,String account,String key,ProjectEvidence.Scope scope) {
+        if(key==null) return;
+        var last=recommendationContext(id,key,account);
+        checkSelection(last.scope(),scope);
+        if(last.cutoff()!=null || !Set.of("complete","stopped").contains(runs.progress(key).status())
+                || readableTurns(id,account).stream().noneMatch(row->row.id().equals(key)))
+            throw new ResponseStatusException(CONFLICT);
+    }
+
     record Resolution(ProjectEvidence.Scope scope,DecisionInquiry.FollowUp follow,List<Candidate> choices,boolean partial) {}
     private Resolution resolve(String id,String account,Question input,Saved prior,Instant at,DecisionInquiry.FollowUp follow) {
         var last=prior==null?null:prior.result.scope();
@@ -131,13 +150,7 @@ class ProjectQuestions {
         if(last!=null && last.mode()!=null && base.mode()==null)
             throw new ResponseStatusException(BAD_REQUEST,"请明确选择优先模式后再补查");
         if(base.mode()!=null) {
-            if(last!=null && last.mode()==null && (last.repositoryId()!=null || last.mr()!=null ||
-                    last.issue()!=null || last.path()!=null || !last.pages().isEmpty() ||
-                    last.branch()!=null && !last.branch().isBlank() || last.business()!=null && !last.business().isBlank()))
-                throw new ResponseStatusException(BAD_REQUEST,"原会话有限制，请另开会话选择资料");
-            if(last!=null && last.mode()!=null && base.strict() && !base.equals(last) &&
-                    (!last.pages().equals(base.pages()) || !last.merges().equals(base.merges())))
-                throw new ResponseStatusException(BAD_REQUEST,"严格追问需保留原选材，变更请另开会话");
+            checkSelection(last,base);
             if(base.strict() && REPOSITORY.matcher(QuickLookup.withoutPaths(input.question)).find())
                 throw new ResponseStatusException(BAD_REQUEST,"请用选材面板指定仓库和版本");
             if(base.strict()) {
@@ -276,6 +289,17 @@ class ProjectQuestions {
     @PostMapping(value="/questions",consumes="application/json")
     Chat ask(@PathVariable String id,@RequestBody Question input,@RequestParam(defaultValue="false") boolean background,
              HttpServletRequest request,HttpServletResponse response) {
+        return ask(id,input,background,false,request,response);
+    }
+
+    // Preparing a deep question records a decision point, never a runnable job.
+    @PostMapping(value="/questions/prepare",consumes="application/json")
+    Chat prepare(@PathVariable String id,@RequestBody Question input,HttpServletRequest request,HttpServletResponse response) {
+        return ask(id,input,true,true,request,response);
+    }
+
+    private Chat ask(String id,Question input,boolean background,boolean prepare,
+                     HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
         projects.require(id,account);
         if(input.question==null || input.question.isBlank() || input.question.length()>500) throw new ResponseStatusException(BAD_REQUEST);
@@ -285,7 +309,8 @@ class ProjectQuestions {
         if(depth.equals("auto") && input.question.matches("(?s).*(交付|测试|验收).*") &&
                 (input.scope!=null && input.scope.issue()!=null || input.question.matches("(?s).*#[0-9].*")) &&
                 (input.scope!=null && input.scope.mr()!=null || input.question.matches("(?s).*![0-9].*"))) depth="deep";
-        if(depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
+        if(prepare && !depth.equals("deep")) throw new ResponseStatusException(BAD_REQUEST);
+        if(!prepare && depth.equals("deep") && (input.confirmed==null || !input.confirmed.booleanValue()))
             throw new ResponseStatusException(PRECONDITION_REQUIRED,"请先确认深度调查范围");
         var prior=input.conversationId==null?null:saved(id,input.conversationId,account);
         if(prior!=null && prior.result.scope()!=null && prior.result.scope().mode()!=null &&
@@ -298,7 +323,7 @@ class ProjectQuestions {
         var follow=resolution.follow;
         if(!resolution.choices.isEmpty()) return new Chat(null,input.question,"请先选择仓库",List.of(),scope.label(),
             null,List.of(),input.conversationId,resolution.choices,null,null,null,depth,List.of(),detail);
-        if(!depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
+        if(!prepare && !depth.equals("quick") && !scope.strict() && (scope.mode()==null || !scope.merges().isEmpty()) &&
             !Objects.equals(scope.repositoryId(),0L) && !follow.historical() && releaseStatus(input.question) &&
             !input.question.matches("(?s).*\\d{4}[-年].*")) {
             var release=deliveryRuns.execute("release-question",response,()->{
@@ -320,7 +345,7 @@ class ProjectQuestions {
             });
             if(release!=null) return release;
         }
-        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth,detail);
+        String key=runs.create(id,account,input.question,at,scope,follow,background,resolution.partial,depth,detail,prepare);
         if(background) return new Chat(key,input.question,"",List.of(),scope.label(),runs.progress(key),List.of(),follow.previousId(),List.of(),scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,depth,List.of(),detail);
         runs.advance(id,key,account);
         return conversation(id,key,request,response);
@@ -350,7 +375,8 @@ class ProjectQuestions {
         Long repo=scope==null?null:scope.repositoryId();
         if (repo!=null && repo!=0 && !sources.repositories().containsValue(repo))
             throw new ResponseStatusException(CONFLICT,"原仓库已不可读");
-        if (REPOSITORY.matcher(QuickLookup.withoutPaths(original.question)).find() && !visibleNames(original.question,readableRepositories(id,account)))
+        if (mentionsRepository(original.question)
+                && !visibleNames(original.question,readableRepositories(id,account)))
             throw new ResponseStatusException(CONFLICT,"原问题范围已变化");
         for (var ref:original.result.answer().citations())
             if (lookup(id,account,original.cutoff,sources,ref).isEmpty())
@@ -359,10 +385,16 @@ class ProjectQuestions {
         return new Control(next,runs.progress(next));
     }
     @PostMapping("/conversations/{key}/resume")
-    Chat resume(@PathVariable String id,@PathVariable String key,HttpServletRequest request,HttpServletResponse response) {
+    Chat resume(@PathVariable String id,@PathVariable String key,@RequestBody(required=false) JsonNode input,
+                HttpServletRequest request,HttpServletResponse response) {
         String account=Accounts.current(request);
-        saved(id,key,account);
-        if(runs.progress(key).status().equals("paused")) runs.advance(id,key,account);
+        var original=saved(id,key,account);
+        String state=runs.progress(key).status();
+        if("invalid".equals(state)) throw new ResponseStatusException(CONFLICT,InquiryRuns.INVALID);
+        if("deep".equals(original.result.depth()) && Set.of("confirmation","paused").contains(state)) {
+            if(input==null || !input.path("confirmed").booleanValue()) throw new ResponseStatusException(PRECONDITION_REQUIRED);
+            runs.confirm(id,account,key,state,"quick".equals(input.path("depth").asText()),input.path("checkpoint").asText());
+        } else if("paused".equals(state)) runs.advance(id,key,account);
         return conversation(id,key,request,response);
     }
     // The old endpoint lists only unfinished runs. A history title must not expose
@@ -408,6 +440,12 @@ class ProjectQuestions {
         });
     }
 
+    List<HistoryEntry> searchableHistory(String id,String account,Map<Long,String> readable) {
+        return authorizedHistory(id,account,readable,taskSources(id,account)).stream()
+            .filter(entry -> entry.organization().root()!=null)
+            .toList();
+    }
+
     private record Title(String key,String question,JsonNode payload,String cutoff,ConversationOrganization organization) {
         long arrivalOrder() { return payload.path("followUp").path("arrivalOrder").asLong(0); }
         Instant askedAt() { return Instant.parse(payload.path("followUp").path("askedAt").asText(cutoff)); }
@@ -437,6 +475,10 @@ class ProjectQuestions {
         }
         projects.require(id,account);
         return sources;
+    }
+
+    List<HistoryEntry> readableTurns(String id,String account) {
+        return searchableHistory(id,account,readableRepositories(id,account));
     }
 
     private List<HistoryEntry> authorizedHistory(String id,String account,Map<Long,String> readable,
@@ -517,7 +559,30 @@ class ProjectQuestions {
         return visible;
     }
 
-    private static boolean visibleNames(String question,Map<Long,String> readable) {
+    // Check GitLab's project path before stripping API paths and URL hosts.
+    private static final Pattern GITLAB_LINK=Pattern.compile("(?i)(https?://[^/\\s?#]+)/([a-z0-9_.%/-]+)");
+    private static boolean mentionsRepository(String question) {
+        return GITLAB_LINK.matcher(question).find() || REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find();
+    }
+    private boolean visibleNames(String question,Map<Long,String> readable) {
+        var links=GITLAB_LINK.matcher(question);
+        while(links.find()) {
+            try {
+                String origin=links.group(1);
+                String path=org.springframework.web.util.UriUtils.decode(links.group(2),java.nio.charset.StandardCharsets.UTF_8);
+                int marker=path.indexOf("/-/");
+                if(marker>=0) path=path.substring(0,marker);
+                else {
+                    // Leave ordinary API and documentation URLs alone.
+                    if(!origin.equalsIgnoreCase(sync.git.host) && !origin.matches("(?i)https?://gitlab[.:-].*")) continue;
+                    path=path.replaceFirst("/+$","").replaceFirst("\\.git$","");
+                    if(!path.contains("/")) continue;
+                }
+                if(!readable.containsValue(path)) return false;
+            } catch(IllegalArgumentException invalid) {
+                return false;
+            }
+        }
         var names=REPOSITORY.matcher(FILE.matcher(QuickLookup.withoutPaths(question)).replaceAll(" "));
         while(names.find()) if(!readable.containsValue(names.group())) return false;
         return true;
@@ -541,7 +606,7 @@ class ProjectQuestions {
 
     private String detailTitle(String id,String account,String question,JsonNode payload) {
         // A question can mention more repositories than its selected scope covers.
-        if(!REPOSITORY.matcher(QuickLookup.withoutPaths(question)).find() && !payload.has("deliveryTasks"))
+        if(!mentionsRepository(question) && !payload.has("deliveryTasks"))
             return published(id,payload)?question:"所选资料不可读";
         return title(id,question,payload,readableRepositories(id,account));
     }
@@ -619,6 +684,16 @@ class ProjectQuestions {
         var saved=view.saved;
         var original=saved.result.answer();
         var scope=saved.result.scope()==null?ProjectEvidence.Scope.ALL:saved.result.scope();
+        if(Set.of("confirmation","invalid").contains(view.run.status())) {
+            var readable=readableRepositories(id,account);
+            var question=title(id,saved.question,tree,readable);
+            boolean hidden=question.equals("所选资料不可读");
+            String range=scope.repositoryId()==null?"":Objects.equals(scope.repositoryId(),0L)?"本地资料 · ":
+                readable.get(scope.repositoryId())+" · ";
+            return new Chat(key,question,"",List.of(),hidden?"":range+scope.label(),view.run,List.of(),
+                saved.result.followUp().previousId(),List.of(),hidden?null:scope.repositoryId(),hidden?null:scope.pages(),
+                hidden || scope.mode()==null?null:scope,saved.result.depth(),List.of(),details.saved(key));
+        }
         if(DeepInvestigation.delivery(saved.result)) {
             var result=deep.display(id,account,scope,saved.result.findings());
             var question=title(id,saved.question,tree,readableRepositories(id,account));

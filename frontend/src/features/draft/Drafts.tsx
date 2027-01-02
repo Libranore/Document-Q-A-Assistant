@@ -101,7 +101,7 @@ function Panel({ identity, project }: Props) {
         <Button variant="link" onClick={() => open(selected)}>重试</Button></p>}
       {query.data && 'list' in query.data && query.data.list && <TaskList list={query.data.list} open={open} />}
       {current?.partial && <p role="status">仓库查询未完成，当前仅列出已核实的可读仓库。</p>}
-      {current?.sources && <Editor key={JSON.stringify([task, current.sources])}
+      {current?.sources && <Editor key={JSON.stringify([selected, task])}
         task={task} account={identity.account} sources={current.sources} busy={pending} submit={submit} />}
     </div>
   )

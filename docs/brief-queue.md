@@ -15,6 +15,7 @@
 | 配置 | 用途 |
 | --- | --- |
 | `BRIEF_NAMESRV` | NameServer 的主机与端口。空值关闭投递、消费和执行线程，申请仍可落库，配置后重启补投 |
+| `BRIEF_DISPATCH_PAUSED` | 默认 false。配置 NameServer 时，设为 true 并重启所有发送实例，暂停新派发并保留在途消费。见 [回切演练](v12-acceptance.md) |
 | `BRIEF_TOPIC` | 默认 `WorkbenchBrief`。预建普通消息主题，允许标签 `BriefRequested` |
 | `BRIEF_GROUP` | 默认 `WorkbenchBriefActivation`。同一业务库实例共享消费组，不同环境分离主题和组 |
 | `DELIVERY_REDIS_URL` | 复用本地问答额度控制。额度未知不会调用模型 |

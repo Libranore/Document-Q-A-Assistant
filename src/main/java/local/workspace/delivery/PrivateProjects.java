@@ -13,7 +13,11 @@ import static org.springframework.http.HttpStatus.*;
 @ConditionalOnProperty(name="delivery.jdbc-url")
 class PrivateProjects {
     private final DeliveryDatabase data;
-    PrivateProjects(DeliveryDatabase data) { this.data = data; }
+    private final NotificationEvents notices;
+    PrivateProjects(DeliveryDatabase data,NotificationEvents notices) {
+        this.data=data;
+        this.notices=notices;
+    }
     record Project(String id, String name, String creator, boolean accepted, String membershipRevision) {}
     record Name(String name) {}
     record Rename(String expectedName, String name) {}
@@ -61,6 +65,7 @@ class PrivateProjects {
             // The project name is the only editable setting. Compare the exact value shown in the editor.
             if (data.db.update("update delivery_project set name=? where id=? and creator=? and name=?",
                     name, id, creator, input.expectedName) != 1) throw new ResponseStatusException(CONFLICT);
+            if(!name.equals(input.expectedName)) notices.watched(id,"project",id,UUID.randomUUID().toString(),null);
             return require(id, creator);
         });
     }
@@ -84,6 +89,15 @@ class PrivateProjects {
                 id,member.account(),revision);
             return new Member(member.account(),false,revision);
         });
+    }
+
+    // Serialize writes against removal. Clients that saw a membership revision must
+    // still be acting on that invitation, even after a remove/rejoin cycle.
+    void lockTarget(HttpServletRequest request,String project,String account) {
+        if(data.db.queryForList("""
+            select project from delivery_member where project=? and account=? and accepted for update
+            """,String.class,project,account).isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+        if(request.getHeader("X-Membership-Revision")!=null) checkRevision(request,project,account);
     }
 
     // The membership row must already be locked in this transaction.
@@ -122,6 +136,7 @@ class PrivateProjects {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
             if (expected != null && expected != accepted) throw new ResponseStatusException(CONFLICT);
             checkRevision(request,id,member);
+            if(accepted) notices.removed(id,member,creator);
             DeliveryTasks.endResponsibility(data,id,member);
             data.db.update("delete from delivery_member where project=? and account=?",id,member);
         });
