@@ -84,6 +84,8 @@ class JobCenter {
             case "failed" -> "暂时无法生成解读。";
             default -> "";
         };
+        if(job.billingUncertain() || job.previousBillingUncertain())
+            reason="此前的请求结果不明，可能已计费。请回到简报核对。";
         return new Job(job.jobId(),"brief",job.project(),at,job.topic()==BriefJobs.Topic.changes?"简报追问":"AI 简报",
             state,state.equals("success")?List.of("已受理","已生成解读"):List.of("已受理"),reason,
             state.equals("queued") || state.equals("running"),job.canRetry(),false,

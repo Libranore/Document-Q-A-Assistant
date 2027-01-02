@@ -111,7 +111,13 @@ test('仅可见范围订阅，连续发布合并更新，周期检查不重复�
     await visible(await scope(api))
     await post(api, '/api/projects', { name: '新增项目' })
     const me = await scope(api)
-    await expect.poll(async () => (await (await api.get(briefs + '/current?window=today')).json()).accessRevision,
+    // A stale generation is hidden while the scheduled replacement is pending.
+    await expect.poll(async () => {
+      const current = await api.get(briefs + '/current?window=today')
+      if (current.status() === 204) return null
+      expect(current.status()).toBe(200)
+      return (await current.json()).accessRevision
+    },
       { timeout: 9000 }).toBe(me.accessRevision)
     expect(await status()).toMatchObject({ jobId: next.jobId, state: 'cancelled' })
   } finally {
@@ -191,6 +197,11 @@ test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外�
     const failed = await refresh({ ...changed, visible: true })
     await expect.poll(() => status(failed), { timeout: 16000 }).toMatchObject({ state: 'uncertain', result: null })
     expect(await refresh({ ...changed, visible: true })).toMatchObject({ jobId: failed.jobId, state: 'uncertain' })
+    const restore = topic => api.get(briefs + '/current', { params: { project, window: 'today', topic } })
+    expect(await (await restore('summary')).json()).toMatchObject({ jobId: failed.jobId, billingUncertain: true })
+    expect((await restore('changes')).status()).toBe(204)
+    expect(await (await api.get(briefs + '/current?window=today&topic=changes')).json())
+      .toMatchObject({ jobId: me.jobId, billingUncertain: false, previousBillingUncertain: false })
     expect(await scope(api, project)).toEqual(changed)
     expect(calls).toHaveLength(5)
 
@@ -206,6 +217,7 @@ test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外�
     expect(before.groups.map(g => g.key)).toEqual(expect.arrayContaining([...restricted, me.jobId]))
     expect((await owner.delete(path + '/members/' + member)).ok()).toBe(true)
     expect((await api.get(briefs + '/' + f18.jobId)).status()).toBe(404)
+    expect((await restore('summary')).status()).toBe(404)
     for (const group of ['project', 'task', 'conversation']) {
       const result = await report(group)
       expect(result.totals).toEqual(before.totals)

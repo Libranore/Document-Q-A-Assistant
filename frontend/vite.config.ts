@@ -37,6 +37,7 @@ const libraryRoutes = [
   { path: '/api/workbench/jobs/documents', methods: ['GET', 'POST'] },
   { path: '/api/workbench/jobs/' + uuid + '/(?:cancel|retry)', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid + '/cancel', methods: ['POST'] },
+  { path: '/api/workbench/briefs/current[?]window=(?:today|week)(?:&topic=(?:summary|changes))?(?:&project=' + uuid + ')?', methods: ['GET'] },
   { path: '/api/workbench/briefs/refresh', methods: ['POST'] },
   { path: '/api/workbench/briefs/' + uuid, methods: ['GET'] },
   { path: '/api/workbench/personal-todos', methods: ['POST'] },
