@@ -1,3 +1,4 @@
+import type { Batch } from '@/app/BatchProgress'
 import { RequestError } from '@/transport/api'
 
 export type Repository = { id: string; path: string }
@@ -10,8 +11,9 @@ export type Coverage = {
   partial: boolean
   repositories: (Repository & { connected: boolean; failed: boolean; lastSuccess: string | null })[]
   choices: Repository[]
+  batches?: Batch[]
 }
-export type Action = 'associate' | 'detach' | 'sync'
+export type Action = 'associate' | 'detach' | 'sync' | 'background'
 
 export function repositoryApi(projectId: string, generation: string) {
   const base = '/api/projects/' + encodeURIComponent(projectId) + '/repository-coverage'
@@ -29,7 +31,8 @@ export function repositoryApi(projectId: string, generation: string) {
       return (await call(choosing ? '/choices' : '', signal)).json()
     },
     async change(action: Action, { instance, revision }: Coverage, repositoryIds: string[], signal: AbortSignal) {
-      await call('/' + action, signal, { instance, revision, repositoryIds })
+      const response = await call('/' + action, signal, { instance, revision, repositoryIds })
+      if (action === 'background') return (await response.json()).jobId as string
     },
   }
 }

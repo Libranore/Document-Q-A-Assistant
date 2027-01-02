@@ -1,0 +1,15 @@
+{
+  "source": "B23 历史修订 #6，在 1f42aec 的本地 JAR 上复现。",
+  "impact": "撤回批准的 MR 仍出现在当前批准列表中。",
+  "cause": "只检查审批接口可读性，仍从旧通知推断当前状态。",
+  "gap": "未覆盖实时接口先撤回、撤批通知后到达的窗口。",
+  "risk": "高，撤回批准的 MR 仍出现在当前批准列表中。",
+  "prevention": "当前审批应核实实时状态，按日期回看则保留当时的记录。验证同号 MR 按仓库隔离。",
+  "regression": "按项目说明启动本地替身并打包后执行 npx playwright test tests/09-workbench.spec.mjs -g \"上海日界\"。",
+  "test": {
+    "file": "tests/09-workbench.spec.mjs",
+    "anchor": "上海日界前批准、午夜撤回，实时否决先于撤批事件且只影响对应仓库"
+  },
+  "evidence": "1f42aec 上实时否决后仍返回两个仓库，预期只剩一个。本轮修复后同用例通过。",
+  "pending": "未进行盲审。"
+}

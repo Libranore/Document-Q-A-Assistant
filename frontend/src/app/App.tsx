@@ -48,19 +48,13 @@ export function App() {
     function restore(event: PageTransitionEvent) {
       if (event.persisted) refresh()
     }
-    function foreground() {
-      if (document.visibilityState === 'hidden') hide()
-      else if (gate === 'hidden' || client.getQueryData(['identity'])) refresh()
-    }
     channel?.addEventListener('message', refresh)
     window.addEventListener('pagehide', hide)
     window.addEventListener('pageshow', restore)
-    document.addEventListener('visibilitychange', foreground)
     return () => {
       channel?.removeEventListener('message', refresh)
       window.removeEventListener('pagehide', hide)
       window.removeEventListener('pageshow', restore)
-      document.removeEventListener('visibilitychange', foreground)
     }
   }, [channel, client, gate])
 

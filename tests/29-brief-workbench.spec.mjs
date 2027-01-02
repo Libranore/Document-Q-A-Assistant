@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { broker, namesrv } from './brief-rocketmq.mjs'
+import { localQueue } from './brief-rocketmq.mjs'
 import { startRedis } from './redis-server.mjs'
 
 import { test, expect } from '@playwright/test'
@@ -111,7 +111,13 @@ test('仅可见范围订阅，连续发布合并更新，周期检查不重复�
     await visible(await scope(api))
     await post(api, '/api/projects', { name: '新增项目' })
     const me = await scope(api)
-    await expect.poll(async () => (await (await api.get(briefs + '/current?window=today')).json()).accessRevision,
+    // A stale generation is hidden while the scheduled replacement is pending.
+    await expect.poll(async () => {
+      const current = await api.get(briefs + '/current?window=today')
+      if (current.status() === 204) return null
+      expect(current.status()).toBe(200)
+      return (await current.json()).accessRevision
+    },
       { timeout: 9000 }).toBe(me.accessRevision)
     expect(await status()).toMatchObject({ jobId: next.jobId, state: 'cancelled' })
   } finally {
@@ -120,10 +126,12 @@ test('仅可见范围订阅，连续发布合并更新，周期检查不重复�
   }
 })
 
-// Explicitly serialized with ticket 28 because the isolated broker fixture owns fixed ports.
-if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外发同范围统计', async ({ playwright }, info) => {
+// Keep the dynamic brief regression in the full run, isolated from ticket 28's broker.
+test('F18 先成为目标，迟到 F17 不可见，追问重新核实并仅外发同范围统计', async ({ playwright }, info) => {
+  test.skip(!process.env.BRIEF_ROCKETMQ_HOME, '需要本地 RocketMQ')
   test.setTimeout(155000)
   const api = await playwright.request.newContext({ baseURL })
+  const owner = await playwright.request.newContext({ baseURL })
   const calls = []
   let release
   const hold = new Promise(resolve => { release = resolve })
@@ -141,6 +149,7 @@ if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17
   await once(provider, 'listening')
   const url = 'http://127.0.0.1:' + provider.address().port + '/fixture'
   const redis = startRedis(redisPort)
+  const { namesrv, broker } = localQueue(20293)
   const queue = broker(info)
   const app = start(info, {
     BRIEF_NAMESRV: namesrv, BRIEF_TOPIC: 'BriefTest', BRIEF_GROUP: 'BriefTestConsumer',
@@ -149,8 +158,12 @@ if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17
   })
   try {
     await expect.poll(() => readFileSync(info.outputPath('broker.log'), 'utf8'), { timeout: 20000 }).toContain('RocketMQ ready')
-    await register(api)
-    const { id: project } = await post(api, '/api/projects', { name: '未授权外发名称' })
+    const member = await register(api)
+    await register(owner)
+    const { id: project } = await post(owner, '/api/projects', { name: '未授权外发名称' })
+    const path = '/api/projects/' + project
+    await post(owner, path + '/members', { account: member })
+    await post(api, path + '/accept', {})
     await post(api, '/api/projects', { name: '另一项目' })
     const refresh = data => post(api, briefs + '/refresh', data)
     const status = async job => (await api.get(briefs + '/' + job.jobId)).json()
@@ -184,10 +197,36 @@ if (process.env.BRIEF_DYNAMIC_MQ === '1') test('F18 先成为目标，迟到 F17
     const failed = await refresh({ ...changed, visible: true })
     await expect.poll(() => status(failed), { timeout: 16000 }).toMatchObject({ state: 'uncertain', result: null })
     expect(await refresh({ ...changed, visible: true })).toMatchObject({ jobId: failed.jobId, state: 'uncertain' })
+    const restore = topic => api.get(briefs + '/current', { params: { project, window: 'today', topic } })
+    expect(await (await restore('summary')).json()).toMatchObject({ jobId: failed.jobId, billingUncertain: true })
+    expect((await restore('changes')).status()).toBe(204)
+    expect(await (await api.get(briefs + '/current?window=today&topic=changes')).json())
+      .toMatchObject({ jobId: me.jobId, billingUncertain: false, previousBillingUncertain: false })
     expect(await scope(api, project)).toEqual(changed)
     expect(calls).toHaveLength(5)
+
+    const report = async group => {
+      const result = await api.get('/api/workbench/usage?group=' + group)
+      expect(result.status()).toBe(200)
+      return result.json()
+    }
+    // A cached hit and an uncertain job must use the same permission as a completed job.
+    await expect.poll(async () => (await report('task')).totals).toMatchObject({ calls: 5, cacheHits: 1, unconfirmed: 0 })
+    const before = await report('task')
+    const restricted = [f17, f18, follow, failed].map(job => job.jobId)
+    expect(before.groups.map(g => g.key)).toEqual(expect.arrayContaining([...restricted, me.jobId]))
+    expect((await owner.delete(path + '/members/' + member)).ok()).toBe(true)
+    expect((await api.get(briefs + '/' + f18.jobId)).status()).toBe(404)
+    expect((await restore('summary')).status()).toBe(404)
+    for (const group of ['project', 'task', 'conversation']) {
+      const result = await report(group)
+      expect(result.totals).toEqual(before.totals)
+      for (const id of [...restricted, project, '未授权外发名称']) expect(JSON.stringify(result)).not.toContain(id)
+      if (group === 'task') expect(result.groups.map(g => g.key)).toContain(me.jobId)
+    }
   } finally {
     release()
+    await owner.dispose()
     await stop(app)
     await stop(queue)
     await stop(redis)

@@ -49,7 +49,8 @@ class ProjectSearch {
         var sources=evidence.sources(id,account,at,null,selection);
         var docs=evidence.scoped(id,sources,scope);
         var ranked=search.rank(q,new DecisionInquiry.Plan("",EvidenceSearch.environment(q),"decision"),docs,
-            new CandidateSearch.Scope(id,account,asOf==null?"current":asOf,sources.online(),scope),cache);
+            new CandidateSearch.Scope(id,account,asOf==null?"current":asOf,sources.online(),scope),cache,
+            ()->evidence.recheckRanked(id,account,sources));
         var hits=ranked.hits();
         var matches=hits.stream().map(hit->{
             var doc=hit.document();var ref=doc.ref();

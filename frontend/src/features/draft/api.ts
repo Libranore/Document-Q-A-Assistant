@@ -21,11 +21,13 @@ export type Selection = {
 }
 export type Command = { action: 'save'; selection: Selection } | { action: 'start' | 'copy' }
 
-export function draftApi(project: string, generation: string) {
+export function draftApi(project: string, generation: string, revisions?: { membership: string; sources: string }) {
   async function request<T>(path: string, signal: AbortSignal, method = 'GET', body?: unknown): Promise<T> {
     const response = await fetch('/api/projects/' + encodeURIComponent(project) + '/tasks' + path, {
       method, signal, cache: 'no-store', redirect: 'error',
-      headers: { 'X-Session-Generation': generation, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { 'X-Session-Generation': generation,
+        ...(revisions && { 'X-Membership-Revision': revisions.membership, 'X-Draft-Sources-Revision': revisions.sources }),
+        ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: JSON.stringify(body),
     })
     if (!response.ok) throw new RequestError(response.status)
@@ -33,7 +35,7 @@ export function draftApi(project: string, generation: string) {
   }
   return {
     list: (signal: AbortSignal) => request<Task[]>('', signal),
-    sources: (signal: AbortSignal) => request<{ sources: Source[]; partial: boolean }>('/sources', signal),
+    sources: (signal: AbortSignal) => request<{ sources: Source[]; partial: boolean; revision: string }>('/sources', signal),
     scope: (id: string, signal: AbortSignal) => request<Scope>('/' + encodeURIComponent(id) + '/scope', signal),
     submit(command: Command, task: Scope | undefined, signal: AbortSignal) {
       const path = '/' + encodeURIComponent(task?.id ?? '')

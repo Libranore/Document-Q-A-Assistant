@@ -18,7 +18,9 @@ class IssueEvidence {
 
     Version current(RepositorySync.Access access,int iid) {
         if(iid<1) return null;
-        var issue=git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+iid);
+        return version(git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+iid),iid);
+    }
+    private Version version(com.fasterxml.jackson.databind.JsonNode issue,int iid) {
         if(issue.path("iid").asInt()!=iid || !issue.hasNonNull("updated_at")) return null;
         String title=issue.path("title").asText(),body=issue.path("description").asText("");
         return new Version(iid,issue.path("id").asText(Integer.toString(iid)),EvidenceSearch.digest(title+"\n"+body),
@@ -28,8 +30,18 @@ class IssueEvidence {
         return git.optionalList(access.token(),GitLab.project(access.repository())+"/issues?scope=all")
             .stream().map(n->n.path("iid").asInt()).distinct().toList();
     }
-    List<Version> load(RepositorySync.Access access) {
-        return numbers(access).stream().map(i->current(access,i)).filter(Objects::nonNull).toList();
+    List<Version> load(RepositorySync.Access access,List<com.fasterxml.jackson.databind.JsonNode> details) {
+        var versions=new ArrayList<Version>();
+        for(int iid:numbers(access)) {
+            if(iid<1) continue;
+            var issue=git.optional(access.token(),GitLab.project(access.repository())+"/issues/"+iid);
+            var found=version(issue,iid);
+            if(found!=null) {
+                details.add(issue);
+                versions.add(found);
+            }
+        }
+        return versions;
     }
     private String archiveKey(RepositorySync.Access access) {
         return access.referenceId()==null?access.repository():"gitlab:"+access.referenceId();
