@@ -1,3 +1,4 @@
+import { Remember, useResume } from '@/app/Recent'
 import { Answer, AnswerReport, type Citation, type Report, type Source as ReportSource } from './Answer'
 import { DetailSelect, detailLabel, type Detail } from './Detail'
 import { ConfirmDepth, Depth, type Estimate } from './Depth'
@@ -15,16 +16,16 @@ import { RequestError, type Identity, type Project } from '@/transport/api'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 
-type Props = { identity: Identity; project: Project; assistant?: ProjectAssistant }
+type Props = { identity: Identity; project: Project; initial?: string; assistant?: ProjectAssistant }
 type Entry = { id: string; question: string }
 type Chat = Entry & {
   scope: string; detail?: Detail; depth?: string; selection?: Selection; answer: string; pages?: PageRef[]; previousId?: string
   citations?: Citation[]
-  run?: { status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
+  run?: { checkpoint?: string; status: string; reason: string; pending: string; completed: string[]; calls: number; waitMs: number }
   deliverySources?: ReportSource[]; reports?: Report[]
 }
 type Listing = { repositories: { id: number; path: string }[]; partial: boolean }
-type Result = { id: string | null; candidates?: { repositoryId: number }[] }
+type Result = { id: string | null; run?: Chat['run']; candidates?: { repositoryId: number }[] }
 
 async function request({ identity, project }: Props, path: string, signal: AbortSignal, data?: unknown) {
   const headers = new Headers({ 'X-Session-Generation': identity.generation })
@@ -53,14 +54,17 @@ function summarize(chat: Chat) {
   }
 }
 
-function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean) {
+function useRead<T>(props: Props, path?: string, live?: (data: T) => boolean, parse?: (r: Response) => Promise<T>) {
   const { identity, project } = props
   const query = useQuery<T>({
     queryKey: [props.assistant ? 'assistant-history' : 'project-history', identity.account, identity.generation, project.id, path],
     enabled: !!path, gcTime: 0, retry: false,
     // History and finished answers are re-authorized periodically. Running chats use the subscription below.
     refetchInterval: query => query.state.data && live?.(query.state.data) ? false : 5000,
-    queryFn: async ({ signal }) => (await request(props, path!, signal)).json(),
+    queryFn: async ({ signal }) => {
+      const response = await request(props, path!, signal)
+      return parse ? parse(response) : response.json()
+    },
   })
   return { ...query, data: query.isError ? undefined : query.data }
 }
@@ -72,19 +76,47 @@ export function ProjectHistory(props: Props) {
   return <Workspace key={JSON.stringify([identity.account, identity.generation, project.id])} {...props} />
 }
 
+const historyPath = (offset: number) => '/conversations?history=true' + (offset ? '&offset=' + offset : '')
+async function parseHistory(response: Response) {
+  const entries: Entry[] = await response.json()
+  const next = Number(response.headers.get('X-History-Next'))
+  return { entries, next }
+}
+
+function useHistory(props: Props, offset = 0) {
+  return useRead(props, historyPath(offset), undefined, parseHistory)
+}
+
+// Only title search and favorites need older pages. Never put the user's search text in a URL.
+async function allTitles(props: Props, signal: AbortSignal) {
+  const rows = new Map<string, Entry>()
+  let offset = 0
+  for (;;) {
+    const { entries, next } = await parseHistory(await request(props, historyPath(offset), signal))
+    for (const entry of entries) rows.set(entry.id, entry)
+    if (!next) return Array.from(rows.values())
+    if (next !== offset + entries.length || next <= offset) throw new Error('历史分页无效')
+    offset = next
+  }
+}
+
 function VerifiedAssistant(props: Props & { assistant: ProjectAssistant }) {
   const { project, assistant } = props
-  const history = useRead<Entry[]>(props, '/conversations?history=true')
+  const history = useHistory(props)
   const listing = useRead<Listing>(props, '/repositories')
   const { host } = assistant
   const latest = useRef(assistant.draft)
   const draft = latest.current
-  const entries = history.data?.filter(entry => entry.question !== '所选资料不可读')
+  const entries = history.data?.entries.filter(entry => entry.question !== '所选资料不可读')
+  const offPage = entries && draft?.selected && !history.data?.entries.some(item => item.id === draft.selected)
+    ? draft.selected : undefined
+  const checked = useRead<Chat>(props, offPage && '/conversations/' + encodeURIComponent(offPage), active)
   const access = JSON.stringify(listing.data?.repositories.map(r => r.id).sort())
   const revoked = draft && (draft.access && draft.access !== access ||
-    draft.selected && !entries?.some(item => item.id === draft.selected))
+    draft.selected && (offPage ? checked.isError || checked.data?.question === '所选资料不可读'
+      : !entries?.some(item => item.id === draft.selected)))
   const invalid = history.isError || listing.isError
-  const ready = !!entries && !!listing.data
+  const ready = !!entries && !!listing.data && (!offPage || !checked.isPending)
   useLayoutEffect(() => {
     if (invalid || ready && revoked) {
       latest.current = { revision: project.membershipRevision }
@@ -97,15 +129,24 @@ function VerifiedAssistant(props: Props & { assistant: ProjectAssistant }) {
     : <p className="p-4" role="status">正在核实项目会话和仓库权限…</p>, host)
   const safe = revoked ? undefined : draft
   const selected = safe?.fresh ? undefined : safe?.selected ?? entries[0]?.id
-  return <Workspace key={JSON.stringify([access, history.data?.filter(e => e.question === '所选资料不可读').map(e => e.id)])}
+  return <Workspace key={JSON.stringify([access, revoked || false, history.data?.entries.filter(e => e.question === '所选资料不可读').map(e => e.id)])}
     {...props} assistant={{ ...assistant, save: value => { latest.current = value; assistant.save(value) }, draft: { ...safe, selected, revision: project.membershipRevision, access } }} />
 }
 
 function Workspace(props: Props) {
-  const history = useRead<Entry[]>(props, '/conversations?history=true')
+  const [offset, setOffset] = useState(0)
+  const history = useHistory(props, offset)
+  const paging = history.data && (offset || history.data.next) ? {
+    offset, next: history.data.next, go: setOffset,
+    load: (signal: AbortSignal) => allTitles(props, signal),
+  } : undefined
+  function newest() {
+    if (offset) setOffset(0)
+    else void history.refetch()
+  }
   const listing = useRead<Listing>(props, '/repositories')
   const { assistant } = props
-  const [selected, select] = useState<string | undefined>(assistant?.draft?.selected)
+  const [selected, select] = useState<string | undefined>(assistant?.draft?.selected ?? props.initial)
   const chat = useRead<Chat>(props, selected && '/conversations/' + encodeURIComponent(selected), active)
   const [repository, setRepository] = useState(assistant?.draft?.fields?.repository ?? '')
   const [estimate, setEstimate] = useState<Estimate>()
@@ -113,17 +154,19 @@ function Workspace(props: Props) {
   const [choices, setChoices] = useState<number[]>([])
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
+  const visit = useResume()
+  const [favorites, filterFavorites] = useState(!assistant && !!visit?.filtered)
   const [queued, queue] = useState<ProjectQueue | undefined>(assistant?.draft?.queued)
   const [connection, setConnection] = useState<'live' | 'polling' | 'lost'>('live')
   const [subscription, restart] = useState(0)
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
 
-  const entries = history.data ?? []
+  const entries = history.data?.entries ?? []
   const sources = listing.data?.repositories ?? []
   const unavailable = !!repository && repository !== '0' && !sources.some(r => String(r.id) === repository)
   const candidates = sources.filter(repo => choices.includes(repo.id))
-  const current = history.isError || entries.some(e => e.id === selected && e.question === '所选资料不可读')
+  const current = history.isError || chat.data?.question === '所选资料不可读' || entries.some(e => e.id === selected && e.question === '所选资料不可读')
     ? undefined : chat.data
   const context = usePageContext(assistant, props.project.id, selected, current?.pages, sources, () => open(), queued)
   useLayoutEffect(() => {
@@ -204,8 +247,33 @@ function Workspace(props: Props) {
     }
   }
 
+  function decision(id: string, question: string, range: string, budget?: string, resume = false) {
+    const path = '/conversations/' + encodeURIComponent(id)
+    function show() {
+      setEstimate(undefined)
+      if (id === selected) void refresh()
+      else open(id)
+      newest()
+    }
+    setEstimate({ question, range, budget, resume,
+      later: show,
+      cancel: () => void submit(path + '/stop', {}, () => {
+        void history.refetch()
+        if (id === selected) void refresh()
+      }),
+      submit: depth => {
+        setEstimate(undefined)
+        void submit(path + '/resume', { confirmed: true, depth, checkpoint: resume ? run?.checkpoint : undefined }, show)
+      },
+    })
+  }
+
   function resume() {
-    if (selected) void submit('/conversations/' + encodeURIComponent(selected) + '/resume', {}, () => void refresh())
+    if (!selected || !current) return
+    if (current.depth === 'deep') return decision(selected, current.question, current.scope,
+      run?.status === 'paused' ? run.reason + '。已发出的请求可能已计费，继续将使用剩余检查点并可能产生新费用。' : run?.reason,
+      run?.status === 'paused')
+    void submit('/conversations/' + encodeURIComponent(selected) + '/resume', {}, () => void refresh())
   }
 
   function open(id?: string) {
@@ -274,7 +342,16 @@ function Workspace(props: Props) {
         ...selection?.merges.map(m => m.repositoryId + ' !' + m.mr + ' · ' + m.sha) ?? [],
         ...selection?.pages.map(p => p.document + ' V' + p.version) ?? [],
         !selection && current?.scope].filter(Boolean).join(' · ') || '本项目可读资料'
-      return setEstimate({ question, range, submit: dispatch })
+      if (busy) return setEstimate({ question, range, submit: dispatch })
+      void submit('/questions/prepare', { ...body, depth: 'deep' }, result => {
+        if (result.candidates?.length) {
+          setChoices(result.candidates.map(r => r.repositoryId))
+          void listing.refetch()
+        } else if (result.id && result.run?.status === 'confirmation')
+          decision(result.id, question, range, result.run.reason)
+        else setError('未保存确认点，请查看历史后再试。')
+      })
+      return
     }
     dispatch(depth)
   }
@@ -292,7 +369,7 @@ function Workspace(props: Props) {
     const again = (confirmed: boolean) => void submit('/conversations/' + encodeURIComponent(selected) + '/retry',
       { confirmed }, result => {
         if (result.id) open(result.id)
-        void history.refetch()
+        newest()
       })
     if (current?.depth !== 'deep') return again(false)
     setEstimate({ question: current.question, range: current.scope, submit: depth => {
@@ -321,7 +398,7 @@ function Workspace(props: Props) {
       } else if (result.id) {
         open(result.id)
         if (selection && body.scope?.mode === selection.mode) context.setMaterials(selection)
-        void history.refetch()
+        newest()
       } else setError('未获取到会话，请查看历史后重试。')
     })
   }
@@ -331,7 +408,9 @@ function Workspace(props: Props) {
     <div className={assistant ? '@container mx-auto max-w-3xl space-y-3 p-4' : '@container grid min-w-0 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[220px_minmax(0,1fr)]'}>
       {assistant ? <>
         <Button variant="outline" size="sm" disabled={sending || !!queued || !selected} onClick={() => open()}>新对话</Button>
-        <HistoryPicker identity={identity} project={project.id} entries={entries.filter(item => item.question !== '所选资料不可读')}
+        {assistant.resumeDraft && <Button variant="link" size="sm" disabled={sending || !!queued}
+          onClick={assistant.resumeDraft}>切回原草稿</Button>}
+        <HistoryPicker paging={paging} identity={identity} project={project.id} entries={entries.filter(item => item.question !== '所选资料不可读')}
           disabled={sending || !!queued || !!context.fields.question} open={open} />
         {!selection && !sending && !queued && context.controls}
       </> : <section aria-label="项目问答历史" className="min-w-0">
@@ -342,10 +421,12 @@ function Workspace(props: Props) {
         {history.isPending ? <p role="status">正在读取…</p>
           : history.isError ? <p role="alert">暂时无法读取历史。</p>
           : !entries.length && <p className="text-muted">暂无历史问题。</p>}
-        {!history.isError && <Organization identity={identity} project={project.id} entries={entries}
+        {!history.isError && <Organization paging={paging} favorites={favorites} filterFavorites={filterFavorites} identity={identity} project={project.id} entries={entries}
           selected={selected} disabled={sending || !!queued} open={open} />}
       </section>}
       <div className="min-w-0 space-y-4">
+        {current && current.question !== '所选资料不可读' && <Remember generation={identity.generation}
+          kind="conversation" project={project.id} id={current.id} filtered={favorites} />}
         {selected && chat.isPending && <p role="status">正在核对当前权限…</p>}
         {chat.isError && <p role="alert">暂时无法读取该会话，请核对所选资料、版本及权限。
           <Button variant="link" onClick={() => chat.refetch()}>重试</Button></p>}
@@ -377,7 +458,8 @@ function Workspace(props: Props) {
             <Answer key={current.id} text={current.answer} detail={current.detail} citations={busy ? undefined : current.citations} />
             {run && run.status !== 'complete' && (
               <div role="status" className="space-y-2 rounded-lg bg-sidebar p-3 text-sm">
-                <strong>{run.status === 'stopped' ? '已停止' : run.status === 'paused' ? '已暂停' : run.status === 'waiting' ? '等待处理' : '正在查证'}</strong>
+                <strong>{run.status === 'confirmation' ? '等待用户确认' : run.status === 'invalid' ? '需要重新核对'
+                  : run.status === 'stopped' ? '已停止' : run.status === 'paused' ? '已暂停' : run.status === 'waiting' ? '等待处理' : '正在查证'}</strong>
                 <p>{run.completed.join(' · ')}</p>
                 {run.reason && <p>{run.reason}</p>}
                 {run.pending && <p>待查事项 · {run.pending}</p>}
@@ -387,7 +469,9 @@ function Workspace(props: Props) {
                 {busy && <Button variant="outline" disabled={sending} onClick={() => stop()}>停止回答</Button>}
                 {run.status === 'stopped' && <Button disabled={sending || !!queued || current.question === '所选资料不可读'}
                   onClick={retry}>按原范围重试</Button>}
-                {run.status === 'paused' && <Button disabled={sending} onClick={resume}>继续</Button>}
+                {(run.status === 'paused' || run.status === 'confirmation') && <Button disabled={sending}
+                  onClick={resume}>{current.depth === 'deep' ? '核对并继续' : '继续'}</Button>}
+                {run.status === 'invalid' && <Button onClick={() => open()}>新开问答</Button>}
               </div>
             )}
             {!!current.citations?.length && (
@@ -415,6 +499,7 @@ function Workspace(props: Props) {
           </article>
         )}
         {estimate && <ConfirmDepth estimate={estimate} close={narrow => {
+          estimate.cancel?.()
           setEstimate(undefined)
           if (narrow && filters.current) {
             filters.current.open = true
@@ -424,7 +509,7 @@ function Workspace(props: Props) {
         {error && <p role="alert">{error}</p>}
         {queued && <p role="status">已排队，当前轮次结束后发送。
           <Button variant="link" onClick={() => queue(undefined)}>取消排队</Button></p>}
-        {(!selected || current && run?.status !== 'paused' && current.question !== '所选资料不可读') && (
+        {(!selected || current && run?.status !== 'paused' && run?.status !== 'confirmation' && run?.status !== 'invalid' && current.question !== '所选资料不可读') && (
           <form key={JSON.stringify([selected, formRevision])} className="rounded-xl border bg-background p-4"
             onChange={event => { setChoices([]); context.capture(event.currentTarget) }}
             onSubmit={event => { event.preventDefault(); if (!choices.length) void send(event.currentTarget) }}>

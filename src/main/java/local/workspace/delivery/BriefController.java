@@ -23,12 +23,14 @@ class BriefController {
     }
 
     @GetMapping("/current")
-    BriefJobs.Status current(@RequestParam(required=false) String project,@RequestParam ProjectOverview.Window window,
-                             HttpServletRequest request) {
+    ResponseEntity<BriefJobs.Snapshot> current(@RequestParam(required=false) String project,@RequestParam ProjectOverview.Window window,
+                                                @RequestParam(required=false) BriefJobs.Topic topic,HttpServletRequest request) {
         String account=Accounts.current(request);
-        var status=jobs.latest(account,project,window);
+        var status=jobs.latest(account,project,window,topic==null?BriefJobs.Topic.summary:topic);
         if(!account.equals(Accounts.current(request))) throw new ResponseStatusException(CONFLICT);
-        return status;
+        // Original project clients expect 404 when no summary has been requested.
+        if(project!=null && topic==null && status.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+        return status.map(ResponseEntity::ok).orElseGet(()->ResponseEntity.noContent().build());
     }
 
     @PostMapping("/{jobId}/cancel")

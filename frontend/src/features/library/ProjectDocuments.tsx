@@ -1,4 +1,7 @@
+import { useResume } from '@/app/Recent'
+import { FollowButton } from '@/app/Follows'
 import { useState } from 'react'
+import { useLocation } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FolderOpen } from 'lucide-react'
 import { Button } from '@/ui/button'
@@ -8,11 +11,11 @@ import { Reader, type Scope } from './Reader'
 
 type Props = { scope: Scope; notify: (notice: string) => void }
 
-function History({ scope, doc }: { scope: Scope; doc: Document }) {
+function History({ scope, doc, filtered }: { scope: Scope; doc: Document; filtered: boolean }) {
   const path = 'projects/' + scope.project + '/documents/' + doc.id + '/versions'
   const versions = useQuery({
     refetchInterval: 3000,
-    queryKey: [scope.generation, scope.project, 'documents', doc.id, doc.version],
+    queryKey: [scope.generation, scope.project, 'documents', scope.revision, doc.id, doc.version],
     queryFn: ({ signal }) => scope.api.read<Published[]>(path, signal),
   })
   if (versions.isPending) return <p role="status">核对已发布版本…</p>
@@ -22,16 +25,17 @@ function History({ scope, doc }: { scope: Scope; doc: Document }) {
       {versions.data.map(version => (
         <div className="entry flex-wrap last:border-b-0" key={version.number}>
           <span className="grow">V{version.number} · {version.filename}</span>
-          <Reader {...scope} document={doc.id} path={path + '/' + version.number} version={version} />
+          <Reader {...scope} latest={doc.version} filtered={filtered} document={doc.id} path={path + '/' + version.number} version={version} />
         </div>
       ))}
     </div>
   )
 }
 
-function DocumentRow({ scope, doc, folders, notify }: Props & { doc: Document; folders: string[] }) {
+function DocumentRow({ scope, doc, folders, notify, filtered }: Props & { doc: Document; folders: string[]; filtered: boolean }) {
   const client = useQueryClient()
-  const [expanded, setExpanded] = useState(false)
+  const resume = useResume()
+  const [expanded, setExpanded] = useState(resume?.id === doc.id)
   const [moving, setMoving] = useState(false)
   const [error, setError] = useState('')
   async function move(name: string) {
@@ -56,24 +60,27 @@ function DocumentRow({ scope, doc, folders, notify }: Props & { doc: Document; f
         <FolderOptions folders={folders} />
       </select>
       {!doc.sharedPersonal && !doc.knowledge && <UploadAction scope={scope} notify={notify} id={doc.id} title={doc.filename} />}
+      {scope.project && <FollowButton generation={scope.generation} project={scope.project} kind="document" id={doc.id} />}
       <Button size="sm" variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>版本记录</Button>
       {error && <p role="alert" className="basis-full text-destructive">{error}</p>}
-      {expanded && <History scope={scope} doc={doc} />}
+      {expanded && <History scope={scope} doc={doc} filtered={filtered} />}
     </section>
   )
 }
 
 export function ProjectDocuments({ scope, notify }: Props) {
   const { api, generation, project } = scope
-  const [folder, setFolder] = useState<string>()
+  const resume = useResume()
+  const { state } = useLocation()
+  const [chosen, setFolder] = useState<string | undefined | null>(null)
   const root = 'projects/' + project
   const folders = useQuery({
-    queryKey: [generation, project, 'folders'],
+    queryKey: [generation, project, 'folders', scope.revision],
     queryFn: ({ signal }) => api.read<string[]>(root + '/folders', signal),
   })
   const docs = useQuery({
     refetchInterval: 3000,
-    queryKey: [generation, project, 'documents'],
+    queryKey: [generation, project, 'documents', scope.revision],
     queryFn: ({ signal }) => api.read<Document[]>(root + '/documents', signal),
   })
   if (docs.isError || folders.isError) return (
@@ -82,6 +89,9 @@ export function ProjectDocuments({ scope, notify }: Props) {
     </p>
   )
   if (docs.isPending || folders.isPending) return <p role="status">正在读取项目目录…</p>
+  const folderOf = resume?.filtered ? resume.id : state?.folderOf
+  const saved = docs.data.find(doc => doc.id === folderOf)
+  const folder = chosen === null ? (saved ? saved.folder ?? '' : undefined) : chosen
   const shown = docs.data.filter(doc => folder === undefined || (doc.folder ?? '') === folder)
   return (
     <>
@@ -101,7 +111,7 @@ export function ProjectDocuments({ scope, notify }: Props) {
         ))}
       </div>
       {!shown.length && <p className="empty">此目录暂无资料，可以上传第一份项目手册。</p>}
-      {shown.map(doc => <DocumentRow key={doc.id} scope={scope} notify={notify} doc={doc} folders={folders.data} />)}
+      {shown.map(doc => <DocumentRow filtered={folder !== undefined} key={doc.id} scope={scope} notify={notify} doc={doc} folders={folders.data} />)}
     </>
   )
 }

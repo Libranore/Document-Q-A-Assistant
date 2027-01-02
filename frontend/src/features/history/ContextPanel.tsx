@@ -27,6 +27,7 @@ export type ProjectAssistant = {
   page?: PageObject
   host: HTMLElement | null
   draft?: ProjectDraft
+  resumeDraft?: () => void
   save: (draft: ProjectDraft) => void
   remember: (id?: string) => void
 }
@@ -59,7 +60,16 @@ export function usePageContext(assistant: ProjectAssistant | undefined, project:
 
   function resolve(scope: Filters, question: string) {
     if (!assistant) return { scope }
-    const otherSource = /[#!]\d+|分支|[\w.-]+\/[\w.-]+|\.md\b|\.markdown\b/i.test(question)
+    const paths = question.matchAll(/[\w.-]+(?:\/[\w.-]+)+/g)
+    const otherSource = /[#!]\d+|分支|\.md\b|\.markdown\b/i.test(question) ||
+      Array.from(paths).some(match => {
+        const path = match[0].replace(/\.+$/, '')
+        if (sources.some(source => source.path === path)) return true
+        if (!/^(ci\/cd|i\/o|tcp\/ip|http\/https|ssl\/tls|a\/b|b\/s|c\/s|ac\/dc|ui\/ux)$/i.test(path)) return true
+        const start = match.index ?? 0
+        return /(?:改查|换成|我问的是|我指的是|切换到|仓库)\s*[:：]?\s*$/.test(question.slice(0, start)) ||
+          /^\s*仓库/.test(question.slice(start + path.length))
+      })
     if (!attached) {
       if (selected && previous.length && conflict(question, previous))
         return { error: '问题中的版本与上轮不同，请先加入对应页面或新开会话。' }

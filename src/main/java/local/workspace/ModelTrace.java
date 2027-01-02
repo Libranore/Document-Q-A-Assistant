@@ -71,6 +71,7 @@ public final class ModelTrace {
             owner=ModelPolicy.digest(account);
             return this;
         }
+        public void manualRetry() {data.put("manualRetry",true);}
         public void stage(String stage) {
             stages.add(Map.of("stage",stage,"elapsedMs",elapsed()));
             if(calls>0 && Set.of("model-complete","retry","timeout","model-error").contains(stage))

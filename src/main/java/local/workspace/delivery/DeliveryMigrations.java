@@ -15,6 +15,7 @@ final class DeliveryMigrations {
 
     static void migrate(DataSource data, JdbcTemplate db) {
         verifyTaskColumns(db, false);
+        verifySyncColumn(db,false);
         if (!Boolean.TRUE.equals(db.queryForObject("""
             select exists(select 1 from delivery_schema_step where name='versioned-personal-citations')
                and exists(select 1 from replay_installation where revision=1)
@@ -25,6 +26,18 @@ final class DeliveryMigrations {
         Flyway.configure().dataSource(data).table("delivery_flyway_history")
             .baselineVersion("0").baselineOnMigrate(true).load().migrate();
         verifyTaskColumns(db, true);
+        verifySyncColumn(db,true);
+    }
+
+    private static void verifySyncColumn(JdbcTemplate db, boolean migrated) {
+        var columns=db.query("""
+            select lower(data_type),is_nullable,lower(column_default)
+            from information_schema.columns where table_schema=current_schema
+            and lower(table_name)='delivery_repository_sync' and lower(column_name)='sync_failed'
+            """,(row,index)->"boolean".equals(row.getString(1)) && "NO".equals(row.getString(2))
+                && "false".equals(row.getString(3)));
+        if((migrated && columns.isEmpty()) || columns.contains(false))
+            throw new IllegalStateException("Incompatible delivery_repository_sync.sync_failed");
     }
 
     // H2 may commit individual DDL statements before interruption. A column that already

@@ -49,7 +49,7 @@ class CandidateSearch {
     private static int redisTimeout() {
         return Math.max(1,(int)QuestionTools.remaining(java.time.Duration.ofMillis(300)).toMillis());
     }
-    Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
+    Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache,Runnable recheckSources) {
         long start=System.nanoTime();
         QuestionTools.checkDeadline();
         // Every route, including cache restoration and reranking, sees this same allowlist.
@@ -57,6 +57,8 @@ class CandidateSearch {
             .filter(d->!scope.filters.strict() || scope.filters.selected(d.ref())).toList();
         boolean shared=authorized.stream().anyMatch(d->d.ref().kind()==SourceKind.SHARED);
         var membership=projects.require(scope.project,scope.member);
+        // Pin the keyword index and semantic space together, even across a concurrent cutover.
+        String slot=shared && (keywords.enabled() || semantic.enabled())?IndexRollout.active(data):"v1";
         var routes=new LinkedHashMap<String,List<Hit>>();
         var coverage=fusion.coverage();
         boolean cached=false;
@@ -64,11 +66,11 @@ class CandidateSearch {
             routes.put("baseline",search.rank(question,plan,authorized,scope.filters));
         } else if(fusion.keyword) {
             if(shared && keywords.enabled()) {
-                var candidates=keywords.candidates(question,authorized,scope);
+                var candidates=keywords.candidates(slot,question,authorized,scope);
                 if(!candidates.notice().isBlank()) coverage.put("keyword",candidates.notice());
                 QuestionTools.checkDeadline();
                 routes.put("keyword",KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,
-                    ()->search.rank(question,plan,candidates.documents(),scope.filters)));
+                    ()->search.rank(question,plan,authorized,scope.filters)));
             } else {
                 var local=local(question,plan,authorized,scope,cache);
                 cached=local.hit();
@@ -77,7 +79,7 @@ class CandidateSearch {
         }
         if(fusion.semantic && shared && semantic.enabled() && !QuickLookup.quick(question)) {
             QuestionTools.checkDeadline();
-            var result=semantic.locate(question,plan,authorized,scope);
+            var result=semantic.locate(slot,question,plan,authorized,scope);
             routes.put("semantic",result.hits());
             if(!result.notice().isBlank()) coverage.put("semantic",result.notice());
         }
@@ -88,6 +90,8 @@ class CandidateSearch {
             routes.put("baseline",search.rank(question,plan,authorized,scope.filters));
         }
         var ranking=fusion.combine(question,scope.filters,routes,coverage);
+        // All remote reads must finish before the final document and membership checks.
+        recheckSources.run();
         QuestionTools.checkDeadline();
         if(shared) {
             // Re-open the exact originals after external I/O. Do not trust source fields from ES.
