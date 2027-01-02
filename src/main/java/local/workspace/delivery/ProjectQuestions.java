@@ -275,9 +275,11 @@ class ProjectQuestions {
                 for(var repo:sources.repositories().entrySet()) {
                     var docs=scoped.stream().filter(d->d.ref().repository().equals(repo.getKey())).toList();
                     if(docs.isEmpty()) continue;
-                    var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false).hits();
+                    var hits=search.rank(query,plan,docs,new CandidateSearch.Scope(id,account,at.toString(),true,scope.in(repo.getValue())),false,
+                        ()->{}).hits(); // Recheck the whole set after ranking all repositories.
                     if(!hits.isEmpty()) matches.put(repo.getKey(),history.answer(query,plan,hits,at).text());
                 }
+                evidence.recheckRanked(id,account,sources);
                 if(matches.values().stream().distinct().count()>1)
                     matches.keySet().forEach(repo->choices.add(new Candidate(sources.repositories().get(repo),repo)));
                 else if(!matches.isEmpty()) scope=scope.in(sources.repositories().get(matches.keySet().iterator().next()));
@@ -747,16 +749,21 @@ class ProjectQuestions {
         else if(!original.citations().isEmpty()) {
             var stillVisible=new ProjectEvidence.Sources(readable,sources.online(),sources.roots());
             String query=saved.result.query(saved.question);
-            var ranked=search.rank(query,saved.result.plan(),evidence.scoped(id,stillVisible,scope),
-                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true);
+            var scoped=evidence.scoped(id,stillVisible,scope);
+            var ranked=search.rank(query,saved.result.plan(),scoped,
+                new CandidateSearch.Scope(id,account,saved.cutoff.toString(),sources.online(),scope),true,
+                ()->evidence.recheckRanked(id,account,sources));
             if(!ranked.notice().isBlank()) notice=ranked.notice();
-            var hits=ranked.hits();
+            var hits=historyHits(ranked.hits(),original.citations(),scoped,scope);
             var checked=history.investigate(query,saved.result.plan(),hits,saved.cutoff,scope,saved.result.depth(),decisions);
             if(remaining.isEmpty()) text="这部分资料目前无权查看或依据已更新。";
             else {
                 text=checked.text();
                 if(remaining.size()!=original.citations().size()) text+="\n这部分资料目前无权查看。";
-                remaining.removeIf(link->checked.citations().stream().noneMatch(ref->ref.sameVersion(original.citations().get(links.indexOf(link)))));
+                remaining.removeIf(link->{
+                    var savedRef=original.citations().get(links.indexOf(link));
+                    return checked.citations().stream().noneMatch(ref->pinnedShared(savedRef)?ref.equals(savedRef):ref.sameVersion(savedRef));
+                });
             }
         }
         if(sources.partial() || original.partial()) text="本次未覆盖全部资料，仅依据可核实的来源回答。\n"+text;
@@ -791,6 +798,34 @@ class ProjectQuestions {
             range+=" · 查询截至 "+saved.cutoff.atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();
         return new Chat(key,unavailable?"所选资料不可读":detailTitle(id,account,saved.question,tree),text,located,unavailable?range:scope.label()+" · "+range,
             view.run,List.of(),follow==null?null:follow.previousId(),List.of(),unavailable?null:scope.repositoryId(),scope.pages(),scope.mode()==null?null:scope,saved.result.depth(),List.of(),details.saved(key));
+    }
+    private static boolean pinnedShared(Reference ref) {
+        return ref.kind()==SourceKind.SHARED && ref.start()!=null && ref.end()!=null;
+    }
+    private static List<EvidenceSearch.Hit> historyHits(List<EvidenceSearch.Hit> ranked,List<Reference> citations,
+                                                        List<Document> scoped,ProjectEvidence.Scope scope) {
+        // A new index can change both the best passage and its boundaries. Keep the version's
+        // position among other sources, but use only its authorized, originally cited passages.
+        var pinned=new LinkedHashMap<Reference,List<Document>>();
+        for(var ref:citations) {
+            if(!pinnedShared(ref)) continue;
+            var passages=pinned.computeIfAbsent(ref.range(null,null),key->new ArrayList<>());
+            if(scope.strict() && !scope.selected(ref)) continue;
+            scoped.stream().filter(doc->ref.sameVersion(doc.ref()) && doc.context().accepts(ref.start()))
+                .findFirst().ifPresent(doc->passages.add(slice(doc,ref)));
+        }
+        var hits=new ArrayList<EvidenceSearch.Hit>();
+        for(var hit:ranked) {
+            var passages=pinned.get(hit.document().ref().range(null,null));
+            if(passages==null) hits.add(hit);
+            else {
+                for(var doc:passages) hits.add(new EvidenceSearch.Hit(doc,hit.score(),List.of()));
+                passages.clear();
+            }
+        }
+        // The old index may be disabled or unavailable.
+        for(var passages:pinned.values()) for(var doc:passages) hits.add(new EvidenceSearch.Hit(doc,0,List.of()));
+        return hits;
     }
     private Optional<Document> lookup(String id,String account,Instant at,ProjectEvidence.Sources sources,Reference ref) {
         var docs=ProjectEvidence.local(ref)?evidence.sources(id,account,at,ref).documents():sources.documents();

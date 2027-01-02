@@ -414,7 +414,8 @@ class InquiryRuns {
             var scope=checkpoint.result.scope();
             var scoped=evidence.scoped(project,sources,scope);
             var ranked=search.rank(query,plan,scoped,
-                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true);
+                new CandidateSearch.Scope(project,account,checkpoint.timeScope,sources.online(),scope),true,
+                ()->evidence.recheckRanked(project,account,sources));
             if(ranked.metrics().hit()) trace.stage("candidate-cache-hit");
             var hits=ranked.hits();
             boolean quick="quick".equals(checkpoint.result.depth()) || QuickLookup.quick(query);

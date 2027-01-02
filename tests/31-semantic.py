@@ -23,6 +23,17 @@ with database():
             href = hits[0]["href"]
             assert "退款在七日内办理" in str(api(href))
         print("synthetic Chinese and English 2/2")
+        pin = {"mode":"strict", "references":[{"document":doc["id"],"version":1}]}
+        reply = api(project + "/questions/selected", {"question":"如何原路退回？", "scope":pin})
+        conversation = project + "/conversations/" + reply["id"]
+        citation = reply["citations"][0]
+        assert "七日" in citation["quote"]
+    with server("off"):
+        reopened = api(conversation)
+        assert reopened["citations"] == [citation] and "七日" in reopened["answer"], reopened
+        assert "七日" in str(api(citation["href"]))
+        print("disabled semantic search preserves authorized history")
+    with server("active-again", space):
         other = "/api/projects/" + api("/api/projects", {"name": "其他项目"})["id"]
         api(other + "/documents", {"filename": "外部.md", "text": "# 退款\n退款不得串入"})
         base = project + "/documents/" + doc["id"]
@@ -41,18 +52,26 @@ with database():
         hidden(href)
         fixture.client = saved
         print("parent API boundary, old href, strict scope, cross-project and non-member passed")
-    vectors.write_text("3 2\n退款 1 0\nreimburse 1 0\n物流 0 1\n", encoding="utf8")
+    vectors.write_text("4 2\n退款 1 0\nreimburse 1 0\n物流 0 1\n原路退回 0 1\n", encoding="utf8")
     with server("changed", space, 96):
         newspace = eventually(lambda: sql("select space_id from semantic_chunk where space_id like '%-2-line-v1-96' limit 1"))
         assert not search("reimburse") and search("PAY_404")
     with server("switched", newspace, 96):
         assert eventually(lambda: search("reimburse"))
         assert "七日" in str(api(href))
+        fresh = api(project + "/questions/selected", {"question":"如何原路退回？", "scope":pin})
+        assert "物流在下午发出" in fresh["answer"] and "物流在下午发出" in fresh["citations"][0]["quote"], fresh
+        reopened = api(conversation)
+        assert reopened["citations"] == [citation] and reopened["answer"] == reply["answer"], reopened
+        assert citation["quote"] == api(citation["href"])["document"]["text"]
+        print("replacement model changed the top passage, historical answer and evidence stayed aligned")
         assert sql("select count(distinct vector_dims(embedding)) from semantic_chunk")==2
         print("staged and switched 3D->2D, 384->96; original href survived")
         api(base, method="DELETE", headers={"X-Confirm-Version":"2"})
         assert not search("reimburse")
         hidden(href)
+        hidden(conversation)
+        hidden(citation["href"])
         eventually(lambda: sql("select count(*)=0 from semantic_chunk join keyword_outbox using(event_id) where obsolete"))
         api(project + "/documents", {"filename":"需求.md", "text":"# 验收\n需求 1 申请退款\n验收条件：凭证有效\n需求 2 物流\n测试用例 1 物流"})
         parent = eventually(lambda: search("reimburse"))[0]["passage"]

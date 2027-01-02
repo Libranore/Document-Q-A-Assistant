@@ -49,7 +49,7 @@ class CandidateSearch {
     private static int redisTimeout() {
         return Math.max(1,(int)QuestionTools.remaining(java.time.Duration.ofMillis(300)).toMillis());
     }
-    Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache) {
+    Result rank(String question,DecisionInquiry.Plan plan,List<Document> docs,Scope scope,boolean cache,Runnable recheckSources) {
         long start=System.nanoTime();
         QuestionTools.checkDeadline();
         // Every route, including cache restoration and reranking, sees this same allowlist.
@@ -70,7 +70,7 @@ class CandidateSearch {
                 if(!candidates.notice().isBlank()) coverage.put("keyword",candidates.notice());
                 QuestionTools.checkDeadline();
                 routes.put("keyword",KeywordTerms.locate(question,plan,candidates.documents(),scope.filters,
-                    ()->search.rank(question,plan,candidates.documents(),scope.filters)));
+                    ()->search.rank(question,plan,authorized,scope.filters)));
             } else {
                 var local=local(question,plan,authorized,scope,cache);
                 cached=local.hit();
@@ -90,6 +90,8 @@ class CandidateSearch {
             routes.put("baseline",search.rank(question,plan,authorized,scope.filters));
         }
         var ranking=fusion.combine(question,scope.filters,routes,coverage);
+        // All remote reads must finish before the final document and membership checks.
+        recheckSources.run();
         QuestionTools.checkDeadline();
         if(shared) {
             // Re-open the exact originals after external I/O. Do not trust source fields from ES.
