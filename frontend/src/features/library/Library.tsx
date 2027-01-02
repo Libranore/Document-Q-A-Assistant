@@ -139,13 +139,13 @@ function Versions({ manual, scope, busy, change, notify, joined }: PersonalProps
   )
 }
 
-export function Library({ identity, current, joined }: Space) {
+export function Library({ identity, current, joined, projectsUnavailable }: Space & { projectsUnavailable: boolean }) {
   const [notice, notify] = useState('')
   const client = useQueryClient()
   const api = libraryApi(identity.generation, () => {
     void client.invalidateQueries({ queryKey: [identity.generation, current?.id ?? 'me', 'projects'] })
-  })
-  const scope = { api, generation: identity.generation, project: current?.id }
+  }, { account: identity.account, joined })
+  const scope = { api, generation: identity.generation, project: current?.id, revision: current?.membershipRevision }
   return (
     <main>
       <div className="content">
@@ -156,6 +156,9 @@ export function Library({ identity, current, joined }: Space) {
           </div>
           <Button asChild variant="link"><a href={legacy(current ? '/projects.html?project=' + current.id : '/?library')}>打开原工作区</a></Button>
         </div>
+        {projectsUnavailable && <p role="alert" className="mb-4 text-sm text-muted">
+          暂时无法核对项目权限，个人手册仍可用。恢复后可继续共享。
+        </p>}
         {notice && <p role="status" className="mb-4 rounded-lg bg-tint px-3 py-2 text-link">{notice}</p>}
         {current ? <ProjectDocuments scope={scope} notify={notify} />
           : <Personal scope={scope} joined={joined} notify={notify} />}

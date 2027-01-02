@@ -98,7 +98,7 @@ function Navigation(space: Space & { toggle?: ReactNode }) {
   )
 }
 
-function Workspace(space: Space & { onExit: () => void; search: SearchReturn }) {
+function Workspace(space: Space & { onExit: () => void; projectsUnavailable: boolean; search: SearchReturn }) {
   const { dispatch, view, narrow, theme, cycleTheme } = useWorkspace()
   const library = useLibraryView()
   const history = useHistoryView()
@@ -156,7 +156,7 @@ function Workspace(space: Space & { onExit: () => void; search: SearchReturn }) 
         {notice && <p role="status" className="bg-tint px-4 py-1 text-xs text-link">{notice}</p>}
         {banner}
         <Resume {...space}>{history ? <History key={JSON.stringify([space.identity.generation, space.identity.account, current?.id])} {...space} />
-          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => p.id).sort()])} {...space} /> : <Overview {...space} />}</Resume>
+          : library ? <Library key={JSON.stringify([current?.id, joined.map(p => [p.id, p.membershipRevision]).sort()])} {...space} /> : <Overview {...space} />}</Resume>
       </div>
     </div></AssistantFrame>
   )
@@ -178,22 +178,31 @@ function CheckedShell({ identity, onExit, onChange, memory }: ShellProps) {
   const search = useRef<SearchReturn>({})
   const firstVisit = useRef(true)
   const library = useLibraryView()
-  const history = useHistoryView()
   const result = useQuery({
-    // Personal sharing dialogs also depend on project membership.
-    ...(library || history ? { refetchInterval: 2000 } : {}),
+    refetchIntervalInBackground: library,
     queryKey: [identity.generation, id ?? 'me', 'projects', location.key],
     // Member removal can originate on another device. Never leave protected views
     // mounted after a denied or failed check, even with a cached project list.
     refetchInterval: 2000,
     queryFn: async ({ signal }) => {
+      const check = library ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : signal
       if (!firstVisit.current) {
-        const latest = await checkIdentity(signal)
+        const latest = await checkIdentity(check)
         if (latest?.generation !== identity.generation || latest.account !== identity.account)
           throw new RequestError(409)
       }
       firstVisit.current = false
-      return projects(identity.generation, signal)
+      try {
+        return await projects(identity.generation, check)
+      } catch (error) {
+        // A project outage must not grant access to cached projects or block personal manuals.
+        if (!library || id || signal.aborted ||
+            (error instanceof RequestError && [401, 409].includes(error.status))) throw error
+        const current = await checkIdentity(AbortSignal.any([signal, AbortSignal.timeout(4000)]))
+        if (current?.generation !== identity.generation || current.account !== identity.account)
+          throw new RequestError(409)
+        return null
+      }
     },
   })
   const joined = useMemo(() => result.data?.filter(p => p.accepted) ?? [], [result.data])
@@ -210,6 +219,7 @@ function CheckedShell({ identity, onExit, onChange, memory }: ShellProps) {
     <div role="alert">无法访问该项目。<Button onClick={() => go()}>返回个人空间</Button></div>
   )
   return <AssistantProvider key={location.key} identity={identity} joined={joined} current={current} memory={memory}>
-    <Workspace search={search.current} onExit={onExit} identity={identity} joined={joined} current={current} invitations={result.data.filter(p => !p.accepted)} />
+    <Workspace search={search.current} onExit={onExit} identity={identity} joined={joined} current={current} projectsUnavailable={result.data === null}
+      invitations={result.data?.filter(p => !p.accepted) ?? []} />
   </AssistantProvider>
 }

@@ -15,7 +15,7 @@ function History({ scope, doc, filtered }: { scope: Scope; doc: Document; filter
   const path = 'projects/' + scope.project + '/documents/' + doc.id + '/versions'
   const versions = useQuery({
     refetchInterval: 3000,
-    queryKey: [scope.generation, scope.project, 'documents', doc.id],
+    queryKey: [scope.generation, scope.project, 'documents', scope.revision, doc.id, doc.version],
     queryFn: ({ signal }) => scope.api.read<Published[]>(path, signal),
   })
   if (versions.isPending) return <p role="status">核对已发布版本…</p>
@@ -75,12 +75,12 @@ export function ProjectDocuments({ scope, notify }: Props) {
   const [chosen, setFolder] = useState<string | undefined | null>(null)
   const root = 'projects/' + project
   const folders = useQuery({
-    queryKey: [generation, project, 'folders'],
+    queryKey: [generation, project, 'folders', scope.revision],
     queryFn: ({ signal }) => api.read<string[]>(root + '/folders', signal),
   })
   const docs = useQuery({
     refetchInterval: 3000,
-    queryKey: [generation, project, 'documents'],
+    queryKey: [generation, project, 'documents', scope.revision],
     queryFn: ({ signal }) => api.read<Document[]>(root + '/documents', signal),
   })
   if (docs.isError || folders.isError) return (

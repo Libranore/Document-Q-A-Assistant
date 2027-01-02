@@ -8,9 +8,9 @@ import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/ui/dialog'
 import { message, type Api, type Version, type Manual } from './api'
 
-export type Scope = { api: Api; generation: string; project?: string }
+export type Scope = { api: Api; generation: string; project?: string; revision?: string }
 
-function Source({ api, generation, project, path, version, latest, manualId, document, filtered }: Scope & {
+function Source({ api, generation, project, revision, path, version, latest, manualId, document, filtered }: Scope & {
   manualId?: string; document?: string; filtered?: boolean
   latest?: number; path: string; version: Pick<Version, 'number' | 'filename'>
 }) {
@@ -23,7 +23,7 @@ function Source({ api, generation, project, path, version, latest, manualId, doc
   const newest = current.data?.latestAvailableVersion?.number ?? latest
   const source = useQuery({
     refetchInterval: project ? 3000 : false,
-    queryKey: [generation, project ?? 'me', 'source', path],
+    queryKey: [generation, project ?? 'me', 'source', path, revision],
     queryFn: ({ signal }) => api.read<{ text: string }>(path, signal),
   })
   return (
